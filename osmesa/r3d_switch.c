@@ -497,6 +497,29 @@ static void (*gpu_gl(const char *name))(void)
     return NULL;
 }
 
+/* The first surface or buffer the current context draws into sets its
+   viewport and scissor box to fit, as the command stream's client does
+   (and as GL does when a context is first made current with a drawable).
+   Mesa set them at the context's first make_current, at the 1x1 it had
+   before it had one, so a program that never calls glViewport drew into
+   one pixel: through EGL (r3d_surface) and, until 20.3.5-25, through
+   OSMesaMakeCurrent (r3d_target) and r3d_draw_into too. */
+static void fit_viewport(int width, int height)
+{
+    if (!cur->sized && (width > 1 || height > 1)) {    /* (1x1: EGL's "no surface") */
+        static void (*viewport)(int, int, int, int), (*scissor)(int, int, int, int);
+        cur->sized = 1;
+        if (!viewport) {
+            viewport = (void (*)(int, int, int, int)) gpu_gl("glViewport");
+            scissor = (void (*)(int, int, int, int)) gpu_gl("glScissor");
+        }
+        if (viewport && scissor) {
+            viewport(0, 0, width, height);
+            scissor(0, 0, width, height);
+        }
+    }
+}
+
 void r3d_surface(int width, int height)
 {
     decide();
@@ -511,23 +534,7 @@ void r3d_surface(int width, int height)
         cur->h = height;
         gpu->make_current(cur->c, width, height);
     }
-    /* The first surface sets the viewport and scissor box to fit, as the
-       command stream's client does (and as GL does when a context is
-       first made current). Mesa set them at the context's first
-       make_current, at the 1x1 it had before it had a surface, so a
-       program that never calls glViewport drew into one pixel. */
-    if (!cur->sized && (width > 1 || height > 1)) {    /* (1x1: EGL's "no surface") */
-        static void (*viewport)(int, int, int, int), (*scissor)(int, int, int, int);
-        cur->sized = 1;
-        if (!viewport) {
-            viewport = (void (*)(int, int, int, int)) gpu_gl("glViewport");
-            scissor = (void (*)(int, int, int, int)) gpu_gl("glScissor");
-        }
-        if (viewport && scissor) {
-            viewport(0, 0, width, height);
-            scissor(0, 0, width, height);
-        }
-    }
+    fit_viewport(width, height);
 }
 
 void r3d_destroy(struct r3d_context *r)
@@ -559,6 +566,7 @@ int r3d_draw_into(void *pixels, int row_bytes, int width, int height)
     if (width > 0 && height > 0) {
         cur->w = width;
         cur->h = height;
+        fit_viewport(width, height);
     }
     return cur->into != NULL;
 }
@@ -630,6 +638,8 @@ const char *r3d_target(struct r3d_context *r, void *buffer, int width, int heigh
         if (cur == r)
             gpu->make_current(r->c, width, height);
     }
+    if (cur == r)
+        fit_viewport(width, height);
     return NULL;
 }
 

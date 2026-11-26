@@ -1014,3 +1014,234 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_
          hash_table_foreach(v3d->prog.cache[s->info.stage], entry) {
                  const struct v3d_cache_key *cache_key = entry->key;
                  struct v3d_compiled_shader *shader = entry->data;
+diff -ruN a/src/mesa/main/format_utils.c b/src/mesa/main/format_utils.c
+--- a/src/mesa/main/format_utils.c
++++ b/src/mesa/main/format_utils.c
+@@ -1413,6 +1413,59 @@
+  *
+  * \param[in]  count             the number of pixels to convert
+  */
++#if defined(__riscos__) && defined(__arm__)
++/* riscos-mesa: 8-bit to 8-bit swizzles (GL_RGB uploads padded to RGBX,
++ * BGR(A) to RGBA, luminance to RGBA...) 16 pixels at a time with NEON.
++ * The C loop above costs about 18 instructions a pixel for RGB to RGBX,
++ * most of a GL_RGB texture upload's CPU time. This library runs only on a
++ * Pi 4 (Cortex-A72), which always has NEON. Bit for bit the C loop's
++ * result, except a NONE channel (an X channel, as in RGBX: the C loop
++ * writes an uninitialised byte there), which gets the "one" value. The
++ * rest of a row (under 16 pixels) is done by the C loop. Returns the
++ * pixels done. */
++#include <arm_neon.h>
++__attribute__((target("fpu=neon")))
++static int
++riscos_swizzle_ubyte_neon(void *void_dst, int num_dst_channels,
++                          const void *void_src, int num_src_channels,
++                          const uint8_t swizzle[4], bool normalized, int count)
++{
++   const uint8_t *src = void_src;
++   uint8_t *dst = void_dst;
++   uint8x16_t ch[7];
++   int i, n = count & ~15;
++
++   if (num_dst_channels < 2 || n == 0)
++      return 0;
++   for (i = 0; i < num_dst_channels; i++)
++      if (swizzle[i] > MESA_FORMAT_SWIZZLE_NONE ||
++          (swizzle[i] < 4 && swizzle[i] >= num_src_channels))
++         return 0;
++   ch[4] = vdupq_n_u8(0);
++   ch[5] = vdupq_n_u8(normalized ? UINT8_MAX : 1);
++   ch[6] = ch[5];
++   for (i = 0; i < n; i += 16) {
++      switch (num_src_channels) {
++      case 1: ch[0] = vld1q_u8(src); break;
++      case 2: { uint8x16x2_t v = vld2q_u8(src); ch[0] = v.val[0]; ch[1] = v.val[1]; break; }
++      case 3: { uint8x16x3_t v = vld3q_u8(src); ch[0] = v.val[0]; ch[1] = v.val[1]; ch[2] = v.val[2]; break; }
++      default: { uint8x16x4_t v = vld4q_u8(src);
++                 ch[0] = v.val[0]; ch[1] = v.val[1]; ch[2] = v.val[2]; ch[3] = v.val[3]; break; }
++      }
++      switch (num_dst_channels) {
++      case 2: { uint8x16x2_t o = { { ch[swizzle[0]], ch[swizzle[1]] } }; vst2q_u8(dst, o); break; }
++      case 3: { uint8x16x3_t o = { { ch[swizzle[0]], ch[swizzle[1]], ch[swizzle[2]] } };
++                vst3q_u8(dst, o); break; }
++      default: { uint8x16x4_t o = { { ch[swizzle[0]], ch[swizzle[1]], ch[swizzle[2]], ch[swizzle[3]] } };
++                 vst4q_u8(dst, o); break; }
++      }
++      src += 16 * num_src_channels;
++      dst += 16 * num_dst_channels;
++   }
++   return n;
++}
++#endif
++
+ void
+ _mesa_swizzle_and_convert(void *void_dst, enum mesa_array_format_datatype dst_type, int num_dst_channels,
+                           const void *void_src, enum mesa_array_format_datatype src_type, int num_src_channels,
+@@ -1423,6 +1476,18 @@
+                                   swizzle, normalized, count))
+       return;
+ 
++#if defined(__riscos__) && defined(__arm__)
++   if (dst_type == MESA_ARRAY_FORMAT_TYPE_UBYTE && src_type == MESA_ARRAY_FORMAT_TYPE_UBYTE) {
++      int done = riscos_swizzle_ubyte_neon(void_dst, num_dst_channels, void_src, num_src_channels,
++                                           swizzle, normalized, count);
++      if (done == count)
++         return;
++      void_dst = (uint8_t *) void_dst + done * num_dst_channels;
++      void_src = (const uint8_t *) void_src + done * num_src_channels;
++      count -= done;
++   }
++#endif
++
+    switch (dst_type) {
+    case MESA_ARRAY_FORMAT_TYPE_FLOAT:
+       convert_float(void_dst, num_dst_channels, void_src, src_type,
+diff -ruN a/src/mesa/vbo/vbo_minmax_index.c b/src/mesa/vbo/vbo_minmax_index.c
+--- a/src/mesa/vbo/vbo_minmax_index.c
++++ b/src/mesa/vbo/vbo_minmax_index.c
+@@ -228,6 +228,74 @@
+ }
+ 
+ 
++#if defined(__riscos__) && defined(__arm__)
++/* riscos-mesa: the lowest and highest index of a draw from the program's
++ * memory (or a buffer not yet in the cache) with NEON, 8 or 16 at a time.
++ * Mesa has an SSE4.1 version only; the C loops cost about 7 instructions an
++ * index, a third of the CPU time of glDrawElements from client arrays.
++ * This library runs only on a Pi 4 (Cortex-A72), which always has NEON.
++ * The same result as the C loops; a count of 0 leaves them as they are. */
++#include <arm_neon.h>
++__attribute__((target("fpu=neon")))
++static void
++riscos_minmax_u32(const GLuint *p, unsigned count, GLuint *min_out, GLuint *max_out)
++{
++   GLuint mn = *min_out, mx = *max_out;
++   unsigned i = 0;
++   if (count >= 8) {
++      uint32x4_t vmn = vdupq_n_u32(mn), vmx = vdupq_n_u32(mx);
++      for (; i + 8 <= count; i += 8) {
++         uint32x4_t a = vld1q_u32(p + i), b = vld1q_u32(p + i + 4);
++         vmn = vminq_u32(vmn, vminq_u32(a, b));
++         vmx = vmaxq_u32(vmx, vmaxq_u32(a, b));
++      }
++      uint32x2_t m2 = vpmin_u32(vget_low_u32(vmn), vget_high_u32(vmn));
++      uint32x2_t x2 = vpmax_u32(vget_low_u32(vmx), vget_high_u32(vmx));
++      m2 = vpmin_u32(m2, m2);
++      x2 = vpmax_u32(x2, x2);
++      mn = vget_lane_u32(m2, 0);
++      mx = vget_lane_u32(x2, 0);
++   }
++   for (; i < count; i++) {
++      if (p[i] > mx) mx = p[i];
++      if (p[i] < mn) mn = p[i];
++   }
++   *min_out = mn;
++   *max_out = mx;
++}
++
++__attribute__((target("fpu=neon")))
++static void
++riscos_minmax_u16(const GLushort *p, unsigned count, GLuint *min_out, GLuint *max_out)
++{
++   GLuint mn = *min_out, mx = *max_out;
++   unsigned i = 0;
++   if (count >= 16) {
++      uint16x8_t vmn = vdupq_n_u16(0xFFFF), vmx = vdupq_n_u16(0);
++      for (; i + 16 <= count; i += 16) {
++         uint16x8_t a = vld1q_u16(p + i), b = vld1q_u16(p + i + 8);
++         vmn = vminq_u16(vmn, vminq_u16(a, b));
++         vmx = vmaxq_u16(vmx, vmaxq_u16(a, b));
++      }
++      uint16x4_t m4 = vmin_u16(vget_low_u16(vmn), vget_high_u16(vmn));
++      uint16x4_t x4 = vmax_u16(vget_low_u16(vmx), vget_high_u16(vmx));
++      m4 = vpmin_u16(m4, m4);
++      x4 = vpmax_u16(x4, x4);
++      m4 = vpmin_u16(m4, m4);
++      x4 = vpmax_u16(x4, x4);
++      if (vget_lane_u16(m4, 0) < mn) mn = vget_lane_u16(m4, 0);
++      if (vget_lane_u16(x4, 0) > mx) mx = vget_lane_u16(x4, 0);
++   }
++   for (; i < count; i++) {
++      if (p[i] > mx) mx = p[i];
++      if (p[i] < mn) mn = p[i];
++   }
++   *min_out = mn;
++   *max_out = mx;
++}
++#endif
++
++
+ void
+ vbo_get_minmax_index_mapped(unsigned count, unsigned index_size,
+                             unsigned restartIndex, bool restart,
+@@ -254,6 +322,10 @@
+          }
+          else
+ #endif
++#if defined(__riscos__) && defined(__arm__)
++            riscos_minmax_u32(ui_indices, count, &min_ui, &max_ui);
++         if (0)
++#endif
+             for (unsigned i = 0; i < count; i++) {
+                if (ui_indices[i] > max_ui) max_ui = ui_indices[i];
+                if (ui_indices[i] < min_ui) min_ui = ui_indices[i];
+@@ -276,6 +348,10 @@
+          }
+       }
+       else {
++#if defined(__riscos__) && defined(__arm__)
++         riscos_minmax_u16(us_indices, count, &min_us, &max_us);
++         if (0)
++#endif
+          for (unsigned i = 0; i < count; i++) {
+             if (us_indices[i] > max_us) max_us = us_indices[i];
+             if (us_indices[i] < min_us) min_us = us_indices[i];
+diff -ruN a/src/broadcom/common/v3d_tiling.c b/src/broadcom/common/v3d_tiling.c
+--- a/src/broadcom/common/v3d_tiling.c
++++ b/src/broadcom/common/v3d_tiling.c
+@@ -277,6 +277,45 @@
+         uint32_t align_x2 = x2 & ~(utile_w - 1);
+         uint32_t align_y2 = y2 & ~(utile_h - 1);
+ 
++        /* riscos-mesa: in UIF layouts (most textures and render targets)
++         * each utile's address is worked out here a row of utiles at a
++         * time, rather than by get_pixel_offset for each (about 60
++         * instructions a utile through the function pointer, more than the
++         * NEON copy of the utile itself). The same addresses as
++         * v3d_get_uif_pixel_offset at a utile's top left corner. */
++#ifdef __riscos__
++        if ((get_pixel_offset == v3d_get_uif_xor_pixel_offset ||
++             get_pixel_offset == v3d_get_uif_no_xor_pixel_offset) &&
++            align_y1 < align_y2 && align_x1 < align_x2) {
++                bool do_xor = get_pixel_offset == v3d_get_uif_xor_pixel_offset;
++                uint32_t log2_mb_w = ffs(utile_w * 2) - 1;
++                uint32_t log2_mb_h = ffs(utile_h * 2) - 1;
++                uint32_t mb_h = align(image_h, 1 << log2_mb_h) >> log2_mb_h;
++                for (uint32_t y = align_y1; y < align_y2; y += utile_h) {
++                        void *cpu_row = cpu + (y - box->y) * cpu_stride;
++                        uint32_t mb_y = y >> log2_mb_h;
++                        uint32_t row_off = ((y - (mb_y << log2_mb_h)) < utile_h) ? 0 : 128;
++
++                        for (uint32_t x = align_x1; x < align_x2; x += utile_w) {
++                                uint32_t mb_x = x >> log2_mb_w;
++                                uint32_t my = (do_xor && ((mb_x / 4) & 1)) ? mb_y ^ 0x10 : mb_y;
++                                uint32_t mb_id = (mb_x / 4) * ((mb_h - 1) * 4) + mb_x + my * 4;
++                                uint32_t off = mb_id * 256 + row_off +
++                                               (((x - (mb_x << log2_mb_w)) < utile_w) ? 0 : 64);
++                                void *utile_gpu = gpu + off;
++                                void *utile_cpu = cpu_row + (x - box->x) * cpp;
++
++                                if (is_load) {
++                                        v3d_load_utile(utile_cpu, cpu_stride,
++                                                       utile_gpu, utile_gpu_stride);
++                                } else {
++                                        v3d_store_utile(utile_gpu, utile_gpu_stride,
++                                                        utile_cpu, cpu_stride);
++                                }
++                        }
++                }
++        } else
++#endif
+         /* Load/store all the whole utiles first. */
+         for (uint32_t y = align_y1; y < align_y2; y += utile_h) {
+                 void *cpu_row = cpu + (y - box->y) * cpu_stride;

@@ -4,6 +4,17 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-25 (in development)
+
+- **On the GPU, OSMesa contexts drew into one pixel when the program never called `glViewport`.** 20.3.5-24 fixed this for EGL surfaces only (libOSMesa's RISC3D switch, `r3d_surface`). A context made current with `OSMesaMakeCurrent`, or drawing into the program's memory (`r3d_draw_into`), kept the 1x1 viewport Mesa gave it before it had a buffer. The first buffer now sets the viewport and scissor box to fit, in all three cases. Found by the new `streamtest`'s checks: on the owner's Pi 4 all four failed with 20.3.5-24 (the whole texture drawn into the corner pixel) and pass with the fix.
+- **Texture uploads and indexed draws from the program's memory cost the GPU library's CPU less** (`v3d/patches`). Measured with a new test, `streamtest`: 8 uploads a frame of a 256x256 texture, 64 `glDrawElements` a frame from client arrays, and `glReadPixels`, with a check of each upload format.
+  - **8-bit swizzles with NEON**, 16 pixels at a time (`main/format_utils.c`). This covers GL_RGB data padded to RGBX, BGR(A) to RGBA, and luminance. The C loop cost about 18 instructions a pixel for RGB, nearly three quarters of a GL_RGB upload. The result is bit for bit the C loop's, except an X channel, which the C loop leaves undefined.
+  - **The lowest and highest index of a draw with NEON** (`vbo/vbo_minmax_index.c`), 8 or 16 indices at a time. Mesa has an SSE4.1 version only; the C loop cost about 7 instructions an index.
+  - **Textures tiled a row of utiles at a time** (`broadcom/common/v3d_tiling.c`). In the GPU's UIF layout each 4x4 utile's address was worked out by a call through a function pointer, about 60 instructions, more than the NEON copy of the utile. The addresses are the same: checked against Mesa's own code over 20,000 random boxes, loads and stores, at every pixel size.
+  - The NEON code is checked against the C over 260,000 random cases under qemu-arm. The GPU library runs only on a Pi 4, which always has NEON.
+  - On the owner's Pi 4, CPU time per 256x256 upload: RGBA 0.48 ms to 0.23, RGB 0.76 to 0.29, BGRA 0.48 to 0.23, luminance 0.20 to 0.13. `glReadPixels` in BGRA: 1.67 ms to 1.13. Indexed draws from client arrays: 8% less (most of the rest is copying the vertices).
+- New test `streamtest` (in the tests zip).
+
 ## 20.3.5-24: windows shown by the GPU, half the CPU a draw call, and UnixLib 5.0.3.12
 
 Natively on a Pi 4, a window the GPU draws is now shown by the GPU too (V3DRender's present), under menus and other windows, scaled by it when the window has a render size: a 640x400 window at 565 fps where the plot gave 66. Draw calls that change state cost the CPU half as much or less; the GPU starts on a frame while the swap waits for the vsync, and no longer stores depth and stencil at the end of it. EGL gains 16-bit (5:6:5) configs, in software and on the GPU. A buffer the GPU refuses is `GL_OUT_OF_MEMORY` rather than a crash, and SDL's mouse look, 16 bpp desktops and video restart are fixed. Built with riscos-crossdev 1.14 (UnixLib 5.0.3.12).
