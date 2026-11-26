@@ -1245,3 +1245,43 @@ diff -ruN a/src/broadcom/common/v3d_tiling.c b/src/broadcom/common/v3d_tiling.c
          /* Load/store all the whole utiles first. */
          for (uint32_t y = align_y1; y < align_y2; y += utile_h) {
                  void *cpu_row = cpu + (y - box->y) * cpu_stride;
+diff -ruN a/src/broadcom/common/v3d_util.c b/src/broadcom/common/v3d_util.c
+--- a/src/broadcom/common/v3d_util.c
++++ b/src/broadcom/common/v3d_util.c
+@@ -21,6 +21,7 @@
+  * IN THE SOFTWARE.
+  */
+ 
++#include <stdlib.h>
+ #include "v3d_util.h"
+ #include "v3d_limits.h"
+ #include "util/macros.h"
+@@ -305,7 +306,28 @@
+     * changed it needs to be adjusted.
+     */
+    STATIC_ASSERT(V3D_TILE_ALLOC_INITIAL_BLOCK_SIZE == 128);
++#ifdef __riscos__
++   /* riscos-mesa: up to 4 MB rather than 512 KB. On RISC OS each binner
++    * overflow is met by V3DRender from a pool of its own, and a frame that
++    * outruns the pool stalls the binner until the job times out and the
++    * GPU is reset (0 A.D.: about 2.5 overflows a frame at 1024x768, and a
++    * reset every 4 to 5 s). Freed tile_alloc BOs go back to Mesa's cache,
++    * so the larger ones cost memory, not time. *Set V3DM$TileAlloc <KB>
++    * changes the most (64 to 65536; 512 is Mesa's own). */
++   {
++      static uint32_t cap;
++      if (!cap) {
++         const char *v = getenv("V3DM$TileAlloc");
++         long kb = v ? strtol(v, NULL, 10) : 4096;
++         if (kb < 64 || kb > 65536)
++            kb = 4096;
++         cap = (uint32_t) kb * 1024;
++      }
++      alloc_size += MIN2((tiles_size * draws) / 2, cap);
++   }
++#else
+    alloc_size += MIN2((tiles_size * draws) / 2, 512 * 1024);
++#endif
+    alloc_size = align(alloc_size, page_size);
+ 
+    *tile_alloc_size = alloc_size;

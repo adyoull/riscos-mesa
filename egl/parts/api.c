@@ -463,6 +463,10 @@ static EGLBoolean query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attri
            (something overlaps the window) */
         *value = s->ovl_shown ? 1 : s->ovl_id ? 2 : 0;
         break;
+    case EGL_PRESENT_RISCOS:
+        /* shown by the GPU's present (V3DRender), not plotted or overlaid */
+        *value = s->kind == SURF_WINDOW && s->r3d_pres && !s->ovl_shown ? EGL_TRUE : EGL_FALSE;
+        break;
     case EGL_MULTISAMPLE_RESOLVE: *value = EGL_MULTISAMPLE_RESOLVE_DEFAULT; break;
     case EGL_HORIZONTAL_RESOLUTION:
     case EGL_VERTICAL_RESOLUTION:

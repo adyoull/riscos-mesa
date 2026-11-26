@@ -110,6 +110,14 @@ extern "C" {
 #define EGL_RENDER_WIDTH_RISCOS         0x3FF7
 #define EGL_RENDER_HEIGHT_RISCOS        0x3FF8
 
+/* eglQuerySurface only (riscos-mesa 20.3.5-25): EGL_TRUE when a window
+   surface's frames are shown by the GPU itself (natively on a Pi 4, the
+   GPU library drawing and V3DRender 0.31 or later presenting into the
+   window's visible rectangles), EGL_FALSE when they're plotted by the CPU
+   or shown through an overlay. As EGL_OVERLAY_RISCOS, it says how the
+   last frames were shown, so ask after a swap. */
+#define EGL_PRESENT_RISCOS              0x3FFD
+
 
 /* ModeFlags colour order bits reported as EGL_NATIVE_VISUAL_ID */
 #define EGL_RISCOS_VISUAL_TBGR          0x0000

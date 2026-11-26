@@ -481,8 +481,14 @@ static void r3dw_present_collected(egl_display *d)
     r3dw_pres.n = 0;
     r = c && c->r3d && c->draw == s
         ? r3d_present_scaled(r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h) : -ENOENT;
-    if (r == 0)
+    if (r == 0) {
+        /* (EGL$OverlayStatus said "plotted" for such windows, which was
+           out of date: 0 A.D.) */
+        ovl_status(r3dw_pres.shown_w ? "presented by the GPU (V3DRender), scaled to %dx%d"
+                                     : "presented by the GPU (V3DRender)",
+                   r3dw_pres.shown_w, r3dw_pres.shown_h);
         return;
+    }
     if (r != -EBUSY && r != -ENOENT) {
         screen_info scr;
         read_screen(&scr);
