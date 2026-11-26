@@ -455,6 +455,12 @@ static void r3dw_collect(egl_surface *s, const int *block, const screen_info *sc
         r3dw_pres.shown_h = (block[4] - block[2]) >> scr->yeig;
         if (r3dw_pres.shown_w < 1) r3dw_pres.shown_w = 1;
         if (r3dw_pres.shown_h < 1) r3dw_pres.shown_h = 1;
+        /* a render size the same as the visible area (SDL always gives
+           one): shown as it is, not through the scaled present, which
+           costs V3DRender a render job a frame (0 A.D.: one more GPU job
+           for every frame shown) */
+        if (r3dw_pres.shown_w == s->w && r3dw_pres.shown_h == s->h && s->scale <= 1)
+            r3dw_pres.shown_w = r3dw_pres.shown_h = 0;
     }
     p = r3dw_pres.px + r3dw_pres.n * 6;
     p[0] = clip->x0 >> scr->xeig;
@@ -482,6 +488,7 @@ static void r3dw_present_collected(egl_display *d)
     r = c && c->r3d && c->draw == s
         ? r3d_present_scaled(r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h) : -ENOENT;
     if (r == 0) {
+        est.gpu_shown++;
         /* (EGL$OverlayStatus said "plotted" for such windows, which was
            out of date: 0 A.D.) */
         ovl_status(r3dw_pres.shown_w ? "presented by the GPU (V3DRender), scaled to %dx%d"
@@ -489,6 +496,7 @@ static void r3dw_present_collected(egl_display *d)
                    r3dw_pres.shown_w, r3dw_pres.shown_h);
         return;
     }
+    est.gpu_refused++;
     if (r != -EBUSY && r != -ENOENT) {
         screen_info scr;
         read_screen(&scr);

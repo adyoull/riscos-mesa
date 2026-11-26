@@ -186,6 +186,44 @@ static unsigned int monotonic_cs(void)
     return (unsigned int) r.r[0];
 }
 
+/* *Set EGL$Stats 1: every 5 seconds, a line on stderr of what window
+   swaps did: how many, how many window updates and rectangles they gave
+   (and Wimp redraws), how many frames the GPU's present showed or
+   refused, and how many were plotted. For telling a program's frame count
+   from what reached the screen (0 A.D., 20.3.5-25). */
+static struct {
+    unsigned calls, swaps, updates, rects, redraw_rects, gpu_shown, gpu_refused, plotted, last;
+    int in_swap;
+} est;
+
+static int est_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("EGL$Stats");
+        on = v && v[0] && v[0] != '0';
+    }
+    return on;
+}
+
+static void est_tick(void)
+{
+    unsigned now;
+    if (!est_on())
+        return;
+    now = monotonic_cs();
+    if (!est.last)
+        est.last = now;
+    if (now - est.last < 500)
+        return;
+    fprintf(stderr, "EGL$Stats: %u eglSwapBuffers calls, %u window swaps, %u window updates (%u rectangles; %u in redraws), "
+            "%u shown by the GPU, %u refused, %u plotted, in %.1f s\n",
+            est.calls, est.swaps, est.updates, est.rects, est.redraw_rects, est.gpu_shown, est.gpu_refused,
+            est.plotted, (now - est.last) / 100.0);
+    memset(&est, 0, sizeof est);
+    est.last = now;
+}
+
 /* Microseconds (monotonic), or -1 if there's no HAL counter to read. */
 static long long now_us(void)
 {
@@ -602,6 +640,7 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
        visible area surface (only != NULL) replots the work area ones too. */
     read_screen(&s);
     while (more) {
+        if (est.in_swap) est.rects++; else est.redraw_rects++;
         clip = redraw_clip(block);
         for (surf = d->surfaces; surf; surf = surf->next) {
             if (!window_surface_in(surf, handle) || surf->fixed || (only && only != surf))
@@ -629,6 +668,7 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
                     r3dw_collect(surf, block, &s, &pieces[i]);
             } else if (n == 1 && pieces[0].x0 == clip.x0 && pieces[0].x1 == clip.x1 &&
                 pieces[0].y0 == clip.y0 && pieces[0].y1 == clip.y1) {
+                est.plotted++;
                 plot_rectangle(surf, block, &s, &clip);
             } else {
                 for (i = 0; i < n; i++) {
@@ -1040,6 +1080,7 @@ static void present_window(egl_display *d, egl_surface *surf, const screen_info 
         r.r[1] = (int) block;
         if (_kernel_swi(Wimp_UpdateWindow, &r, &r) != NULL)
             return;
+        est.updates++;
         plot_loop(d, surf->handle, surf, block, r.r[0]);
     }
 }

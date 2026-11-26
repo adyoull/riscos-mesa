@@ -1049,6 +1049,7 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
     screen_info scr;
     int changed, is_current;
 
+    est.calls++;
     if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
         return EGL_FALSE;
     if (n < 0 || (n > 0 && !rects))
@@ -1072,6 +1073,8 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
     }
 
     read_screen(&scr);
+    est.swaps++;
+    est.in_swap = 1;
     if (is_current && thr()->active && thr()->active->r3d) {
         /* RISC3D: the frame onto a display plane (zero copy), or read back
            into the surface's pixels and shown as usual */
@@ -1081,8 +1084,10 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         r3d_end_frame();                /* depth/stencil: undefined after the swap, not stored */
         plane = r3dw_overlay_frame(d, c, s, &scr);
         if (plane <= 0) {
-            if (!s->r3d_pres && r3dw_frame_into(s, c->r3d_overlapped && !big) < 0)
+            if (!s->r3d_pres && r3dw_frame_into(s, c->r3d_overlapped && !big) < 0) {
+                est.in_swap = 0;
                 return fail(EGL_BAD_SURFACE);
+            }
             r3dw_present_vsync(s);      /* (the GPU's present: nothing read back) */
             if (plane < 0)
                 n = 0;                  /* was on the plane: show all of it */
@@ -1095,6 +1100,8 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         r3dw_present_vsync(s);          /* a desktop window: timed to the vsync */
         present(d, s, &scr, n > 0 ? rects : NULL, n);
     }
+    est.in_swap = 0;
+    est_tick();
     s->swaps++;
     s->age_queried = 0;
     s->n_damage = -1;
