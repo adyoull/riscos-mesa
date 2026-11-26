@@ -6,6 +6,11 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 
 ## 20.3.5-25 (in development)
 
+- **SDL: every GL frame in a window is shown.** SDL's driver gave a window's EGL surface swap interval 1 whatever the program set, and held a frame that would have to wait for the vsync, to show it from the event loop. With V3DRender's present (20.3.5-24) that wait applies to every window, so a held frame was often replaced by the next swap before the event loop showed it. 0 A.D. at interval 0 showed about a third of its frames, at interval 1 about 70%, and spent 10-16 ms of each frame in the event loop showing held ones. Now, in a window not on an overlay:
+  - at interval 0 the EGL surface's interval is 0, and every frame is shown at once (it may tear, as the program asked);
+  - with vsync, the swap waits (mostly in `Wimp_PollIdle`, then up to the vsync) and shows every frame.
+
+  Only frames through a hardware overlay are still held for a buffer switch. SDL host harness: all checks pass.
 - **SDL windows are presented unscaled.** SDL always gives its window surfaces a render size, the window's own, and EGL took any render size as a scaled window. So every SDL GL window went through V3DRender's scaled present, which costs a GPU render job a frame, rather than its plain copy. A render size the same as the visible area is now shown as it is. Found from 0 A.D.'s `V3DM$Stats`: one more render job for each frame shown.
 - **`*Set EGL$Stats 1`:** every 5 seconds, a line on stderr of what window swaps did. It counts `eglSwapBuffers` calls, window swaps, window updates and their rectangles (and those in Wimp redraws), frames the GPU showed or refused, and rectangles plotted. A program can compare its own frame count with what reached the screen (0 A.D.).
 - **On the GPU, a frame's binner gets up to 4 MB of tile memory to start with, not 512 KB** (`v3d/patches`: `broadcom/common/v3d_util.c`). Each time the binner outgrows it, V3DRender has to give it more from a pool of its own. A frame that outran the pool stalled until the job timed out and the GPU was reset. 0 A.D. at 1024x768 overflowed about 2.5 times a frame, with a reset every 4 to 5 seconds. Freed tile memory goes back to Mesa's buffer cache, so the larger blocks cost memory, not time. `*Set V3DM$TileAlloc <KB>` changes the most (64 to 65536; 512 is Mesa's own).

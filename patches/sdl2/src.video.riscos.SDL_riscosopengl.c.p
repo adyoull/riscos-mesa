@@ -2,7 +2,7 @@ diff --git src/video/riscos/SDL_riscosopengl.c src/video/riscos/SDL_riscosopengl
 new file mode 100644
 --- /dev/null
 +++ src/video/riscos/SDL_riscosopengl.c
-@@ -0,0 +1,1121 @@
+@@ -0,0 +1,1135 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2022 Sam Lantinga <slouken@libsdl.org>
@@ -352,8 +352,9 @@ new file mode 100644
 +    eglBindAPI(ctx->es ? EGL_OPENGL_ES_API : EGL_OPENGL_API);
 +    if (!eglMakeCurrent(gl_dpy, data->egl_surface, data->egl_surface, ctx->eglctx))
 +        return SDL_SetError("eglMakeCurrent failed (0x%x)", (unsigned) eglGetError());
-+    /* SDL paces frames itself (RISCOS_GL_Pace). EGL's interval only matters
-+       through an overlay, where 1 keeps to one buffer switch per vsync. */
++    /* SDL paces frames itself (RISCOS_GL_Pace). EGL's interval decides
++       whether a window's frame waits for the vsync to be shown; set at
++       each swap (EGL_SwapWindow). */
 +    eglSwapInterval(gl_dpy, data->egl_handle >= 0 ? 1 : 0);
 +    return 0;
 +}
@@ -550,6 +551,7 @@ new file mode 100644
 +    SDL_VideoData *vdata = (SDL_VideoData *) _this->driverdata;
 +    SDL_WindowData *data = (SDL_WindowData *) window->driverdata;
 +    int made, tries;
++    EGLint ovl = 0;
 +
 +    /* Full screen <-> window since the last frame: the surface moves to the
 +       new target, and the frame drawn into the old one is gone; the next
@@ -577,6 +579,18 @@ new file mode 100644
 +       A held frame is shown as the surface is when the event loop gets to
 +       it, so a program that pumps events after starting to draw its next
 +       frame can have that partly drawn frame shown until it swaps. */
++    /* A window not on an overlay (plotted, or V3DRender's present): EGL's
++       interval follows the program's, so at interval 0 every frame is
++       shown at once (it may tear), and with vsync EGL waits for it (below,
++       mostly in Wimp_PollIdle) and shows every frame. Before 20.3.5-25 the
++       interval was always 1 and such frames could be held like an
++       overlay's, then replaced by the next swap before the event loop
++       showed them: 0 A.D. showed a third of its frames at interval 0 and
++       70% at interval 1. Through an overlay, frames still wait for a
++       buffer switch and may be held (below). */
++    eglQuerySurface(gl_dpy, data->egl_surface, EGL_OVERLAY_RISCOS, &ovl);
++    if (data->egl_handle >= 0)
++        eglSwapInterval(gl_dpy, (ovl != 0 || vdata->gl_swap_interval > 0) ? 1 : 0);
 +    if (SDL_ThreadID() == vdata->main_thread && eglSwapWouldWaitRISCOS(gl_dpy, data->egl_surface)) {
 +        for (tries = 0; vdata->gl_swap_interval > 0 && tries < 3; tries++) {
 +            if (!RISCOS_WimpDelay(_this, 10))
@@ -584,7 +598,7 @@ new file mode 100644
 +            if (!eglSwapWouldWaitRISCOS(gl_dpy, data->egl_surface))
 +                break;
 +        }
-+        if (eglSwapWouldWaitRISCOS(gl_dpy, data->egl_surface)) {
++        if (ovl != 0 && eglSwapWouldWaitRISCOS(gl_dpy, data->egl_surface)) {
 +            data->gl_pending = 1;
 +            return 0;
 +        }
