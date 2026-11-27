@@ -1052,7 +1052,12 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
         b->other = t;
     }
     b->rotated = 1;
-    p_atomic_inc(&b->base.stamp);       /* the state tracker takes the new colour buffer */
+    /* the state tracker takes the new colour buffer: a new stamp, and the
+       framebuffer state marked changed (it only looks at the stamp when it
+       revalidates the framebuffer; without this it went on drawing into
+       the old buffer, and every other frame shown was stale or black) */
+    p_atomic_inc(&b->base.stamp);
+    st_context_invalidate_state(c->st, ST_INVALIDATE_FB_STATE);
     if (dev.trace)
         fprintf(stderr, "v3dm: overlap: frame %p shown next, %p shown now, drawing into %p\n",
                 (void *) b->other, (void *) b->show, (void *) b->textures[b->main]);
