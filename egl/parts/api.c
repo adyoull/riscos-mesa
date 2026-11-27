@@ -1093,7 +1093,16 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         egl_context *c = thr()->active;
         int big = (size_t) s->w * s->h * 4 > 16u * 1024 * 1024;
         int plane;
-        r3d_end_frame();                /* depth/stencil: undefined after the swap, not stored */
+        /* depth/stencil: undefined after the swap, not stored. A frame the
+           GPU presents may overlap (the swap shows the one before while
+           the GPU draws this: GPU library 9, V3DM$Overlap) when the whole
+           frame is shown and the program can't see the old back buffer
+           (no damage rectangles or partial update, buffer age not asked,
+           not EGL_BUFFER_PRESERVED). */
+        if (s->r3d_pres)
+            r3d_end_frame_shown(n == 0 && !s->age_queried && s->swap_behavior != EGL_BUFFER_PRESERVED);
+        else
+            r3d_end_frame();
         plane = r3dw_overlay_frame(d, c, s, &scr);
         if (plane <= 0) {
             if (!s->r3d_pres && r3dw_frame_into(s, c->r3d_overlapped && !big) < 0) {
@@ -1104,6 +1113,8 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
             if (plane < 0)
                 n = 0;                  /* was on the plane: show all of it */
             present(d, s, &scr, n > 0 ? rects : NULL, n);
+            if (s->r3d_pres)
+                r3d_swap_end();
             r3dw_present_end_swap(s, &scr);
         }
     } else {

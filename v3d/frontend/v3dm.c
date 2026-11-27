@@ -57,6 +57,13 @@ struct v3dm_buffer {
     void *target;                       /* the caller's memory it is, or NULL */
     int target_row_bytes;
     int tiled;                          /* in the GPU's tiles, for v3dm_present */
+    /* Overlapped frames (v3dm_end_frame_shown, V3DM$Overlap): two colour
+       buffers in turn. The swap shows the frame before (show) while the
+       GPU draws the one just finished (other, once rotated), and the
+       program draws the next into textures[main]. */
+    struct pipe_resource *other;        /* the other colour buffer */
+    struct pipe_resource *show;         /* shown by this swap's present (until v3dm_swap_end) */
+    int rotated;                        /* other holds the newest finished frame */
 };
 
 struct v3dm_context {
@@ -73,6 +80,7 @@ struct v3dm_context {
     /* v3dm_present_scaled: the frame scaled by the GPU to the size it's
        shown at, in tiles, presented instead of the frame (NULL: none yet) */
     struct pipe_resource *scaled;
+    int unflushed;                      /* the newest frame's jobs not submitted yet (overlapped) */
 };
 
 static struct {
@@ -87,6 +95,7 @@ static struct {
     int trace;                  /* V3DM$Trace: frames made, chosen and finished, on stderr */
     int keep_depth;             /* V3DM$KeepDepth: v3dm_end_frame keeps depth/stencil (to compare) */
     int late_flush;             /* V3DM$LateFlush: v3dm_end_frame doesn't submit the frame (to compare) */
+    int overlap;                /* V3DM$Overlap: v3dm_end_frame_shown may overlap frames */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
     char error[160];
 } dev;
@@ -283,6 +292,8 @@ static void fb_destroy(struct v3dm_buffer *b)
     st_api_destroy_drawable(&b->base);  /* the state tracker lets go of it */
     for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
         pipe_resource_reference(&b->textures[i], NULL);
+    pipe_resource_reference(&b->other, NULL);
+    pipe_resource_reference(&b->show, NULL);
     FREE(b);
 }
 
@@ -481,6 +492,10 @@ int v3dm_init(void)
     dev.trace = getenv("V3DM$Trace") != NULL;
     dev.keep_depth = getenv("V3DM$KeepDepth") != NULL;
     dev.late_flush = getenv("V3DM$LateFlush") != NULL;
+    {
+        const char *v = getenv("V3DM$Overlap");
+        dev.overlap = v && v[0] && v[0] != '0';
+    }
     dev.fd = drm_riscos_open();
     if (dev.fd < 0) {
         snprintf(dev.error, sizeof dev.error, "the %s GPU's module wouldn't open", name);
@@ -850,12 +865,30 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height)
 {
     struct drm_riscos_present p;
-    struct pipe_resource *res = c && c->fb ? c->fb->textures[c->fb->main] : NULL;
+    struct pipe_resource *res = c && c->fb ? c->fb->textures[c->fb->main] : NULL, *src;
     unsigned long request = DRM_IOCTL_RISCOS_PRESENT;
     unsigned done = 0;
-    int scaled;
+    int scaled, flush_after = 0;
     if (!c || !dev.fd)
         return -ENODEV;
+    /* Overlapped (v3dm_end_frame_shown): in a swap, the frame before this
+       one (show), finished while the program drew this one, presented
+       before this one's jobs are submitted, so the GPU draws this one
+       while the CPU makes the next; otherwise (a redraw) the newest
+       finished frame. */
+    if (c->fb && c->fb->show)
+        res = c->fb->show;
+    else if (c->fb && c->fb->rotated && c->fb->other)
+        res = c->fb->other;
+    if (c->unflushed) {
+        if (c->fb && res == c->fb->show && res != c->fb->other)
+            flush_after = 1;
+        else {
+            st_context_flush(c->st, 0, NULL, NULL, NULL);       /* (it's the one shown) */
+            c->unflushed = 0;
+        }
+    }
+    src = res;
     if (width > V3D_MAX_IMAGE_DIMENSION || height > V3D_MAX_IMAGE_DIMENSION)
         return -EINVAL;
     scaled = res && n && width && height && (width != res->width0 || height != res->height0);
@@ -889,7 +922,12 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     }
     if (!dev.present_sync && drmSyncobjCreate(dev.fd, 0, &dev.present_sync))
         return -errno;
-    st_context_flush(c->st, 0, NULL, NULL, NULL);       /* its jobs submitted: present waits for them */
+    if (res != src)
+        flush_after = 0;                /* (our blit's jobs, and the frame's, before the present) */
+    if (!flush_after) {
+        st_context_flush(c->st, 0, NULL, NULL, NULL);   /* its jobs submitted: present waits for them */
+        c->unflushed = 0;
+    }
     p.out_sync = dev.present_sync;
     while (done < n) {
         unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
@@ -900,24 +938,37 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
             if (!done && e == EINVAL && (p.flags & DRM_RISCOS_PRESENT_SCALE)) {
                 /* this frame not taken scaled (its padding, say): our blit */
                 pipe_resource_reference(&c->scaled, NULL);
-                res = scale_frame(c, c->fb->textures[c->fb->main], width, height);
+                res = scale_frame(c, src, width, height);
                 memset(&p, 0, sizeof p);
                 if (!res || present_source(&p, res))
                     return -EINVAL;
                 st_context_flush(c->st, 0, NULL, NULL, NULL);   /* (the blit's jobs) */
+                c->unflushed = 0;
+                flush_after = 0;
                 p.out_sync = dev.present_sync;
                 request = DRM_IOCTL_RISCOS_PRESENT;
                 continue;
+            }
+            if (flush_after) {
+                st_context_flush(c->st, 0, NULL, NULL, NULL);
+                c->unflushed = 0;
             }
             return done ? -EIO : -e;
         }
         done += k;
     }
+    if (flush_after) {
+        /* the newest frame's jobs, queued after the present of the one
+           before: the GPU draws it while the program makes the next */
+        st_context_flush(c->st, 0, NULL, NULL, NULL);
+        c->unflushed = 0;
+    }
     /* stored before the caller lets the Wimp draw anything else there */
     if (drmSyncobjWait(dev.fd, &dev.present_sync, 1, INT64_MAX, 0, NULL))
         return -EIO;
     if (dev.trace)
-        fprintf(stderr, "v3dm: presented frame %p, %u rectangles%s\n", (void *) c->fb, n,
+        fprintf(stderr, "v3dm: presented %p (%s), %u rectangles%s\n", (void *) src,
+                c->fb->show ? "in a swap" : c->fb->rotated ? "newest finished" : "the frame", n,
                 request == DRM_IOCTL_RISCOS_PRESENT_SCALED ? ", scaled by the present" : "");
     return 0;
 }
@@ -940,6 +991,84 @@ void v3dm_end_frame(v3dm_context *c)
         pipe->invalidate_resource(pipe, c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
     if (!dev.late_flush)
         st_context_flush(c->st, 0, NULL, NULL, NULL);
+}
+
+/* v3dm_end_frame for a frame to be shown by v3dm_present in this swap.
+   overlap (the caller allows it: the whole frame shown, nothing reading
+   the back buffer's old contents) and V3DM$Overlap: the frame just drawn
+   is kept, its jobs not yet submitted, and this swap's present shows the
+   frame before it, which the GPU finished while the program drew this
+   one; then this one's jobs go, and the program draws the next into the
+   other colour buffer. The CPU and the GPU work at once: the swap waits
+   only for the copy of a finished frame, not for this frame's drawing
+   (V3DRender, measuring YSFlight: about 4 ms of each frame). A frame
+   later on screen. Otherwise as v3dm_end_frame. v3dm_swap_end after the
+   swap's presents. */
+void v3dm_end_frame_shown(v3dm_context *c, int overlap)
+{
+    struct v3dm_buffer *b;
+    struct pipe_context *pipe;
+    if (!c || !c->fb)
+        return;
+    b = c->fb;
+    pipe = c->st->pipe;
+    if (!(overlap && dev.overlap && b->tiled && !dev.late_flush && b->textures[b->main])) {
+        if (b->rotated) {
+            /* not overlapped any more: the newest finished frame was
+               other, the one just drawn is newer still */
+            b->rotated = 0;
+            pipe_resource_reference(&b->show, NULL);
+        }
+        v3dm_end_frame(c);
+        return;
+    }
+    if (!b->other) {
+        struct pipe_resource t = *b->textures[b->main];
+        pipe_reference_init(&t.reference, 1);
+        t.screen = dev.screen;
+        t.next = NULL;
+        b->other = dev.screen->resource_create(dev.screen, &t);
+        if (!b->other) {
+            v3dm_end_frame(c);
+            return;
+        }
+    }
+    if (!dev.keep_depth && pipe->invalidate_resource && b->textures[ST_ATTACHMENT_DEPTH_STENCIL])
+        pipe->invalidate_resource(pipe, b->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
+    if (c->unflushed) {                 /* the frame before wasn't presented: now it's due */
+        st_context_flush(c->st, 0, NULL, NULL, NULL);
+        c->unflushed = 0;
+    }
+    if (b->rotated) {
+        pipe_resource_reference(&b->show, b->other);    /* the frame before: shown this swap */
+        c->unflushed = 1;               /* this one's jobs go after its present */
+    } else {
+        pipe_resource_reference(&b->show, b->textures[b->main]);  /* the first: shown at once */
+        st_context_flush(c->st, 0, NULL, NULL, NULL);
+    }
+    {
+        struct pipe_resource *t = b->textures[b->main];
+        b->textures[b->main] = b->other;
+        b->other = t;
+    }
+    b->rotated = 1;
+    p_atomic_inc(&b->base.stamp);       /* the state tracker takes the new colour buffer */
+    if (dev.trace)
+        fprintf(stderr, "v3dm: overlap: frame %p shown next, %p shown now, drawing into %p\n",
+                (void *) b->other, (void *) b->show, (void *) b->textures[b->main]);
+}
+
+/* the end of a swap that called v3dm_end_frame_shown: the frame just
+   finished goes to the GPU if no present sent it */
+void v3dm_swap_end(v3dm_context *c)
+{
+    if (!c || !c->fb)
+        return;
+    pipe_resource_reference(&c->fb->show, NULL);
+    if (c->unflushed) {
+        st_context_flush(c->st, 0, NULL, NULL, NULL);
+        c->unflushed = 0;
+    }
 }
 
 /* Buffers the GPU module refused since this was last asked (v3d_bo_alloc
@@ -1037,6 +1166,8 @@ int v3dm_read(v3dm_context *c, void *pixels, int row_bytes, int top_first)
         return -1;
     res = c->fb->textures[ST_ATTACHMENT_BACK_LEFT] ? c->fb->textures[ST_ATTACHMENT_BACK_LEFT]
                                                    : c->fb->textures[ST_ATTACHMENT_FRONT_LEFT];
+    if (c->fb->rotated && c->fb->other)
+        res = c->fb->other;             /* (overlapped: the newest finished frame) */
     if (!res)
         return -1;
     w = c->fb->width;

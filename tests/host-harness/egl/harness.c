@@ -1024,6 +1024,27 @@ static void test_risc3d_present(void)
         eglSwapBuffers(dpy, ws);
         CHECK(fake_r3d_end_frames == ef + 1, "a swap ends the GPU's frame (depth/stencil not stored)");
     }
+    {
+        /* the whole frame shown: the swap may overlap (show the frame before
+           while the GPU draws this one); then the swap's end. Damage, buffer
+           age or a preserved buffer: never. */
+        extern int fake_r3d_overlap_asked, fake_r3d_swap_ends;
+        int ov = fake_r3d_overlap_asked, se = fake_r3d_swap_ends;
+        EGLint age;
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_r3d_overlap_asked == ov + 1 && fake_r3d_swap_ends == se + 1,
+              "a whole-frame swap: overlap allowed, and the swap's end told");
+        ov = fake_r3d_overlap_asked;
+        eglSwapBuffersWithDamageKHR(dpy, ws, dmg, 1);
+        CHECK(fake_r3d_overlap_asked == ov, "a swap with damage: no overlap");
+        eglQuerySurface(dpy, ws, EGL_BUFFER_AGE_EXT, &age);
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_r3d_overlap_asked == ov, "buffer age asked: no overlap");
+        eglSurfaceAttrib(dpy, ws, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED);
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_r3d_overlap_asked == ov, "EGL_BUFFER_PRESERVED: no overlap");
+        eglSurfaceAttrib(dpy, ws, EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED);
+    }
 
     /* damage: only that part, with its offset in the frame */
     pres = fake_r3d_presents;

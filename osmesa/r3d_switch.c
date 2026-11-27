@@ -441,6 +441,22 @@ void r3d_end_frame(void)
         gpu->end_frame(cur->c);
 }
 
+void r3d_end_frame_shown(int overlap)
+{
+    decide();
+    if (gpu && gpu->version >= 9 && cur)
+        gpu->end_frame_shown(cur->c, overlap);
+    else
+        r3d_end_frame();
+}
+
+void r3d_swap_end(void)
+{
+    decide();
+    if (gpu && gpu->version >= 9 && cur)
+        gpu->swap_end(cur->c);
+}
+
 int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     decide();

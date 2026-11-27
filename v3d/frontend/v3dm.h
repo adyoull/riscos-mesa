@@ -70,6 +70,11 @@ int v3dm_present(v3dm_context *c, const int *rects, unsigned n);
 /* the end of c's frame (eglSwapBuffers): its depth/stencil are dropped,
    not stored (undefined after a swap) */
 void v3dm_end_frame(v3dm_context *c);
+/* v3dm_end_frame for a frame shown by v3dm_present in this swap; overlap:
+   the swap may show the frame before while the GPU draws this one
+   (V3DM$Overlap). Then v3dm_swap_end after the swap's presents. */
+void v3dm_end_frame_shown(v3dm_context *c, int overlap);
+void v3dm_swap_end(v3dm_context *c);
 int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height);
 /* c's frame (c current), finished, as R,G,B,A bytes: rows row_bytes

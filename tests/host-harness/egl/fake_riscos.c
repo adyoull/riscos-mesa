@@ -869,6 +869,9 @@ int r3d_present(const int *rects, int n)
 int fake_r3d_scaled_ok, fake_r3d_shown_w, fake_r3d_shown_h, fake_r3d_scaled_presents;
 int fake_r3d_end_frames;
 void r3d_end_frame(void) { fake_r3d_end_frames++; }
+int fake_r3d_overlap_asked, fake_r3d_swap_ends;
+void r3d_end_frame_shown(int overlap) { fake_r3d_end_frames++; fake_r3d_overlap_asked += overlap != 0; }
+void r3d_swap_end(void) { fake_r3d_swap_ends++; }
 int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     int i, x, y;

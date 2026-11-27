@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 8
+#define RISCOS_MESA_GPU_VERSION 9
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -105,6 +105,14 @@ struct riscos_mesa_gpu {
        aren't stored, and its jobs are submitted (drawn while the swap
        waits for the vsync) */
     void (*end_frame)(void *context);
+    /* (version 9) end_frame for a frame that present (or present_scaled)
+       shows in this swap. overlap 1: the caller allows the swap to show
+       the frame before this one while the GPU draws this one (the whole
+       frame shown, nothing reading the back buffer's old contents); the
+       library does so with V3DM$Overlap set. Then swap_end once the
+       swap's presents are done. */
+    void (*end_frame_shown)(void *context, int overlap);
+    void (*swap_end)(void *context);
 };
 
 /* the library's one exported name */
