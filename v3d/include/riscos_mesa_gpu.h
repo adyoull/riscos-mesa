@@ -109,7 +109,7 @@ struct riscos_mesa_gpu {
        shows in this swap. overlap 1: the caller allows the swap to show
        the frame before this one while the GPU draws this one (the whole
        frame shown, nothing reading the back buffer's old contents); the
-       library does so with V3DM$Overlap set. Then swap_end once the
+       library does so unless V3DM$Overlap is 0. Then swap_end once the
        swap's presents are done. */
     void (*end_frame_shown)(void *context, int overlap);
     void (*swap_end)(void *context);

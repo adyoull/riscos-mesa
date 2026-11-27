@@ -95,7 +95,7 @@ static struct {
     int trace;                  /* V3DM$Trace: frames made, chosen and finished, on stderr */
     int keep_depth;             /* V3DM$KeepDepth: v3dm_end_frame keeps depth/stencil (to compare) */
     int late_flush;             /* V3DM$LateFlush: v3dm_end_frame doesn't submit the frame (to compare) */
-    int overlap;                /* V3DM$Overlap: v3dm_end_frame_shown may overlap frames */
+    int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
     char error[160];
 } dev;
@@ -493,8 +493,8 @@ int v3dm_init(void)
     dev.keep_depth = getenv("V3DM$KeepDepth") != NULL;
     dev.late_flush = getenv("V3DM$LateFlush") != NULL;
     {
-        const char *v = getenv("V3DM$Overlap");
-        dev.overlap = v && v[0] && v[0] != '0';
+        const char *v = getenv("V3DM$Overlap");     /* on unless "0" (20.3.5-25test9) */
+        dev.overlap = !(v && v[0] == '0');
     }
     dev.fd = drm_riscos_open();
     if (dev.fd < 0) {

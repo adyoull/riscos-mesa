@@ -74,7 +74,7 @@ int r3d_present_scaled(const int *rects, int n, int width, int height);
 void r3d_end_frame(void);
 /* r3d_end_frame for a frame r3d_present(_scaled) shows in this swap;
    overlap: the swap may show the frame before while the GPU draws this
-   one (GPU library version 9 and V3DM$Overlap; r3d_end_frame otherwise).
+   one (GPU library version 9, unless V3DM$Overlap 0; r3d_end_frame otherwise).
    r3d_swap_end after the swap's presents. */
 void r3d_end_frame_shown(int overlap);
 void r3d_swap_end(void);

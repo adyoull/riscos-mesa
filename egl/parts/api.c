@@ -1095,7 +1095,7 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         int plane;
         /* depth/stencil: undefined after the swap, not stored. A frame the
            GPU presents may overlap (the swap shows the one before while
-           the GPU draws this: GPU library 9, V3DM$Overlap) when the whole
+           the GPU draws this: GPU library 9, unless V3DM$Overlap 0) when the whole
            frame is shown and the program can't see the old back buffer
            (no damage rectangles or partial update, buffer age not asked,
            not EGL_BUFFER_PRESERVED). */
