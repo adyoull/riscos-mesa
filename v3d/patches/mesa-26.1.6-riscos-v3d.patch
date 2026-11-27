@@ -59,7 +59,13 @@ diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
 diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_bufmgr.c
 --- a/src/gallium/drivers/v3d/v3d_bufmgr.c
 +++ b/src/gallium/drivers/v3d/v3d_bufmgr.c
-@@ -27,10 +27,14 @@
+@@ -22,15 +22,20 @@
+  */
+ 
+ #include <errno.h>
++#include <stdlib.h>
+ #include <err.h>
+ #include <sys/mman.h>
  #include <fcntl.h>
  #include <xf86drm.h>
  #include <xf86drmMode.h>
@@ -74,7 +80,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  #include "util/ralloc.h"
  
  #include "v3d_context.h"
-@@ -75,9 +79,27 @@
+@@ -75,9 +80,45 @@
          }
  }
  
@@ -88,7 +94,25 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
 + * also met from a BO up to a quarter bigger. A failed allocation still
 + * frees the whole cache first, as before. */
 +#define RISCOS_BO_KEEP 8
-+#define RISCOS_BO_CACHE_MAX (48u << 20)
++/* the most kept: 128 MB (48 MB before 20.3.5-25: with overlapped frames,
++   V3DM$Overlap, two frames' buffers are in use at once, and 0 A.D. made and
++   closed about 480 buffers a second as the cache overflowed), or
++   *Set V3DM$BOCache <MB> (8 to 512). A refused allocation still frees the
++   whole cache and tries again, so the GPU module's area never fills with
++   it. */
++static uint32_t riscos_bo_cache_max(void)
++{
++        static uint32_t max;
++        if (!max) {
++                const char *v = getenv("V3DM$BOCache");
++                long mb = v ? strtol(v, NULL, 10) : 128;
++                if (mb < 8 || mb > 512)
++                        mb = 128;
++                max = (uint32_t) mb << 20;
++        }
++        return max;
++}
++#define RISCOS_BO_CACHE_MAX riscos_bo_cache_max()
 +#define RISCOS_BO_LOOK 4                /* non-empty bigger buckets tried */
 +static uint32_t riscos_cached_bytes;
 +#endif
@@ -102,7 +126,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          list_del(&bo->time_list);
          list_del(&bo->size_list);
  }
-@@ -93,6 +115,33 @@
+@@ -93,6 +134,33 @@
  
          struct v3d_bo *bo = NULL;
          mtx_lock(&cache->lock);
@@ -136,7 +160,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (!list_is_empty(&cache->size_list[page_index])) {
                  bo = list_first_entry(&cache->size_list[page_index],
                                        struct v3d_bo, size_list);
-@@ -128,6 +177,9 @@
+@@ -128,6 +196,9 @@
          size = align(size, 4096);
  
          bo = v3d_bo_from_cache(screen, size, name);
@@ -146,7 +170,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo) {
                  if (dump_stats) {
                          mesa_logd("Allocated %s %dkb from cache:", name, size / 1024);
-@@ -149,6 +201,9 @@
+@@ -149,6 +220,9 @@
          struct drm_v3d_create_bo create = {
                  .size = size
          };
@@ -156,7 +180,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
   retry:
          ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_CREATE_BO, &create);
-@@ -159,6 +214,42 @@
+@@ -159,6 +233,42 @@
                          v3d_bo_cache_free_all(&screen->bo_cache);
                          goto retry;
                  }
@@ -199,7 +223,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
                  mesa_loge("Failed to allocate device memory for BO");
                  free(bo);
-@@ -195,6 +286,14 @@
+@@ -195,6 +305,14 @@
  {
          struct v3d_screen *screen = bo->screen;
  
@@ -214,7 +238,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo->map) {
  #if USE_V3D_SIMULATOR
                  if (bo->name &&
-@@ -203,7 +302,11 @@
+@@ -203,7 +321,11 @@
                  } else
  #endif
                  {
@@ -226,7 +250,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
                  }
          }
-@@ -238,7 +341,12 @@
+@@ -238,7 +360,12 @@
          list_for_each_entry_safe(struct v3d_bo, bo, &cache->time_list,
                                   time_list) {
                  /* If it's more than a second old, free it. */
@@ -239,7 +263,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          if (dump_stats && !freed_any) {
                                  mesa_logd("Freeing stale BOs:");
                                  v3d_bo_dump_stats(screen);
-@@ -310,6 +418,9 @@
+@@ -310,6 +437,9 @@
          bo->free_time = time;
          list_addtail(&bo->size_list, &cache->size_list[page_index]);
          list_addtail(&bo->time_list, &cache->time_list);
@@ -249,7 +273,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (dump_stats) {
                  mesa_logd("Freed %s %dkb to cache:", bo->name, bo->size / 1024);
                  v3d_bo_dump_stats(screen);
-@@ -374,6 +485,19 @@
+@@ -374,6 +504,19 @@
          return bo;
  }
  
@@ -269,7 +293,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  struct v3d_bo *
  v3d_bo_open_name(struct v3d_screen *screen, uint32_t name)
  {
-@@ -476,6 +600,10 @@
+@@ -476,6 +619,10 @@
          struct v3d_screen *screen = bo->screen;
  
          MESA_TRACE_SCOPE("%s reason=\"%s\"", __func__, reason);
@@ -280,7 +304,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
          if (V3D_DBG(PERF) && timeout_ns && reason) {
                  if (v3d_wait_bo_ioctl(screen->fd, bo->handle, 0) == -ETIME) {
-@@ -515,8 +643,14 @@
+@@ -515,8 +662,14 @@
                  abort();
          }
  
