@@ -6,6 +6,8 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 
 ## 20.3.5-25 (in development)
 
+- **SDL with vsync in a window: the swap waits less.** SDL waited for the vsync in `Wimp_PollIdle` a centisecond at a time until EGL said it wouldn't wait, which often overshot the vsync, so the swap then waited for the next one. 0 A.D.'s swap took 37-40 ms with vsync on (26 fps without, 15 with). Now SDL asks EGL how long the wait is (`EGL_SWAP_WAIT_US_RISCOS`, new, `eglQuerySurface`), polls the Wimp for the whole centiseconds of it, leaving at least 2 ms, and lets EGL wait the rest.
+- **SDL: a full-window full screen (`SDL_WINDOW_FULLSCREEN_DESKTOP`) is the whole screen.** The Wimp kept the borderless window's 1-pixel outline on the screen, so its visible area was 2 pixels short each way (1918x1198 on a 1920x1200 screen), and the frame went through the scaled present. The window may now go off the screen (window flag bit 6). Not yet checked on the Pi.
 - **SDL: every GL frame in a window is shown.** SDL's driver gave a window's EGL surface swap interval 1 whatever the program set, and held a frame that would have to wait for the vsync, to show it from the event loop. With V3DRender's present (20.3.5-24) that wait applies to every window, so a held frame was often replaced by the next swap before the event loop showed it. 0 A.D. at interval 0 showed about a third of its frames, at interval 1 about 70%, and spent 10-16 ms of each frame in the event loop showing held ones. Now, in a window not on an overlay:
   - at interval 0 the EGL surface's interval is 0, and every frame is shown at once (it may tear, as the program asked);
   - with vsync, the swap waits (mostly in `Wimp_PollIdle`, then up to the vsync) and shows every frame.

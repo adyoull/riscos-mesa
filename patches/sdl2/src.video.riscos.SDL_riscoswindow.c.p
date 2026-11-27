@@ -9,7 +9,7 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
  
    This software is provided 'as-is', without any express or implied
    warranty.  In no event will the authors be held liable for any damages
-@@ -20,47 +20,807 @@
+@@ -20,47 +20,811 @@
  */
  #include "../../SDL_internal.h"
  
@@ -371,7 +371,11 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +    def.visible.x1 = w_os; def.visible.y1 = h_os;
 +    def.scroll_x = 0; def.scroll_y = 0;
 +    def.behind = -1;
-+    def.flags = full ? 0x80000000                                      /* new format, no borders */
++    /* a full window may go off the screen (bit 6): the Wimp otherwise
++       keeps its 1-pixel outline on the screen, and the visible area came
++       out 2 pixels short each way (1918x1198 on a 1920x1200 screen: 0 A.D.,
++       so the frame went through the scaled present) */
++    def.flags = full ? 0x80000000 | 0x40                               /* new format, no borders, off screen */
 +                     : 0x80000002 | 0x01000000 | 0x02000000 | 0x04000000;  /* new format, moveable, back, close, title */
 +    def.title_fg = 7;
 +    def.title_bg = 2;

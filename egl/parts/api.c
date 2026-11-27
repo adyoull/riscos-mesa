@@ -463,6 +463,18 @@ static EGLBoolean query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attri
            (something overlaps the window) */
         *value = s->ovl_shown ? 1 : s->ovl_id ? 2 : 0;
         break;
+    case EGL_SWAP_WAIT_US_RISCOS:
+        /* as eglSwapWouldWaitRISCOS, in microseconds */
+        if (s->kind != SURF_WINDOW || s->swap_interval <= 0)
+            *value = 0;
+        else if (s->handle == HANDLE_SCREEN && s->banks)
+            *value = -1;
+        else if (s->handle == HANDLE_SCREEN || (s->handle >= 0 && !s->ovl_shown && r3dw_window_timed(s))) {
+            long long us = plot_wait_us(s);
+            *value = us < 0 ? -1 : us > 1000000 ? 1000000 : (EGLint) us;
+        } else
+            *value = -1;
+        break;
     case EGL_PRESENT_RISCOS:
         /* shown by the GPU's present (V3DRender), not plotted or overlaid */
         *value = s->kind == SURF_WINDOW && s->r3d_pres && !s->ovl_shown ? EGL_TRUE : EGL_FALSE;

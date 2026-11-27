@@ -118,6 +118,13 @@ extern "C" {
    last frames were shown, so ask after a swap. */
 #define EGL_PRESENT_RISCOS              0x3FFD
 
+/* eglQuerySurface only (riscos-mesa 20.3.5-25): how long, in microseconds,
+   eglSwapBuffers on this window surface would wait for the vsync now (0:
+   it wouldn't; -1: not known). With eglSwapWouldWaitRISCOS's "yes", a
+   program can spend most of the wait polling the Wimp and swap in time for
+   the vsync rather than after it (SDL's driver does). */
+#define EGL_SWAP_WAIT_US_RISCOS         0x3FFE
+
 
 /* ModeFlags colour order bits reported as EGL_NATIVE_VISUAL_ID */
 #define EGL_RISCOS_VISUAL_TBGR          0x0000

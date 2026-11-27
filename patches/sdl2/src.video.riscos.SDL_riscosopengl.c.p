@@ -2,7 +2,7 @@ diff --git src/video/riscos/SDL_riscosopengl.c src/video/riscos/SDL_riscosopengl
 new file mode 100644
 --- /dev/null
 +++ src/video/riscos/SDL_riscosopengl.c
-@@ -0,0 +1,1135 @@
+@@ -0,0 +1,1151 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2022 Sam Lantinga <slouken@libsdl.org>
@@ -591,6 +591,22 @@ new file mode 100644
 +    eglQuerySurface(gl_dpy, data->egl_surface, EGL_OVERLAY_RISCOS, &ovl);
 +    if (data->egl_handle >= 0)
 +        eglSwapInterval(gl_dpy, (ovl != 0 || vdata->gl_swap_interval > 0) ? 1 : 0);
++    if (SDL_ThreadID() == vdata->main_thread && ovl == 0 && vdata->gl_swap_interval > 0) {
++        /* (20.3.5-25) Spend as much of the wait to the vsync as whole
++           centiseconds allow in Wimp_PollIdle, leaving at least 2 ms, then
++           swap: EGL waits the rest. Polling a centisecond at a time until
++           it wouldn't wait often overshot the vsync, and the swap then
++           waited for the next: 0 A.D.'s swap took 37-40 ms with vsync. */
++        EGLint us = -1;
++        if (eglQuerySurface(gl_dpy, data->egl_surface, EGL_SWAP_WAIT_US_RISCOS, &us) && us >= 0) {
++            if (us >= 12000)
++                RISCOS_WimpDelay(_this, (Uint32) ((us - 2000) / 10000) * 10);
++            data->gl_pending = 0;
++            if (!eglSwapBuffers(gl_dpy, data->egl_surface))
++                return SDL_SetError("eglSwapBuffers failed (0x%x)", (unsigned) eglGetError());
++            return 0;
++        }
++    }
 +    if (SDL_ThreadID() == vdata->main_thread && eglSwapWouldWaitRISCOS(gl_dpy, data->egl_surface)) {
 +        for (tries = 0; vdata->gl_swap_interval > 0 && tries < 3; tries++) {
 +            if (!RISCOS_WimpDelay(_this, 10))
