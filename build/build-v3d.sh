@@ -120,7 +120,7 @@ for x in a:
 print(' '.join(shlex.quote(x) for x in out))
 EOF
 )
-eval "$CC $FLAGS -I$M/src/gallium/drivers -I$R/v3d/frontend -c $R/v3d/frontend/v3dm.c -o $O/v3dm.o"
+eval "$CC $FLAGS -I$M/src/gallium/drivers -I$M/src/broadcom -I$MB/src/broadcom -I$R/v3d/frontend -c $R/v3d/frontend/v3dm.c -o $O/v3dm.o"
 $CC $RO_CFLAGS -Wall -c "$R/v3d/frontend/v3dm_stubs.c" -o "$O/v3dm_stubs.o"
 rm -f "$O/libv3dm.a"; $AR rcs "$O/libv3dm.a" "$O/v3dm.o" "$O/v3dm_stubs.o"
 

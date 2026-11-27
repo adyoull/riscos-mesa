@@ -37,6 +37,7 @@
 #include "broadcom/common/v3d_limits.h"
 #include "v3d/v3d_resource.h"
 #include "v3d/v3d_bufmgr.h"
+#include "v3d/v3d_context.h"
 
 #include <errno.h>
 #include "xf86drm.h"
@@ -922,8 +923,12 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     }
     if (!dev.present_sync && drmSyncobjCreate(dev.fd, 0, &dev.present_sync))
         return -errno;
-    if (res != src)
-        flush_after = 0;                /* (our blit's jobs, and the frame's, before the present) */
+    if (res != src && flush_after)
+        /* our blit's jobs only (the scaled copy of the frame before), not
+           this frame's, which go after the present as without the blit:
+           flushing them all lost the overlap (0 A.D. at 75%, V3DM$NoScale:
+           15 fps against 24) */
+        v3d_flush_jobs_writing_resource(v3d_context(c->st->pipe), res, V3D_FLUSH_ALWAYS, false);
     if (!flush_after) {
         st_context_flush(c->st, 0, NULL, NULL, NULL);   /* its jobs submitted: present waits for them */
         c->unflushed = 0;
