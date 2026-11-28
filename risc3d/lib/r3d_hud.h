@@ -57,6 +57,13 @@ struct r3d_hud_image
 /* Once a frame, just before it's shown. 1: show the panel on this frame. */
 int r3d_hud_frame (void);
 
+/* (client 0.13-4) on: this program draws in software (EGL's current
+   context isn't RISC3D's), so the panel says "Drawn in software" and
+   leaves out the GPU's figures, though RISC3D has a driver. Call it when
+   that changes, or before each r3d_hud_frame; 0 (the default) is back to
+   the GPU's figures where there are any. */
+void r3d_hud_software (int on);
+
 /* The panel as it is now (valid after r3d_hud_frame returned 1). */
 const struct r3d_hud_image *r3d_hud_image (void);
 

@@ -110,6 +110,7 @@ static struct
   uint64_t sum_ns, max_ns;
   int fine;				/* a frame time that isn't whole centiseconds */
   int coarse;				/* the clock counts centiseconds: show averages */
+  int software;				/* (0.13-4) the program draws in software (r3d_hud_software) */
   float hist[HIST];			/* each half-second's longest frame, ms */
   int nhist;
   /* the figures shown */
@@ -337,7 +338,7 @@ sample_stats (void)
   struct r3d_stats *s = (struct r3d_stats *) buf;
   const char *nm = "";
   memset (buf, 0, sizeof buf);
-  if (src.statistics (s, (int) sizeof buf, &nm) || s->version < 1)
+  if (H.software || src.statistics (s, (int) sizeof buf, &nm) || s->version < 1)
     {
       H.have_stats = 0;
       H.prev_ok = 0;
@@ -464,6 +465,23 @@ r3d_hud_frame (void)
       H.max_ns = 0;
     }
   return 1;
+}
+
+void
+r3d_hud_software (int on)
+{
+  on = on != 0;
+  if (on != H.software)
+    {
+      H.software = on;
+      H.prev_ok = 0;
+      if (H.shown && H.t0)
+	{
+	  /* redrawn at once, with this half-second's frames so far */
+	  sample_stats ();
+	  redraw ();
+	}
+    }
 }
 
 const struct r3d_hud_image *

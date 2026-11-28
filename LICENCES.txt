@@ -59,7 +59,7 @@ The same applies to programs linked with OpenAL Soft (libopenal, section
     v2 or (at your option) any later version. riscos-mesa's small patch to
     it (patches/openal) is under the same terms. Source:
     https://github.com/kcat/openal-soft (tag openal-soft-1.19.1).
-13. RISC3D client library 0.13-3 (in libOSMesa: risc3d/, contexts drawn by
+13. RISC3D client library 0.13-4 (in libOSMesa: risc3d/, contexts drawn by
     a hardware path where the RISC3D module has a driver, and the stats
     panel) - MIT (below). The panel's font is a bitmap made from DejaVu
     Sans Mono Bold: the Bitstream Vera font licence (below).

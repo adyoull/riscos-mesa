@@ -1135,6 +1135,8 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
     read_screen(&scr);
     est.swaps++;
     est.in_swap = 1;
+    /* (the panel says "Drawn in software" for a frame RISC3D didn't draw) */
+    r3d_hud_software(!(is_current && thr()->active && thr()->active->r3d));
     hud = r3d_hud_frame();
     under.save = NULL;
     n_given = n;

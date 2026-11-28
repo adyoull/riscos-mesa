@@ -30,6 +30,10 @@ $CC $RO_CFLAGS $GL -static "$T/prof.c"       -o "$STAGE/tests/prof,e1f"       $L
 # CPU, with a check of each upload format
 [ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/streamtest.c" "$T/hrtime.c" \
     -o "$STAGE/tests/streamtest,e1f" -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
+# a texture changed while the GPU may still be drawing with it: the upload
+# must wait for the GPU (or get a new buffer)
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/uploadrace.c" "$T/hrtime.c" \
+    -o "$STAGE/tests/uploadrace,e1f" -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
 # the shader disk cache: a set of programs built, drawn and checked; run twice
 [ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/cachetest.c" "$T/hrtime.c" \
     -o "$STAGE/tests/cachetest,e1f" -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
