@@ -155,6 +155,7 @@ All of these are system variables, read when the program starts:
 | `V3DM$BOCache <MB>` | The most Mesa's buffer cache keeps (8 to 512; default 128). |
 | `V3DM$TileAlloc <KB>` | The most tile memory a frame's binner gets up front (64 to 65536; default 4096, Mesa's own 512). |
 | `V3DM$KeepDepth`, `V3DM$LateFlush`, `V3DM$NoScale` | Depth and stencil stored at the end of a frame; the frame's jobs submitted only when it's shown; our own scaling blit in place of V3DRender's. To compare. |
+| `MESA_SHADER_CACHE_DIR`, `MESA_SHADER_CACHE_MAX_SIZE`, `MESA_SHADER_CACHE_DISABLE`, `MESA_SHADER_CACHE_SHOW_STATS` | Mesa's shader disk cache (from 20.3.5-25): by default `<Choices$Write>.MesaLibs.ShaderCache` (`..._DIR` is a RISC OS path), 64 MB, one file an entry, new entries written when the program finishes with the GPU or exits; `true` for `..._DISABLE` turns it off, and `..._SHOW_STATS` gives hits and misses at the end. |
 | `V3DM$NoImport`, `V3DM$Uncached`, `V3DM$Tiled` | Turn off the memory import, the cached read-back buffer, or the linear colour buffer, to compare. |
 
 ## Not yet

@@ -1309,3 +1309,844 @@ diff -ruN a/src/broadcom/common/v3d_util.c b/src/broadcom/common/v3d_util.c
     alloc_size = align(alloc_size, page_size);
  
     *tile_alloc_size = alloc_size;
+diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -24,7 +24,9 @@
+ #ifdef ENABLE_SHADER_CACHE
+ 
+ #include <ctype.h>
+-#include <ftw.h>
++#ifndef __riscos__
++#include <ftw.h>   /* (unused here; UnixLib has none) */
++#endif
+ #include <string.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+@@ -65,6 +67,28 @@
+  */
+ #define CACHE_VERSION 1
+ 
++#ifdef __riscos__
++/* riscos-mesa: only the multi-file cache (disk_cache_create). The other
++ * kinds, the user marker and the old cache's removal are left out, so that
++ * the GPU library needs nothing more from UnixLib than before
++ * (build-shared.sh checks: a mixed program exports only what its libraries
++ * needed when it was linked). */
++#define foz_destroy(...) ((void) 0)
++#define mesa_cache_db_multipart_close(...) ((void) 0)
++#define mesa_cache_db_multipart_set_size_limit(...) ((void) 0)
++#define mesa_cache_db_multipart_entry_remove(...) ((void) 0)
++#define disk_cache_load_cache_index_foz(...) false
++#define disk_cache_db_load_cache_index(...) false
++#define disk_cache_touch_cache_user_marker(...) ((void) 0)
++#define disk_cache_delete_old_cache(...) ((void) 0)
++#define disk_cache_write_item_to_disk_foz(...) ((void) 0)
++#define disk_cache_db_write_item_to_disk(...) ((void) 0)
++#define disk_cache_load_item_foz(...) NULL
++#define disk_cache_db_load_item(...) NULL
++#define strtoul strtoull
++#include <time.h>
++#endif
++
+ #define DRV_KEY_CPY(_dst, _src, _src_size) \
+ do {                                       \
+    memcpy(_dst, _src, _src_size);          \
+@@ -74,6 +98,12 @@
+ static bool
+ disk_cache_init_queue(struct disk_cache *cache)
+ {
++#ifdef __riscos__
++   /* riscos-mesa: entries are written as they're put, with no writer
++    * thread: nothing is left to finish when a program stops, and nothing
++    * depends on a thread being given time between Wimp_Polls. */
++   return true;
++#endif
+    if (util_queue_is_initialized(&cache->cache_queue))
+       return true;
+ 
+@@ -201,7 +231,18 @@
+    DRV_KEY_CPY(drv_key_blob, &driver_flags, driver_flags_size)
+ 
+    /* Seed our rand function */
++#ifdef __riscos__
++   /* riscos-mesa: seeded from the clock here (rand_xor.c's seeding uses
++    * time(), which the GPU library may not take from UnixLib) */
++   {
++      struct timespec ts;
++      clock_gettime(CLOCK_MONOTONIC, &ts);
++      cache->seed_xorshift128plus[0] = (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec + 1;
++      cache->seed_xorshift128plus[1] = 0x9e3779b97f4a7c15ull ^ (uintptr_t) cache;
++   }
++#else
+    s_rand_xorshift128plus(cache->seed_xorshift128plus, true);
++#endif
+ 
+    ralloc_free(local);
+ 
+@@ -223,7 +264,18 @@
+    uint64_t max_size = 0;
+    const char *max_size_str;
+ 
++#ifdef __riscos__
++   /* riscos-mesa: only the multi-file cache (a file for each entry): the
++    * others keep their files open for the program's life (RISC OS then
++    * refuses them to every other program) and rely on flock, which
++    * UnixLib doesn't have. */
++   if (!debug_get_bool_option("MESA_DISK_CACHE_MULTI_FILE", true))
++      return NULL;
++   cache_type = DISK_CACHE_MULTI_FILE;
++   if (0) {
++#else
+    if (debug_get_bool_option("MESA_DISK_CACHE_SINGLE_FILE", false)) {
++#endif
+       cache_type = DISK_CACHE_SINGLE_FILE;
+    } else if (debug_get_bool_option("MESA_DISK_CACHE_DATABASE", false)) {
+       cache_type = DISK_CACHE_DATABASE;
+@@ -330,9 +382,14 @@
+                 cache->stats.misses);
+    }
+ 
++#ifdef __riscos__
++   if (cache && !cache->path_init_failed) {
++      riscos_disk_cache_flush(cache);
++#else
+    if (cache && util_queue_is_initialized(&cache->cache_queue)) {
+       util_queue_finish(&cache->cache_queue);
+       util_queue_destroy(&cache->cache_queue);
++#endif
+ 
+       if (cache->foz_ro_cache)
+          disk_cache_destroy(cache->foz_ro_cache);
+@@ -352,7 +409,9 @@
+ void
+ disk_cache_wait_for_idle(struct disk_cache *cache)
+ {
++#ifndef __riscos__
+    util_queue_finish(&cache->cache_queue);
++#endif
+ }
+ 
+ void
+@@ -477,6 +536,88 @@
+    }
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: on an SD card, making a cache file costs about 13 ms
++ * (create, write, close), several a program, which made a program's first
++ * run several times slower than with no cache. So entries are kept in
++ * memory and written when the program finishes with the GPU or exits
++ * (disk_cache_destroy, or disk_cache_os.c's exit handler), or once more
++ * than 8 MB is waiting. A program stopped with Alt+Break loses them. A
++ * later get in the same run finds them here. */
++struct riscos_pending {
++   struct riscos_pending *next;
++   struct disk_cache_put_job *job;
++   bool nocopy;
++};
++
++#define RISCOS_PENDING_MAX (8 * 1024 * 1024)
++
++static void
++riscos_put_now(struct disk_cache_put_job *job, bool nocopy)
++{
++   cache_put(job, NULL, 0);
++   if (nocopy)
++      destroy_put_job_nocopy(job, NULL, 0);
++   else
++      destroy_put_job(job, NULL, 0);
++}
++
++void
++riscos_disk_cache_flush(struct disk_cache *cache)
++{
++   struct riscos_pending *p = cache->riscos_pending, *rev = NULL;
++   cache->riscos_pending = NULL;
++   cache->riscos_pending_bytes = 0;
++   /* oldest first */
++   while (p) {
++      struct riscos_pending *next = p->next;
++      p->next = rev;
++      rev = p;
++      p = next;
++   }
++   while (rev) {
++      struct riscos_pending *next = rev->next;
++      riscos_put_now(rev->job, rev->nocopy);
++      free(rev);
++      rev = next;
++   }
++}
++
++static void
++riscos_defer(struct disk_cache *cache, struct disk_cache_put_job *job, bool nocopy)
++{
++   struct riscos_pending *p = malloc(sizeof(*p));
++   if (!p) {
++      riscos_put_now(job, nocopy);
++      return;
++   }
++   p->job = job;
++   p->nocopy = nocopy;
++   p->next = cache->riscos_pending;
++   cache->riscos_pending = p;
++   cache->riscos_pending_bytes += job->size;
++   if (cache->riscos_pending_bytes > RISCOS_PENDING_MAX)
++      riscos_disk_cache_flush(cache);
++}
++
++static void *
++riscos_pending_get(struct disk_cache *cache, const cache_key key, size_t *size)
++{
++   for (struct riscos_pending *p = cache->riscos_pending; p; p = p->next) {
++      if (memcmp(p->job->key, key, sizeof(cache_key)) == 0) {
++         void *d = malloc(p->job->size);
++         if (d) {
++            memcpy(d, p->job->data, p->job->size);
++            if (size)
++               *size = p->job->size;
++         }
++         return d;
++      }
++   }
++   return NULL;
++}
++#endif
++
+ struct blob_cache_entry {
+    uint32_t uncompressed_size;
+    uint8_t compressed_data[];
+@@ -565,6 +706,15 @@
+                const void *data, size_t size,
+                struct cache_item_metadata *cache_item_metadata)
+ {
++#ifdef __riscos__
++   if (cache->path_init_failed)
++      return;
++   struct disk_cache_put_job *rj =
++      create_put_job(cache, key, (void*)data, size, cache_item_metadata, false);
++   if (rj)
++      riscos_defer(cache, rj, false);
++   return;
++#endif
+    if (!util_queue_is_initialized(&cache->cache_queue))
+       return;
+ 
+@@ -583,6 +733,19 @@
+                       void *data, size_t size,
+                       struct cache_item_metadata *cache_item_metadata)
+ {
++#ifdef __riscos__
++   if (cache->path_init_failed) {
++      free(data);
++      return;
++   }
++   struct disk_cache_put_job *rj =
++      create_put_job(cache, key, data, size, cache_item_metadata, true);
++   if (rj)
++      riscos_defer(cache, rj, true);
++   else
++      free(data);
++   return;
++#endif
+    if (!util_queue_is_initialized(&cache->cache_queue)) {
+       free(data);
+       return;
+@@ -609,6 +772,11 @@
+    if (cache->foz_ro_cache)
+       buf = disk_cache_load_item_foz(cache->foz_ro_cache, key, size);
+ 
++#ifdef __riscos__
++   if (!buf && !cache->path_init_failed)
++      buf = riscos_pending_get(cache, key, size);
++#endif
++
+    if (!buf) {
+       if (cache->blob_get_cb) {
+          buf = blob_get_compressed(cache, key, size);
+diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -104,6 +104,224 @@
+ #include "util/ralloc.h"
+ #include "util/rand_xor.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: the cache's files through RISC OS's own calls rather than
++ * UnixLib's. A mixed program (riscos-crossdev's shared libraries) exports
++ * only the UnixLib functions its libraries needed when it was linked, so
++ * the GPU library may not need any new ones (build-shared.sh checks).
++ * Mesa's paths use '/' between names; RISC OS's use '.', so the two are
++ * swapped, as UnixLib does ("ab/cd.tmp" is RISC OS "ab.cd/tmp"). A file
++ * descriptor here is a RISC OS file handle. */
++#include <kernel.h>
++#include <swis.h>
++#include <time.h>
++
++static void
++rdc_path(char *out, size_t n, const char *in)
++{
++   size_t i;
++   for (i = 0; in[i] && i + 1 < n; i++)
++      out[i] = in[i] == '/' ? '.' : in[i] == '.' ? '/' : in[i];
++   out[i] = 0;
++}
++
++static int
++rdc_open(const char *path, int flags, ...)
++{
++   char p[1024];
++   int h = 0;
++   rdc_path(p, sizeof(p), path);
++   /* openin: error if a directory or not there, no path variable;
++    * openout: create (or empty) it, error if a directory */
++   int how = (flags & O_ACCMODE) == O_RDONLY ? 0x4f : 0x8b;
++   if (_swix(OS_Find, _INR(0,1) | _OUT(0), how, p, &h) || h == 0) {
++      errno = ENOENT;
++      return -1;
++   }
++   return h;
++}
++
++static ssize_t
++rdc_read(int fd, void *buf, size_t n)
++{
++   int left = 0;
++   if (_swix(OS_GBPB, _INR(0,3) | _OUT(3), 4, fd, buf, (int) n, &left)) {
++      errno = EIO;
++      return -1;
++   }
++   return (ssize_t) n - left;
++}
++
++static ssize_t
++rdc_write(int fd, const void *buf, size_t n)
++{
++   int left = 0;
++   if (_swix(OS_GBPB, _INR(0,3) | _OUT(3), 2, fd, buf, (int) n, &left) || left) {
++      errno = EIO;
++      return -1;
++   }
++   return (ssize_t) n;
++}
++
++static int
++rdc_close(int fd)
++{
++   return _swix(OS_Find, _INR(0,1), 0, fd) ? -1 : 0;
++}
++
++static void
++rdc_fill_stat(struct stat *st, int type, unsigned load, unsigned exec, unsigned len)
++{
++   memset(st, 0, sizeof(*st));
++   st->st_mode = type == 2 ? S_IFDIR | 0755 : S_IFREG | 0644;
++   st->st_size = len;
++   st->st_blocks = (len + 511) / 512;
++   if ((load & 0xfff00000) == 0xfff00000) {
++      /* centiseconds since 1900 */
++      unsigned long long cs = ((unsigned long long) (load & 0xff) << 32) | exec;
++      long long s = (long long) (cs / 100) - 2208988800LL;
++      st->st_atime = st->st_mtime = st->st_ctime = (time_t) (s > 0 ? s : 0);
++   }
++}
++
++static int
++rdc_stat(const char *path, struct stat *st)
++{
++   char p[1024];
++   int type = 0, load = 0, exec = 0, len = 0;
++   rdc_path(p, sizeof(p), path);
++   if (_swix(OS_File, _INR(0,1) | _OUT(0) | _OUTR(2,4), 17, p, &type, &load, &exec, &len) ||
++       type == 0) {
++      errno = ENOENT;
++      return -1;
++   }
++   rdc_fill_stat(st, type, load, exec, len);
++   return 0;
++}
++
++static int
++rdc_fstat(int fd, struct stat *st)
++{
++   int len = 0;
++   if (_swix(OS_Args, _INR(0,1) | _OUT(2), 2, fd, &len))
++      return -1;
++   rdc_fill_stat(st, 1, 0, 0, len);
++   return 0;
++}
++
++static int
++rdc_rename(const char *from, const char *to)
++{
++   char a[1024], b[1024];
++   rdc_path(a, sizeof(a), from);
++   rdc_path(b, sizeof(b), to);
++   return _swix(OS_FSControl, _INR(0,2), 25, a, b) ? -1 : 0;
++}
++
++static int
++rdc_unlink(const char *path)
++{
++   char p[1024];
++   int type = 0;
++   rdc_path(p, sizeof(p), path);
++   if (_swix(OS_File, _INR(0,1) | _OUT(0), 6, p, &type) || type == 0)
++      return -1;
++   return 0;
++}
++
++static int
++rdc_mkdir(const char *path, int mode)
++{
++   char p[1024];
++   (void) mode;
++   rdc_path(p, sizeof(p), path);
++   if (_swix(OS_File, _INR(0,1) | _IN(4), 8, p, 0)) {
++      errno = EACCES;
++      return -1;
++   }
++   return 0;
++}
++
++typedef struct {
++   char path[1024];
++   int offset;
++   struct dirent ent;
++} rdc_dir;
++
++static rdc_dir *
++rdc_opendir(const char *path)
++{
++   struct stat st;
++   if (rdc_stat(path, &st) || !S_ISDIR(st.st_mode))
++      return NULL;
++   rdc_dir *d = calloc(1, sizeof(*d));
++   if (d)
++      rdc_path(d->path, sizeof(d->path), path);
++   return d;
++}
++
++static struct dirent *
++rdc_readdir(rdc_dir *d)
++{
++   /* OS_GBPB 10: load, exec, length, attributes, type, then the name */
++   union { int w[64]; char c[256]; } buf;
++   while (d->offset != -1) {
++      int got = 0, next = -1;
++      if (_swix(OS_GBPB, _INR(0,6) | _OUTR(3,4), 10, d->path, buf.c, 1, d->offset,
++                (int) sizeof(buf), 0, &got, &next))
++         return NULL;
++      d->offset = next;
++      if (got == 1) {
++         rdc_path(d->ent.d_name, sizeof(d->ent.d_name), buf.c + 20);
++         d->ent.d_type = buf.w[4] == 2 ? DT_DIR : DT_REG;
++         return &d->ent;
++      }
++   }
++   return NULL;
++}
++
++static void
++rdc_rewinddir(rdc_dir *d)
++{
++   d->offset = 0;
++}
++
++static int
++rdc_closedir(rdc_dir *d)
++{
++   free(d);
++   return 0;
++}
++
++#undef open
++#undef read
++#undef write
++#undef close
++#undef stat
++#undef fstat
++#undef rename
++#undef unlink
++#undef mkdir
++#undef opendir
++#undef readdir
++#undef rewinddir
++#undef closedir
++#define open(...) rdc_open(__VA_ARGS__)
++#define read(...) rdc_read(__VA_ARGS__)
++#define write(...) rdc_write(__VA_ARGS__)
++#define close(...) rdc_close(__VA_ARGS__)
++#define stat(...) rdc_stat(__VA_ARGS__)
++#define fstat(...) rdc_fstat(__VA_ARGS__)
++#define rename(...) rdc_rename(__VA_ARGS__)
++#define unlink(...) rdc_unlink(__VA_ARGS__)
++#define mkdir(...) rdc_mkdir(__VA_ARGS__)
++#define opendir(...) rdc_opendir(__VA_ARGS__)
++#define readdir(...) rdc_readdir(__VA_ARGS__)
++#define rewinddir(...) rdc_rewinddir(__VA_ARGS__)
++#define closedir(...) rdc_closedir(__VA_ARGS__)
++#define DIR rdc_dir
++#endif
++
+ /* Check if directory exists or if mkdir_if_needed param is set create a
+  * directory named 'path' if it does not already exist.
+  * This is for use by find_or_create_dir(). Use that instead.
+@@ -206,6 +424,19 @@
+    return NULL;
+ }
+ 
++#ifdef __riscos__
++static int
++riscos_stat_in(const char *dir_path, const char *name, struct stat *st)
++{
++   char *path;
++   if (asprintf(&path, "%s/%s", dir_path, name) == -1)
++      return -1;
++   int r = stat(path, st);
++   free(path);
++   return r;
++}
++#endif
++
+ struct lru_file {
+    struct list_head node;
+    char *lru_name;
+@@ -245,7 +476,12 @@
+    if (dir == NULL)
+       return NULL;
+ 
++#ifdef __riscos__
++   /* riscos-mesa: UnixLib has no fstatat or dirfd. */
++#define fstatat(d, name, st, flags) riscos_stat_in(dir_path, name, st)
++#else
+    const int dir_fd = dirfd(dir);
++#endif
+ 
+    /* First count the number of files in the directory */
+    unsigned total_file_count = 0;
+@@ -353,6 +589,9 @@
+ 
+    return lru_file_list;
+ }
++#ifdef __riscos__
++#undef fstatat
++#endif
+ 
+ /* Is entry a regular file, and not having a name with a trailing
+  * ".tmp"
+@@ -784,7 +1023,16 @@
+    if (asprintf(&filename_tmp, "%s.tmp", filename) == -1)
+       goto done;
+ 
+-   fd = open(filename_tmp, O_WRONLY | O_CLOEXEC | O_CREAT, 0644);
++#ifdef __riscos__
++   /* riscos-mesa: RISC OS lets only one handle have a file open for
++    * writing, so a second task writing the same entry fails here, which
++    * stands in for the lock below (a no-op in UnixLib). O_TRUNC: a stale
++    * temporary file from a program that stopped part way. */
++#define RISCOS_TMP_FLAGS (O_WRONLY | O_CLOEXEC | O_CREAT | O_TRUNC)
++#else
++#define RISCOS_TMP_FLAGS (O_WRONLY | O_CLOEXEC | O_CREAT)
++#endif
++   fd = open(filename_tmp, RISCOS_TMP_FLAGS, 0644);
+ 
+    /* Make the two-character subdirectory within the cache as needed. */
+    if (fd == -1) {
+@@ -793,7 +1041,7 @@
+ 
+       make_cache_file_directory(dc_job->cache, dc_job->key);
+ 
+-      fd = open(filename_tmp, O_WRONLY | O_CLOEXEC | O_CREAT, 0644);
++      fd = open(filename_tmp, RISCOS_TMP_FLAGS, 0644);
+       if (fd == -1)
+          goto done;
+    }
+@@ -803,7 +1051,9 @@
+     * open with the flock held. So just let that file be responsible
+     * for writing the file.
+     */
+-#ifdef HAVE_FLOCK
++#if defined(__riscos__)
++   int err = 0;   /* (riscos-mesa: the open above is the lock) */
++#elif defined(HAVE_FLOCK)
+    int err = flock(fd, LOCK_EX | LOCK_NB);
+ #else
+    struct flock lock = {
+@@ -848,6 +1098,11 @@
+       goto done;
+    }
+ 
++#ifdef __riscos__
++   /* riscos-mesa: RISC OS doesn't rename an open file. */
++   close(fd);
++   fd = -1;
++#endif
+    ret = rename(filename_tmp, filename);
+    if (ret == -1) {
+       unlink(filename_tmp);
+@@ -920,6 +1175,27 @@
+                  "use MESA_SHADER_CACHE_DIR instead ***\n");
+    }
+ 
++#ifdef __riscos__
++   /* riscos-mesa: MESA_SHADER_CACHE_DIR is a RISC OS directory, used as it
++    * is (no mesa_shader_cache inside); by default
++    * <Choices$Write>.MesaLibs.ShaderCache, kept across restarts. Paths are
++    * kept in Mesa's form, '/' between names (rdc_path swaps them). */
++   if (path) {
++      char *p = ralloc_strdup(mem_ctx, path);
++      if (!p)
++         return NULL;
++      for (char *c = p; *c; c++)
++         *c = *c == '.' ? '/' : *c == '/' ? '.' : *c;
++      return find_or_create_dir(p, mkdir) == 0 ? p : NULL;
++   }
++   if (!getenv("Choices$Write"))
++      return NULL;
++   path = concatenate_and_mkdir(mem_ctx, "<Choices$Write>", "MesaLibs", mkdir);
++   if (path)
++      path = concatenate_and_mkdir(mem_ctx, path, "ShaderCache", mkdir);
++   return path;
++#endif
++
+    if (path) {
+       path = concatenate_and_mkdir(mem_ctx, path, cache_dir_name, mkdir);
+       if (!path)
+@@ -951,6 +1227,7 @@
+       }
+    }
+ 
++#ifndef __riscos__
+    if (!path) {
+       char *buf;
+       size_t buf_size;
+@@ -985,6 +1262,7 @@
+       if (!path)
+          return NULL;
+    }
++#endif
+ 
+    if (cache_type == DISK_CACHE_SINGLE_FILE) {
+       path = concatenate_and_mkdir(mem_ctx, path, driver_id, mkdir);
+@@ -1101,6 +1379,118 @@
+    free(marker_path);
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: UnixLib maps a file by reading it in and writes it back at
++ * munmap through the same fd, which Mesa has closed by then. So the index
++ * is read into memory here and written back by disk_cache_destroy_mmap, or
++ * at exit for a program that never destroys its screen, if it changed.
++ * The entries waiting to be written (disk_cache.c) are written first.
++ * Several programs at once: the last to finish writes its copy, which can
++ * only lose "seen" hints and leave the size total approximate. */
++#include <stdlib.h>
++
++static struct disk_cache *riscos_live_caches[4];
++
++static uint32_t
++riscos_index_sum(const uint8_t *p, size_t n)
++{
++   uint32_t a = 1, b = 0;
++   for (size_t i = 0; i < n; i++) {
++      a = (a + p[i]) % 65521;
++      b = (b + a) % 65521;
++   }
++   return (b << 16) | a;
++}
++
++static void
++riscos_write_index(struct disk_cache *cache)
++{
++   if (!cache->index_mmap || !cache->riscos_index_path)
++      return;
++   uint32_t sum = riscos_index_sum(cache->index_mmap, cache->index_mmap_size);
++   if (sum == cache->riscos_index_sum)
++      return;
++   int fd = open(cache->riscos_index_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
++   if (fd == -1)
++      return;
++   if (write_all(fd, cache->index_mmap, cache->index_mmap_size) == 0)
++      cache->riscos_index_sum = sum;
++   close(fd);
++}
++
++static void
++riscos_write_indexes_at_exit(void)
++{
++   for (unsigned i = 0; i < ARRAY_SIZE(riscos_live_caches); i++) {
++      if (riscos_live_caches[i]) {
++         riscos_disk_cache_flush(riscos_live_caches[i]);
++         riscos_write_index(riscos_live_caches[i]);
++      }
++   }
++}
++
++bool
++disk_cache_mmap_cache_index(void *mem_ctx, struct disk_cache *cache)
++{
++   static bool registered;
++   size_t size = sizeof(*cache->size) + CACHE_INDEX_MAX_KEYS * CACHE_KEY_SIZE;
++
++   cache->riscos_index_path = ralloc_asprintf(cache, "%s/index", cache->path);
++   uint8_t *mem = calloc(1, size);
++   if (!cache->riscos_index_path || !mem) {
++      free(mem);
++      return false;
++   }
++
++   /* A file of another size (another build's index) is ignored and
++    * replaced. */
++   int fd = open(cache->riscos_index_path, O_RDONLY | O_CLOEXEC);
++   if (fd != -1) {
++      struct stat sb;
++      if (fstat(fd, &sb) == 0 && sb.st_size == size) {
++         size_t got = 0;
++         while (got < size) {
++            ssize_t n = read(fd, mem + got, size - got);
++            if (n <= 0)
++               break;
++            got += n;
++         }
++         if (got != size)
++            memset(mem, 0, size);
++      }
++      close(fd);
++   }
++
++   cache->index_mmap = mem;
++   cache->index_mmap_size = size;
++   cache->size = (p_atomic_uint64_t *) cache->index_mmap;
++   cache->stored_keys = cache->index_mmap + sizeof(uint64_t);
++   cache->riscos_index_sum = fd == -1 ? 0 : riscos_index_sum(mem, size);
++
++   for (unsigned i = 0; i < ARRAY_SIZE(riscos_live_caches); i++) {
++      if (!riscos_live_caches[i]) {
++         riscos_live_caches[i] = cache;
++         break;
++      }
++   }
++   if (!registered) {
++      registered = true;
++      atexit(riscos_write_indexes_at_exit);
++   }
++   return true;
++}
++
++void
++disk_cache_destroy_mmap(struct disk_cache *cache)
++{
++   riscos_write_index(cache);
++   for (unsigned i = 0; i < ARRAY_SIZE(riscos_live_caches); i++)
++      if (riscos_live_caches[i] == cache)
++         riscos_live_caches[i] = NULL;
++   free(cache->index_mmap);
++   cache->index_mmap = NULL;
++}
++#else
+ bool
+ disk_cache_mmap_cache_index(void *mem_ctx, struct disk_cache *cache)
+ {
+@@ -1182,6 +1572,7 @@
+ {
+    munmap(cache->index_mmap, cache->index_mmap_size);
+ }
++#endif
+ 
+ void *
+ disk_cache_db_load_item(struct disk_cache *cache, const cache_key key,
+diff -ruN a/src/util/disk_cache_os.h b/src/util/disk_cache_os.h
+--- a/src/util/disk_cache_os.h
++++ b/src/util/disk_cache_os.h
+@@ -42,7 +42,14 @@
+ #endif
+ 
+ /* Number of bits to mask off from a cache key to get an index. */
++#ifdef __riscos__
++/* riscos-mesa: the index is read in at start and written back at the end
++ * (UnixLib has no shared file mappings), so 8192 keys (160 KB) rather than
++ * 65536 (1.3 MB). A collision only loses the "seen this shader" hint. */
++#define CACHE_INDEX_KEY_BITS 13
++#else
+ #define CACHE_INDEX_KEY_BITS 16
++#endif
+ 
+ /* Mask for computing an index from a key. */
+ #define CACHE_INDEX_KEY_MASK ((1 << CACHE_INDEX_KEY_BITS) - 1)
+@@ -105,6 +112,17 @@
+ 
+    /* Internal RO FOZ cache for combined use of RO and RW caches. */
+    struct disk_cache *foz_ro_cache;
++
++#ifdef __riscos__
++   /* riscos-mesa: the index file, and a sum of its contents as read, so
++    * that it's written back only if it changed. */
++   char *riscos_index_path;
++   uint32_t riscos_index_sum;
++
++   /* riscos-mesa: entries put but not yet written (disk_cache.c). */
++   void *riscos_pending;
++   size_t riscos_pending_bytes;
++#endif
+ };
+ 
+ struct cache_entry_file_data {
+@@ -158,6 +176,12 @@
+ disk_cache_write_item_to_disk(struct disk_cache_put_job *dc_job,
+                               char *filename);
+ 
++#ifdef __riscos__
++/* riscos-mesa: writes the entries put since the last time (disk_cache.c) */
++void
++riscos_disk_cache_flush(struct disk_cache *cache);
++#endif
++
+ bool
+ disk_cache_enabled(void);
+ 
+diff -ruN a/src/gallium/drivers/v3d/v3d_disk_cache.c b/src/gallium/drivers/v3d/v3d_disk_cache.c
+--- a/src/gallium/drivers/v3d/v3d_disk_cache.c
++++ b/src/gallium/drivers/v3d/v3d_disk_cache.c
+@@ -50,6 +50,20 @@
+         return key_size[stage];
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: no ELF build-id to find at run time (UnixLib has no
++ * dl_iterate_phdr), so the GPU library's own identity, made by
++ * build-v3d.sh from Mesa's version, the RISC OS patch and the commit
++ * (v3dm_stubs.c): a new library never takes an older one's shaders. */
++const char *riscos_mesa_cache_id(void);
++
++void v3d_disk_cache_init(struct v3d_screen *screen)
++{
++        screen->disk_cache =
++                disk_cache_create(v3d_screen_get_name((struct pipe_screen *) screen),
++                                  riscos_mesa_cache_id(), v3d_mesa_debug);
++}
++#else
+ void v3d_disk_cache_init(struct v3d_screen *screen)
+ {
+         const struct build_id_note *note =
+@@ -66,6 +80,7 @@
+                 disk_cache_create(v3d_screen_get_name((struct pipe_screen *) screen),
+                                   timestamp, v3d_mesa_debug);
+ }
++#endif
+ 
+ static void
+ v3d_disk_cache_compute_key(struct disk_cache *cache,
+diff -ruN a/src/mesa/main/shaderapi.c b/src/mesa/main/shaderapi.c
+--- a/src/mesa/main/shaderapi.c
++++ b/src/mesa/main/shaderapi.c
+@@ -2076,7 +2076,7 @@
+    /* allocate enough room for the entire shader */
+    fseek(f, 0, SEEK_END);
+    shader_size = ftell(f);
+-   rewind(f);
++   fseek(f, 0, SEEK_SET);   /* (riscos-mesa: not rewind, which the GPU library may not take from UnixLib) */
+    assert(shader_size);
+ 
+    /* add one for terminating zero */

@@ -83,13 +83,17 @@ s = s.replace('@GCCSDK_ENV@', os.environ['GCCSDK_ENV']).replace('@RO_CFLAGS_LIST
 open(sys.argv[2], 'w').write(s)
 EOF
 if [ ! -f "$MB/build.ninja" ]; then
-  PKG_CONFIG_LIBDIR="$O/pc" $MESON setup "$MB" "$M" --cross-file "$O/cross.txt" --buildtype=release \
+  PKG_CONFIG_LIBDIR="$O/pc" PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON setup "$MB" "$M" --cross-file "$O/cross.txt" --buildtype=release \
     -Db_staticpic=$([ -n "${RO_PIC:-}" ] && echo true || echo false) -Ddefault_library=static -Dplatforms= -Dgallium-drivers=v3d -Dvulkan-drivers= \
     -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dgles1=enabled -Dgles2=enabled \
     -Dopengl=true -Dshared-glapi=enabled -Dzstd=disabled -Dzlib=enabled -Dexpat=disabled \
     -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dtools= \
-    -Dshader-cache=disabled -Dxmlconfig=disabled -Dperfetto=false -Dvideo-codecs= -Dgallium-va=disabled
+    -Dshader-cache=enabled -Dshader-cache-max-size=64M -Dxmlconfig=disabled -Dperfetto=false -Dvideo-codecs= -Dgallium-va=disabled
 fi
+# The shader disk cache (riscos-mesa's patch: <Choices$Write>.MesaLibs.
+# ShaderCache, 64 MB, written as shaders are made): also set on a build
+# directory made before it was turned on.
+PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON configure "$MB" -Dshader-cache=enabled -Dshader-cache-max-size=64M >/dev/null
 LIBS="src/mesa/libmesa.a src/gallium/drivers/v3d/libv3d.a src/gallium/drivers/v3d/libv3d-v42.a
   src/gallium/drivers/v3d/libv3d-v71.a src/broadcom/compiler/libbroadcom_compiler.a
   src/broadcom/libbroadcom_v3d.a src/broadcom/libbroadcom-v42.a src/broadcom/libbroadcom-v71.a
@@ -121,7 +125,9 @@ print(' '.join(shlex.quote(x) for x in out))
 EOF
 )
 eval "$CC $FLAGS -I$M/src/gallium/drivers -I$M/src/broadcom -I$MB/src/broadcom -I$R/v3d/frontend -c $R/v3d/frontend/v3dm.c -o $O/v3dm.o"
-$CC $RO_CFLAGS -Wall -c "$R/v3d/frontend/v3dm_stubs.c" -o "$O/v3dm_stubs.o"
+# (the shader cache's identity: Mesa's version, the RISC OS patch, the commit)
+CACHE_ID="riscos-mesa-$V-$(sha1sum "$R/v3d/patches/mesa-$V-riscos-v3d.patch" | cut -c1-12)-$(git -C "$R" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
+$CC $RO_CFLAGS -Wall "-DRISCOS_MESA_CACHE_ID=\"$CACHE_ID\"" -c "$R/v3d/frontend/v3dm_stubs.c" -o "$O/v3dm_stubs.o"
 rm -f "$O/libv3dm.a"; $AR rcs "$O/libv3dm.a" "$O/v3dm.o" "$O/v3dm_stubs.o"
 
 # ---- the GPU library: one object, only riscos_mesa_gpu() global ----
