@@ -186,9 +186,14 @@ int main(int argc, char **argv)
         int want[3] = { (int) (frac(i * 0.137) * 255 + 0.5), (int) (frac(i * 0.311) * 255 + 0.5),
                         (int) (frac(i * 0.533) * 255 + 0.5) };
         int c;
-        for (c = 0; c < 3; c++)
-            if (abs(px[c] - want[c]) > 2)
+        /* fract() of a product the GPU works out in single precision can
+         * land just under a whole number where the double here is exactly
+         * on it (3000 * 0.137): 255 against 0, which counts as right */
+        for (c = 0; c < 3; c++) {
+            int d = abs(px[c] - want[c]);
+            if (d > 2 && 256 - d > 2)
                 break;
+        }
         if (c < 3) {
             if (bad++ < 5)
                 out("program %d drew %d,%d,%d, expected %d,%d,%d\n", i, px[0], px[1], px[2], want[0], want[1], want[2]);
