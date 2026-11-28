@@ -61,7 +61,10 @@ straight into a program's own memory (`EGL_RISCOS_image_memory`), for
 programs that composite with the GPU. 20.3.5-24 shows GPU windows with the
 GPU itself (V3DRender's present), under menus and other windows, at up to
 nine times the plot's frame rate; halves the CPU cost of draw calls that
-change state; and adds 16-bit (5:6:5) EGL configs.
+change state; and adds 16-bit (5:6:5) EGL configs. 20.3.5-25 overlaps
+frames on the GPU (the GPU draws one while the program makes the next:
+0 A.D. from 24 to 42 fps in a window) and keeps compiled shaders on disc
+(`<Choices$Write>.MesaLibs.ShaderCache`).
 
 ## The GPU
 
