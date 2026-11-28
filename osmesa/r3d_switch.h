@@ -78,5 +78,11 @@ void r3d_end_frame(void);
    r3d_swap_end after the swap's presents. */
 void r3d_end_frame_shown(int overlap);
 void r3d_swap_end(void);
+/* (GPU library 10) a picture (R,G,B,A bytes, top row first) copied over
+   the current GPU context's frame at x, y from its top left, before the
+   frame ends: RISC3D's stats panel. 0, or -1 (not the GPU library, or
+   one before 10: the caller draws it in memory if the frame is read
+   back) */
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y);
 
 #endif

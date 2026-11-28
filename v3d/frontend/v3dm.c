@@ -82,6 +82,10 @@ struct v3dm_context {
        shown at, in tiles, presented instead of the frame (NULL: none yet) */
     struct pipe_resource *scaled;
     int unflushed;                      /* the newest frame's jobs not submitted yet (overlapped) */
+    /* v3dm_overlay: the picture copied over frames (RISC3D's stats
+       panel), and the serial it was last updated for */
+    struct pipe_resource *overlay;
+    unsigned overlay_serial;
 };
 
 static struct {
@@ -97,6 +101,7 @@ static struct {
     int keep_depth;             /* V3DM$KeepDepth: v3dm_end_frame keeps depth/stencil (to compare) */
     int late_flush;             /* V3DM$LateFlush: v3dm_end_frame doesn't submit the frame (to compare) */
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
+    int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
     char error[160];
 } dev;
@@ -493,6 +498,7 @@ int v3dm_init(void)
     dev.trace = getenv("V3DM$Trace") != NULL;
     dev.keep_depth = getenv("V3DM$KeepDepth") != NULL;
     dev.late_flush = getenv("V3DM$LateFlush") != NULL;
+    dev.keep_colour = getenv("V3DM$KeepColour") != NULL;
     {
         const char *v = getenv("V3DM$Overlap");     /* on unless "0" (20.3.5-25test9) */
         dev.overlap = !(v && v[0] == '0');
@@ -1057,6 +1063,14 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
         b->other = t;
     }
     b->rotated = 1;
+    /* the new back buffer's colour is undefined to the program (EGL: the
+       caller allows overlap only when nothing reads the old contents), so
+       a frame that doesn't start with a full clear doesn't load it into
+       every tile first (0 A.D.: about 1.3 ms a frame at 1440x900). Its
+       last frame's jobs have been submitted (above), so nothing pending
+       loses its store; the present reads the buffer as it is. */
+    if (pipe->invalidate_resource && !dev.keep_colour)
+        pipe->invalidate_resource(pipe, b->textures[b->main]);
     /* the state tracker takes the new colour buffer: a new stamp, and the
        framebuffer state marked changed (it only looks at the stamp when it
        revalidates the framebuffer; without this it went on drawing into
@@ -1079,6 +1093,66 @@ void v3dm_swap_end(v3dm_context *c)
         st_context_flush(c->st, 0, NULL, NULL, NULL);
         c->unflushed = 0;
     }
+}
+
+/* A picture (R,G,B,A bytes, top row first, rows stride bytes apart)
+   copied over c's frame with its top left at x, y (frame pixels from the
+   top left), clipped to the frame: RISC3D's stats panel, from EGL's swap
+   before the frame ends. It's kept on the GPU and updated when serial
+   changes. Copied, not blended: the panel's premultiplied pixels over
+   black, which is how it's meant to look copied. 0, or -1 */
+int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int stride,
+                 unsigned serial, int x, int y)
+{
+    struct pipe_context *pipe;
+    struct pipe_resource *dst;
+    struct pipe_blit_info bi;
+    struct pipe_box box;
+    int w = width, h = height;
+    if (!c || !c->fb || !rgba || width <= 0 || height <= 0 || x < 0 || y < 0)
+        return -1;
+    dst = c->fb->textures[c->fb->main];
+    if (!dst)
+        return -1;
+    pipe = c->st->pipe;
+    if (!c->overlay || (int) c->overlay->width0 != width || (int) c->overlay->height0 != height) {
+        struct pipe_resource t;
+        pipe_resource_reference(&c->overlay, NULL);
+        memset(&t, 0, sizeof t);
+        t.target = PIPE_TEXTURE_2D;
+        t.format = PIPE_FORMAT_R8G8B8A8_UNORM;
+        t.width0 = width;
+        t.height0 = height;
+        t.depth0 = 1;
+        t.array_size = 1;
+        t.bind = PIPE_BIND_SAMPLER_VIEW;
+        c->overlay = dev.screen->resource_create(dev.screen, &t);
+        if (!c->overlay)
+            return -1;
+        c->overlay_serial = serial + 1;         /* (filled below) */
+    }
+    if (c->overlay_serial != serial) {
+        u_box_2d(0, 0, width, height, &box);
+        pipe->texture_subdata(pipe, c->overlay, 0, 0, &box, rgba, stride, 0);
+        c->overlay_serial = serial;
+    }
+    if (x + w > (int) dst->width0)
+        w = (int) dst->width0 - x;
+    if (y + h > (int) dst->height0)
+        h = (int) dst->height0 - y;
+    if (w <= 0 || h <= 0)
+        return -1;
+    memset(&bi, 0, sizeof bi);
+    bi.src.resource = c->overlay;
+    bi.src.format = c->overlay->format;
+    u_box_2d(0, 0, w, h, &bi.src.box);
+    bi.dst.resource = dst;
+    bi.dst.format = dst->format;
+    u_box_2d(x, y, w, h, &bi.dst.box);
+    bi.mask = PIPE_MASK_RGBA;
+    bi.filter = PIPE_TEX_FILTER_NEAREST;
+    pipe->blit(pipe, &bi);
+    return 0;
 }
 
 /* Buffers the GPU module refused since this was last asked (v3d_bo_alloc
@@ -1114,6 +1188,7 @@ void v3dm_destroy(v3dm_context *c)
     st_destroy_context(c->st);
     fb_destroy(c->fb);
     pipe_resource_reference(&c->scaled, NULL);
+    pipe_resource_reference(&c->overlay, NULL);
     {
         unsigned i;
         for (i = 0; i < V3DM_SPARE_FBS; i++)

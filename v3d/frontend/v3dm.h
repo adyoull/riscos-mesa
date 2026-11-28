@@ -75,6 +75,11 @@ void v3dm_end_frame(v3dm_context *c);
    (V3DM$Overlap). Then v3dm_swap_end after the swap's presents. */
 void v3dm_end_frame_shown(v3dm_context *c, int overlap);
 void v3dm_swap_end(v3dm_context *c);
+/* A picture (R,G,B,A bytes, top row first) copied over the current frame
+   at x, y from its top left (RISC3D's stats panel), before the frame
+   ends; kept on the GPU, updated when serial changes. 0, or -1 */
+int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int stride,
+                 unsigned serial, int x, int y);
 int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height);
 /* c's frame (c current), finished, as R,G,B,A bytes: rows row_bytes

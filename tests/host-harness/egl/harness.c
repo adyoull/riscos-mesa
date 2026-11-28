@@ -15,6 +15,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <EGL/eglext_riscos.h>
+#include "r3d_hud.h"
 #include <GL/gl.h>
 #include <GL/osmesa.h>
 
@@ -2236,6 +2237,58 @@ static void test_damage(void)
     eglDestroyContext(dpy, ctx);
 }
 
+/* RISC3D's stats panel (risc3d/lib/r3d_hud.c) in a software window's
+   frame: shown on the screen, top left, and not left in the surface's
+   pixels, which a program may keep between frames */
+static const char *hud_var;
+static const char *hud_variable(void) { return hud_var; }
+
+static void test_hud(void)
+{
+    struct r3d_hud_source src = { 0 };
+    EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 0, EGL_WINDOW_BIT);
+    EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    EGLSurface ws;
+    EGLint r1[] = { 300, 10, 20, 20 };
+    unsigned char px[4];
+    int calls;
+
+    src.variable = hud_variable;
+    hud_var = "on";
+    r3d_hud_source(&src);
+    fake_open_window(0x1300, 100, 200, 820, 600, 0, 0);   /* 360x200 at pixel (50, 180) */
+    ws = eglCreateWindowSurface(dpy, cfg, 0x1300, NULL);
+    eglMakeCurrent(dpy, ws, ws, ctx);
+    wipe();
+    clear(0, 1, 0);
+    eglSwapBuffers(dpy, ws);
+    CHECK(RGB(fake_screen_pixel(50 + 8 + 40, 180 + 8 + 40)) != GREEN, "panel shown at the top left");
+    CHECK(RGB(fake_screen_pixel(50 + 350, 180 + 190)) == GREEN, "the rest of the frame as drawn");
+    glReadPixels(8 + 40, 200 - 1 - (8 + 40), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    CHECK(px[0] == 0 && px[1] == 255 && px[2] == 0, "the surface's pixels put back (%d,%d,%d)", px[0], px[1], px[2]);
+
+    /* a swap with damage elsewhere: the whole frame shown, so the panel too */
+    wipe();
+    calls = fake_update_calls;
+    CHECK(eglSwapBuffersWithDamageKHR(dpy, ws, r1, 1), "swap with damage, panel on");
+    CHECK(RGB(fake_screen_pixel(50 + 8 + 40, 180 + 8 + 40)) != GREEN &&
+          RGB(fake_screen_pixel(50 + 350, 180 + 190)) == GREEN, "all of it shown, panel included");
+
+    /* off: as before */
+    hud_var = "off";
+    r3d_hud_source(&src);
+    wipe();
+    eglSwapBuffers(dpy, ws);
+    CHECK(RGB(fake_screen_pixel(50 + 8 + 40, 180 + 8 + 40)) == GREEN, "off: no panel");
+    (void) calls;
+
+    hud_var = NULL;
+    r3d_hud_source(&src);
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
+    eglDestroyContext(dpy, ctx);
+}
+
 static void test_lock(void)
 {
     EGLConfig cfgs[16], cfg = choose(EGL_RISCOS_VISUAL_TBGR, 0, EGL_WINDOW_BIT);
@@ -2776,6 +2829,7 @@ static void *run(void *arg)
     test_client_and_platform();
     test_surfaceless_and_sync();
     test_damage();
+    test_hud();
     test_lock();
     test_debug();
     test_current_rules();

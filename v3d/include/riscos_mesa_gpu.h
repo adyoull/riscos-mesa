@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 9
+#define RISCOS_MESA_GPU_VERSION 10
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -113,6 +113,14 @@ struct riscos_mesa_gpu {
        swap's presents are done. */
     void (*end_frame_shown)(void *context, int overlap);
     void (*swap_end)(void *context);
+    /* (version 10) a picture (R,G,B,A bytes, top row first, rows stride
+       bytes apart) copied over the context's current frame with its top
+       left at x, y (frame pixels from the top left), clipped to the
+       frame, before end_frame/end_frame_shown: RISC3D's stats panel. The
+       library keeps it on the GPU and updates it when serial changes.
+       0, or -1 */
+    int (*overlay)(void *context, const void *rgba, int width, int height, int stride,
+                   unsigned serial, int x, int y);
 };
 
 /* the library's one exported name */

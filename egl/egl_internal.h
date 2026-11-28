@@ -201,6 +201,7 @@ int r3d_present_scaled(const int *rects, int n, int width, int height);
 void r3d_end_frame(void);
 void r3d_end_frame_shown(int overlap);
 void r3d_swap_end(void);
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y);
 int r3d_can_share(void);
 struct r3d_context *r3d_create_shared(int api, int major, int minor, struct r3d_context *share);
 int r3d_can_image(void);
@@ -208,6 +209,8 @@ void *r3d_image_create(void *pixels, int row_bytes, int width, int height, unsig
 void r3d_image_destroy(void *image);
 void r3d_image_target(int renderbuffer, unsigned target, void *image);
 const char *r3d_error(void);
+
+#include "r3d_hud.h"         /* RISC3D's stats panel (risc3d/lib) */
 
 typedef struct egl_surface {
     EGLint magic;

@@ -1568,7 +1568,15 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
 diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 --- a/src/util/disk_cache_os.c
 +++ b/src/util/disk_cache_os.c
-@@ -104,6 +104,224 @@
+@@ -35,6 +35,7 @@
+ #include "util/compress.h"
+ #include "util/crc32.h"
+ #include "util/u_debug.h"
++#include "util/log.h"
+ #include "util/disk_cache.h"
+ #include "util/disk_cache_os.h"
+ 
+@@ -104,6 +105,224 @@
  #include "util/ralloc.h"
  #include "util/rand_xor.h"
  
@@ -1793,7 +1801,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  /* Check if directory exists or if mkdir_if_needed param is set create a
   * directory named 'path' if it does not already exist.
   * This is for use by find_or_create_dir(). Use that instead.
-@@ -206,6 +424,19 @@
+@@ -206,6 +425,19 @@
     return NULL;
  }
  
@@ -1813,7 +1821,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  struct lru_file {
     struct list_head node;
     char *lru_name;
-@@ -245,7 +476,12 @@
+@@ -245,7 +477,12 @@
     if (dir == NULL)
        return NULL;
  
@@ -1826,7 +1834,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
     /* First count the number of files in the directory */
     unsigned total_file_count = 0;
-@@ -353,6 +589,9 @@
+@@ -353,6 +590,9 @@
  
     return lru_file_list;
  }
@@ -1836,7 +1844,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
  /* Is entry a regular file, and not having a name with a trailing
   * ".tmp"
-@@ -784,7 +1023,16 @@
+@@ -784,7 +1024,16 @@
     if (asprintf(&filename_tmp, "%s.tmp", filename) == -1)
        goto done;
  
@@ -1854,7 +1862,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
     /* Make the two-character subdirectory within the cache as needed. */
     if (fd == -1) {
-@@ -793,7 +1041,7 @@
+@@ -793,7 +1042,7 @@
  
        make_cache_file_directory(dc_job->cache, dc_job->key);
  
@@ -1863,7 +1871,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
        if (fd == -1)
           goto done;
     }
-@@ -803,7 +1051,9 @@
+@@ -803,7 +1052,9 @@
      * open with the flock held. So just let that file be responsible
      * for writing the file.
      */
@@ -1874,7 +1882,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     int err = flock(fd, LOCK_EX | LOCK_NB);
  #else
     struct flock lock = {
-@@ -848,6 +1098,11 @@
+@@ -848,6 +1099,11 @@
        goto done;
     }
  
@@ -1886,7 +1894,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     ret = rename(filename_tmp, filename);
     if (ret == -1) {
        unlink(filename_tmp);
-@@ -920,6 +1175,27 @@
+@@ -920,6 +1176,27 @@
                   "use MESA_SHADER_CACHE_DIR instead ***\n");
     }
  
@@ -1914,7 +1922,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     if (path) {
        path = concatenate_and_mkdir(mem_ctx, path, cache_dir_name, mkdir);
        if (!path)
-@@ -951,6 +1227,7 @@
+@@ -951,6 +1228,7 @@
        }
     }
  
@@ -1922,7 +1930,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     if (!path) {
        char *buf;
        size_t buf_size;
-@@ -985,6 +1262,7 @@
+@@ -985,6 +1263,7 @@
        if (!path)
           return NULL;
     }
@@ -1930,7 +1938,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
     if (cache_type == DISK_CACHE_SINGLE_FILE) {
        path = concatenate_and_mkdir(mem_ctx, path, driver_id, mkdir);
-@@ -1101,6 +1379,118 @@
+@@ -1101,6 +1380,124 @@
     free(marker_path);
  }
  
@@ -1978,8 +1986,14 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +{
 +   for (unsigned i = 0; i < ARRAY_SIZE(riscos_live_caches); i++) {
 +      if (riscos_live_caches[i]) {
-+         riscos_disk_cache_flush(riscos_live_caches[i]);
-+         riscos_write_index(riscos_live_caches[i]);
++         struct disk_cache *c = riscos_live_caches[i];
++         /* (Mesa prints these in disk_cache_destroy, which a program
++          * that ends without destroying its GL screen never reaches) */
++         if (c->stats.enabled)
++            mesa_logi("disk shader cache:  hits = %u, misses = %u\n",
++                      c->stats.hits, c->stats.misses);
++         riscos_disk_cache_flush(c);
++         riscos_write_index(c);
 +      }
 +   }
 +}
@@ -2049,7 +2063,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  bool
  disk_cache_mmap_cache_index(void *mem_ctx, struct disk_cache *cache)
  {
-@@ -1182,6 +1572,7 @@
+@@ -1182,6 +1579,7 @@
  {
     munmap(cache->index_mmap, cache->index_mmap_size);
  }

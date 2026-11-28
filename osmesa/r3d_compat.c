@@ -1,5 +1,5 @@
 /* riscos-mesa: RISC3D's client's own copies of _swix, strcspn, clock,
- * sin, cos and sqrtf (see r3d_compat.h for why). */
+ * clock_gettime, sin, cos and sqrtf (see r3d_compat.h for why). */
 #include <stdarg.h>
 #include <math.h>
 #include <stddef.h>
@@ -51,6 +51,20 @@ clock_t r3dc_clock(void)
     if (_kernel_swi(0x42 | 0x20000, &r, &r))
         return (clock_t) -1;
     return (clock_t) ((unsigned) r.r[0] * (CLOCKS_PER_SEC / 100));
+}
+
+/* the stats panel's clock (risc3d/lib/r3d_hud.c): the monotonic
+   centisecond timer, whatever clock is asked for. The panel shows average
+   frame times when every frame measures whole centiseconds. */
+int r3dc_clock_gettime(clockid_t id, struct timespec *t)
+{
+    _kernel_swi_regs r;
+    (void) id;
+    if (_kernel_swi(0x42 | 0x20000, &r, &r))
+        return -1;
+    t->tv_sec = (unsigned) r.r[0] / 100;
+    t->tv_nsec = (long) ((unsigned) r.r[0] % 100) * 10000000L;
+    return 0;
 }
 
 /* glRotate's angle: float precision is all GL keeps */

@@ -457,6 +457,14 @@ void r3d_swap_end(void)
         gpu->swap_end(cur->c);
 }
 
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y)
+{
+    decide();
+    if (!gpu || gpu->version < 10 || !cur)
+        return -1;
+    return gpu->overlay(cur->c, rgba, width, height, stride, serial, x, y);
+}
+
 int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     decide();

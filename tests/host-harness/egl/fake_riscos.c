@@ -872,6 +872,15 @@ void r3d_end_frame(void) { fake_r3d_end_frames++; }
 int fake_r3d_overlap_asked, fake_r3d_swap_ends;
 void r3d_end_frame_shown(int overlap) { fake_r3d_end_frames++; fake_r3d_overlap_asked += overlap != 0; }
 void r3d_swap_end(void) { fake_r3d_swap_ends++; }
+/* GPU library 10: RISC3D's stats panel copied onto the GPU's frame
+   (fake_r3d_overlay_ok: taken; the count of calls) */
+int fake_r3d_overlay_ok, fake_r3d_overlays;
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y)
+{
+    (void) rgba; (void) width; (void) height; (void) stride; (void) serial; (void) x; (void) y;
+    fake_r3d_overlays++;
+    return fake_r3d_overlay_ok ? 0 : -1;
+}
 int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     int i, x, y;

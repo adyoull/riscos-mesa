@@ -1053,13 +1053,61 @@ EGLAPI EGLBoolean EGLAPIENTRY eglQueryContext(EGLDisplay dpy, EGLContext context
     return ok();
 }
 
+/* RISC3D's stats panel (risc3d/lib/r3d_hud.h: *Set RISC3D$HUD, or
+   Ctrl+Shift+H), drawn into a window's frame as it's shown. On the GPU
+   (GPU library 10) it's copied into the frame there; otherwise into the
+   frame in memory, with what was under it put back after the frame is
+   shown, so a program that keeps its picture between frames (preserved
+   contents, damage rectangles, SDL's framebuffer) never sees it. */
+typedef struct {
+    unsigned char *save;        /* what was under it (NULL: nothing to put back) */
+    int x, y, w, h;
+} hud_under;
+
+static void hud_draw_memory(egl_surface *s, hud_under *u)
+{
+    static const int formats[3] = { R3D_HUD_RGBX, R3D_HUD_BGRX, R3D_HUD_BGR565 };
+    const struct r3d_hud_image *im = r3d_hud_image();
+    int bpp = LAYOUT_BYTES(s->cfg->layout), row = s->stride * bpp, r;
+    unsigned char *p = s->pixels;
+    u->save = NULL;
+    if (!im || !p || (s->direct && !s->banks))
+        return;                         /* (straight onto the screen: nowhere to put it back from) */
+    r3d_hud_place(s->w, s->h, &u->x, &u->y);
+    u->w = im->width < s->w - u->x ? im->width : s->w - u->x;
+    u->h = im->height < s->h - u->y ? im->height : s->h - u->y;
+    if (u->w <= 0 || u->h <= 0)
+        return;
+    if (!s->banks && (u->save = malloc((size_t) u->w * u->h * bpp)) != NULL)
+        for (r = 0; r < u->h; r++)
+            memcpy(u->save + (size_t) r * u->w * bpp, p + (size_t) (u->y + r) * row + u->x * bpp,
+                   (size_t) u->w * bpp);
+    r3d_hud_draw(p, s->w, s->h, row, formats[s->cfg->layout], 0);
+}
+
+static void hud_put_back(egl_surface *s, hud_under *u)
+{
+    int bpp, row, r;
+    unsigned char *p = s->pixels;
+    if (!u->save)
+        return;
+    bpp = LAYOUT_BYTES(s->cfg->layout);
+    row = s->stride * bpp;
+    for (r = 0; r < u->h; r++)
+        memcpy(p + (size_t) (u->y + r) * row + u->x * bpp, u->save + (size_t) r * u->w * bpp,
+               (size_t) u->w * bpp);
+    free(u->save);
+    u->save = NULL;
+}
+
 /* eglSwapBuffers and the with-damage versions. */
 static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, EGLint n)
 {
     egl_display *d;
     egl_surface *s;
     screen_info scr;
-    int changed, is_current;
+    int changed, is_current, hud, n_given;
+    hud_under under;
 
     est.calls++;
     if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
@@ -1087,6 +1135,9 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
     read_screen(&scr);
     est.swaps++;
     est.in_swap = 1;
+    hud = r3d_hud_frame();
+    under.save = NULL;
+    n_given = n;
     if (is_current && thr()->active && thr()->active->r3d) {
         /* RISC3D: the frame onto a display plane (zero copy), or read back
            into the surface's pixels and shown as usual */
@@ -1099,8 +1150,15 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
            frame is shown and the program can't see the old back buffer
            (no damage rectangles or partial update, buffer age not asked,
            not EGL_BUFFER_PRESERVED). */
+        if (hud) {
+            const struct r3d_hud_image *im = r3d_hud_image();
+            int x, y;
+            r3d_hud_place(s->w, s->h, &x, &y);
+            if (im && r3d_gpu_overlay(im->rgba, im->width, im->height, im->stride, im->serial, x, y) == 0)
+                hud = 0;                /* (on the GPU's frame) */
+        }
         if (s->r3d_pres)
-            r3d_end_frame_shown(n == 0 && !s->age_queried && s->swap_behavior != EGL_BUFFER_PRESERVED);
+            r3d_end_frame_shown(n_given == 0 && !s->age_queried && s->swap_behavior != EGL_BUFFER_PRESERVED);
         else
             r3d_end_frame();
         plane = r3dw_overlay_frame(d, c, s, &scr);
@@ -1112,7 +1170,12 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
             r3dw_present_vsync(s);      /* (the GPU's present: nothing read back) */
             if (plane < 0)
                 n = 0;                  /* was on the plane: show all of it */
+            if (hud && !s->r3d_pres) {
+                hud_draw_memory(s, &under);     /* (read back into memory) */
+                n = 0;                  /* (the panel's corner shown too) */
+            }
             present(d, s, &scr, n > 0 ? rects : NULL, n);
+            hud_put_back(s, &under);
             if (s->r3d_pres)
                 r3d_swap_end();
             r3dw_present_end_swap(s, &scr);
@@ -1121,7 +1184,12 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         if (is_current && thr()->active)
             glFinish();
         r3dw_present_vsync(s);          /* a desktop window: timed to the vsync */
+        if (hud) {
+            hud_draw_memory(s, &under);
+            n = 0;                      /* (the panel's corner shown too) */
+        }
         present(d, s, &scr, n > 0 ? rects : NULL, n);
+        hud_put_back(s, &under);
     }
     est.in_swap = 0;
     est_tick();

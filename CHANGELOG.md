@@ -4,6 +4,17 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-26 (in development)
+
+- **RISC3D's stats panel over programs' frames** (RISC3D client 0.13-3, `risc3d/lib/r3d_hud.c`, in libOSMesa). It shows frames a second, frame times with a graph, and, from RISC3D 0.12 on, how busy the GPU is, this program's share, GPU memory, the clock and the temperature. It's drawn into the frame as EGL's swap shows it, so it appears over full-screen games and never takes a click. The user turns it on with `*Set RISC3D$HUD on` (or a corner: `top-right`, `bottom-left`, `bottom-right`), with RISC3D's Configure page, or with Ctrl+Shift+H at any time; `off` disables it. It's in every program using EGL, SDL included.
+  - **On the GPU**, the panel is copied into the frame by the GPU (GPU library interface version 10, `overlay`), before the frame ends.
+  - **In software, or a GPU frame read back,** it's blended into the frame in memory. Then what was under it is put back after the frame is shown, so a program that keeps its picture between frames (preserved contents, damage rectangles, SDL's framebuffer) never sees it. A frame with damage rectangles is shown whole while the panel is on.
+  - It isn't drawn on frames shown on a display plane, or single-buffered straight onto the screen.
+  - The client's clock is the monotonic centisecond timer (`osmesa/r3d_compat.c`), so libOSMesa needs nothing new from UnixLib.
+  - On the owner's Pi 4 with RISC3D 0.33, mixed `gpu-glestest` (a window the GPU presents, overlapped) and `glestest` in software both showed the panel upright at the top left at 58-59 fps, as fast as without it. EGL host harness: 662 checks, with a new test of a software window (the panel shown, the surface's pixels put back, damage, off).
+- **On the GPU, an overlapped frame no longer loads last frame's picture into every tile** when it doesn't start with a full colour clear. EGL leaves the back buffer undefined after a swap, and frames overlap only when nothing reads the old contents, so the GPU library now tells Mesa so (`invalidate_resource`). 0 A.D. found the load (its sky is drawn instead of a clear): about 1.3 ms a frame at 1440x900. `*Set V3DM$KeepColour 1` loads it as before, to compare. (Not yet measured on the Pi: 0 A.D. now clears colour itself.)
+- **`MESA_SHADER_CACHE_SHOW_STATS` prints at exit too**, for programs that end without destroying their GL screen (0 A.D.), where the cache's own exit handler writes it.
+
 ## 20.3.5-25: frames overlapped on the GPU, compiled shaders kept on disc
 
 Natively on a Pi 4, the GPU now draws one frame while the program makes the next: 0 A.D. went from 23-24 to 41-42 fps in a 1024x768 window. Compiled shaders are kept on disc (`<Choices$Write>.MesaLibs.ShaderCache`), so a program that builds the same GLSL again takes it from there: 40 programs ready in 241-277 ms against 896 ms. SDL windows are presented unscaled and every frame is shown; SDL with vsync waits less in the swap. Texture uploads and indexed draws from client memory cost the CPU less (NEON). The GPU's tile memory starts at 4 MB, which ends the GPU resets 0 A.D. saw.
