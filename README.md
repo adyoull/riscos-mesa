@@ -64,7 +64,8 @@ nine times the plot's frame rate; halves the CPU cost of draw calls that
 change state; and adds 16-bit (5:6:5) EGL configs. 20.3.5-25 overlaps
 frames on the GPU (the GPU draws one while the program makes the next:
 0 A.D. from 24 to 42 fps in a window) and keeps compiled shaders on disc
-(`<Choices$Write>.MesaLibs.ShaderCache`).
+(`<Choices$Write>.MesaLibs.ShaderCache`). 20.3.5-26 shows RISC3D's stats
+panel over any program's frames (`*Set RISC3D$HUD on`, or Ctrl+Shift+H).
 
 ## The GPU
 

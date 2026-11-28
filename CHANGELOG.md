@@ -4,7 +4,11 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
-## 20.3.5-26 (in development)
+## 20.3.5-26: RISC3D's stats panel in every program's frames
+
+RISC3D's stats panel (frames a second, frame times, and the GPU's load, memory, clock and temperature) can now be shown over any program's frames, full-screen games included: `*Set RISC3D$HUD on`, RISC3D's Configure page, or Ctrl+Shift+H. On the GPU, a frame that doesn't start with a full colour clear no longer loads the last frame's picture first.
+
+What you need: RISC3D module 0.05 or later and V3DRender 0.31 or later, as before; for the panel's GPU figures, RISC3D 0.12 or later (the panel itself needs nothing new). Update !MesaLibs and restart. Programs linked mixed against an earlier !MesaLibs keep working. Developers: relink static programs with the new devkit, using riscos-crossdev 1.14.
 
 - **RISC3D's stats panel over programs' frames** (RISC3D client 0.13-4, `risc3d/lib/r3d_hud.c`, in libOSMesa). It shows frames a second, frame times with a graph, and, from RISC3D 0.12 on, how busy the GPU is, this program's share, GPU memory, the clock and the temperature. It's drawn into the frame as EGL's swap shows it, so it appears over full-screen games and never takes a click. The user turns it on with `*Set RISC3D$HUD on` (or a corner: `top-right`, `bottom-left`, `bottom-right`), with RISC3D's Configure page, or with Ctrl+Shift+H at any time; `off` disables it. It's in every program using EGL, SDL included. A frame drawn in software says so (client 0.13-4's `r3d_hud_software`), rather than naming the GPU's driver.
   - **On the GPU**, the panel is copied into the frame by the GPU (GPU library interface version 10, `overlay`), before the frame ends.
