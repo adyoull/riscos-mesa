@@ -674,7 +674,11 @@ int _kernel_osbyte(int op, int x, int y)
 {
     (void) y;
     int banks = fake_screen.da_size / (fake_screen.w * fake_screen.h * 4);
-    if (op == 19) {
+    static int reads_176;               /* the counter read since the last vsync */
+    /* a vsync: OS_Byte 19, or (libEGL's window swaps, 20.3.5-27, which watch
+       the counter from user mode) the counter read 200 times since the last */
+    if (op == 19 || (op == 176 && ++reads_176 > 200)) {
+        reads_176 = 0;
         fake_vsyncs++;
         if (fake_time_us >= 0)
             fake_time_us = (fake_time_us / fake_vsync_us + 1) * fake_vsync_us;

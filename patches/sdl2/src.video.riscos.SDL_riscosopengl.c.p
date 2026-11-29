@@ -2,7 +2,7 @@ diff --git src/video/riscos/SDL_riscosopengl.c src/video/riscos/SDL_riscosopengl
 new file mode 100644
 --- /dev/null
 +++ src/video/riscos/SDL_riscosopengl.c
-@@ -0,0 +1,1151 @@
+@@ -0,0 +1,1160 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2022 Sam Lantinga <slouken@libsdl.org>
@@ -562,8 +562,18 @@ new file mode 100644
 +    if (made)
 +        return RISCOS_GL_Bind(window, ctx);
 +
++    /* (20.3.5-27) SDL's own pacing only when EGL won't time the swap to
++       the vsync itself (below: a window not on an overlay, swapped from the
++       main thread): pacing to a 60 Hz timetable of its own and then waiting
++       for the vsync could cost up to a frame more when the two fell out of
++       step. */
++    eglQuerySurface(gl_dpy, data->egl_surface, EGL_OVERLAY_RISCOS, &ovl);
 +    if (vdata->gl_swap_interval > 0) {
-+        RISCOS_GL_Pace(_this, window);
++        EGLint us = -1;
++        if (!(SDL_ThreadID() == vdata->main_thread && ovl == 0 && RISCOS_IsWindowed(vdata) &&
++              vdata->wimp_sdl_window == window &&
++              eglQuerySurface(gl_dpy, data->egl_surface, EGL_SWAP_WAIT_US_RISCOS, &us) && us >= 0))
++            RISCOS_GL_Pace(_this, window);
 +    }
 +
 +    /* Through an overlay EGL waits for a vsync before switching buffers when
@@ -588,7 +598,6 @@ new file mode 100644
 +       showed them: 0 A.D. showed a third of its frames at interval 0 and
 +       70% at interval 1. Through an overlay, frames still wait for a
 +       buffer switch and may be held (below). */
-+    eglQuerySurface(gl_dpy, data->egl_surface, EGL_OVERLAY_RISCOS, &ovl);
 +    if (data->egl_handle >= 0)
 +        eglSwapInterval(gl_dpy, (ovl != 0 || vdata->gl_swap_interval > 0) ? 1 : 0);
 +    if (SDL_ThreadID() == vdata->main_thread && ovl == 0 && vdata->gl_swap_interval > 0) {

@@ -550,7 +550,7 @@ static void r3dw_present_vsync(egl_surface *s)
     if (s->swap_interval > 0) {
         int n = plot_vsyncs_needed(s);
         if (n > 0) {
-            wait_vsyncs(n);
+            wait_vsyncs_threads(n);
             note_vsync();
         }
         s->plot_vsync = vsync_counter();

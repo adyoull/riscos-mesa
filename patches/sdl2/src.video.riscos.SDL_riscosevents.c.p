@@ -549,7 +549,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +void
 +RISCOS_SetCaretFocus(_THIS, SDL_bool has)
-+{
+ {
 +    SDL_VideoData *vdata = (SDL_VideoData *)_this->driverdata;
 +    vdata->has_caret = has;
 +    SDL_SetKeyboardFocus(has ? vdata->wimp_sdl_window : NULL);
@@ -558,10 +558,9 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +/* 2026: mouse handling for a Wimp window. */
 +static void
 +RISCOS_PollMouseWindowed(_THIS)
- {
-     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-     SDL_Mouse *mouse = SDL_GetMouse();
--    SDL_Rect rect;
++{
++    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
++    SDL_Mouse *mouse = SDL_GetMouse();
 +    SDL_Window *window = driverdata->wimp_sdl_window;
 +    int xeig = driverdata->xeig, yeig = driverdata->yeig;
 +    RISCOS_PointerMap map;
@@ -669,8 +668,9 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +       mouse->focus, so that once the pointer has touched a screen edge and
 +       SDL has dropped the focus, it gets it back; convert OS units with the
 +       real eigen factors instead of assuming 2 OS units per pixel. */
-+    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-+    SDL_Mouse *mouse = SDL_GetMouse();
+     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
+     SDL_Mouse *mouse = SDL_GetMouse();
+-    SDL_Rect rect;
 +    SDL_Window *window = _this->windows ? _this->windows : mouse->focus;
 +    RISCOS_PointerMap map;
      _kernel_swi_regs regs;
@@ -749,7 +749,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +765,634 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +765,668 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -1262,6 +1262,25 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +   is never held for more than 4 ms. Only the main thread may talk to the
 +   Wimp. Returns SDL_FALSE (caller waits the ordinary way) when running full
 +   screen (single tasking by design) or not in the desktop. */
++/* 2026 (20.3.5-27): whether the program's other threads need the time
++   we wait. While we wait in Wimp_PollIdle the task is paged out, and none
++   of its UnixLib threads runs: a sound mixer (SDL's audio thread, OpenAL's,
++   a game's own) falls behind and then catches up on the main thread's
++   time, so the next frame is later still and waits longer (David Sharp:
++   dhewm3 in a window with vsync and sound on fell to ~10 fps in busy rooms,
++   and vsyncsnd lost 16%). So while SDL's audio is open, or with
++   SDL_RISCOS_WAIT_THREADS "1" ("0": never), the wait is spent in short
++   sleeps, which let our threads run, with a Wimp_Poll before each so the
++   other tasks still get a turn every 2 ms or so. */
++static SDL_bool
++RISCOS_WaitForThreads(void)
++{
++    const char *hint = SDL_GetHint("SDL_RISCOS_WAIT_THREADS");
++    if (hint && *hint)
++        return *hint != '0' ? SDL_TRUE : SDL_FALSE;
++    return SDL_WasInit(SDL_INIT_AUDIO) ? SDL_TRUE : SDL_FALSE;
++}
++
 +SDL_bool
 +RISCOS_WimpDelay(_THIS, Uint32 ms)
 +{
@@ -1271,6 +1290,21 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    if (driverdata->wimp_task == 0 || !RISCOS_IsWindowed(driverdata) ||
 +        SDL_ThreadID() != driverdata->main_thread)
 +        return SDL_FALSE;
++
++    if (ms > 0 && RISCOS_WaitForThreads()) {
++        Uint32 until = SDL_GetTicks() + ms, now;
++        while (!SDL_TICKS_PASSED(now = SDL_GetTicks(), until)) {
++            struct timespec ts;
++            Uint32 left = until - now;
++            RISCOS_PollWimp(_this);           /* the other tasks' turn (and our events) */
++            if (!RISCOS_IsWindowed(driverdata))
++                break;                        /* went full screen meanwhile */
++            ts.tv_sec = 0;
++            ts.tv_nsec = (long)(left < 2 ? left : 2) * 1000000;
++            nanosleep(&ts, NULL);             /* our threads' turn */
++        }
++        return SDL_TRUE;
++    }
 +
 +    if (cs > 0) {
 +        RISCOS_PollWimpUntil(_this, SDL_TRUE, RISCOS_MonotonicCs() + cs);

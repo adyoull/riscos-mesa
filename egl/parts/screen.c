@@ -145,6 +145,28 @@ static void wait_vsyncs(int n)
         _kernel_osbyte(OSBYTE_WAIT_VSYNC, 0, 0);
 }
 
+/* (20.3.5-27) The same for a desktop window's swap, by watching the vsync
+   counter from the program's own (user) mode rather than in OS_Byte 19.
+   OS_Byte 19 keeps the program in the OS until the vsync, and UnixLib can
+   switch threads only on the way back to user mode, so for up to a frame
+   none of the program's other threads (a sound mixer) ran: with SDL's wait
+   in Wimp_PollIdle before it, dhewm3's sound fell behind and then took the
+   main thread's time (David Sharp). Here each read of the counter is a
+   chance for UnixLib to run them. As precise: the counter changes at the
+   vsync. */
+static unsigned int monotonic_cs(void);
+
+static void wait_vsyncs_threads(int n)
+{
+    while (n-- > 0) {
+        int c = vsync_counter();
+        unsigned int t0 = monotonic_cs();
+        while (vsync_counter() == c)
+            if (monotonic_cs() - t0 > 10)
+                return;                 /* no vsyncs (a blanked screen?): don't hang */
+    }
+}
+
 /*
  * When the next vsync will come, for eglSwapWouldWaitRISCOS on a full
  * screen surface plotted after the vsync (one buffer). The plot has to
