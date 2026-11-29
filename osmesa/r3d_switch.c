@@ -526,7 +526,7 @@ static void (*gpu_gl(const char *name))(void)
    (and as GL does when a context is first made current with a drawable).
    Mesa set them at the context's first make_current, at the 1x1 it had
    before it had one, so a program that never calls glViewport drew into
-   one pixel: through EGL (r3d_surface) and, until 20.3.5-25, through
+   one pixel: through EGL (r3d_surface) and, until 20.3.5-26, through
    OSMesaMakeCurrent (r3d_target) and r3d_draw_into too. */
 static void fit_viewport(int width, int height)
 {

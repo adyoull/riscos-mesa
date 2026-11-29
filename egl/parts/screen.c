@@ -190,7 +190,7 @@ static unsigned int monotonic_cs(void)
    swaps did: how many, how many window updates and rectangles they gave
    (and Wimp redraws), how many frames the GPU's present showed or
    refused, and how many were plotted. For telling a program's frame count
-   from what reached the screen (0 A.D., 20.3.5-25). */
+   from what reached the screen (0 A.D., 20.3.5-26). */
 static struct {
     unsigned calls, swaps, updates, rects, redraw_rects, gpu_shown, gpu_refused, plotted, last;
     int in_swap;

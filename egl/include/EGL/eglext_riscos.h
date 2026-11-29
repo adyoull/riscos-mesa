@@ -110,7 +110,7 @@ extern "C" {
 #define EGL_RENDER_WIDTH_RISCOS         0x3FF7
 #define EGL_RENDER_HEIGHT_RISCOS        0x3FF8
 
-/* eglQuerySurface only (riscos-mesa 20.3.5-25): EGL_TRUE when a window
+/* eglQuerySurface only (riscos-mesa 20.3.5-26): EGL_TRUE when a window
    surface's frames are shown by the GPU itself (natively on a Pi 4, the
    GPU library drawing and V3DRender 0.31 or later presenting into the
    window's visible rectangles), EGL_FALSE when they're plotted by the CPU
@@ -118,7 +118,7 @@ extern "C" {
    last frames were shown, so ask after a swap. */
 #define EGL_PRESENT_RISCOS              0x3FFD
 
-/* eglQuerySurface only (riscos-mesa 20.3.5-25): how long, in microseconds,
+/* eglQuerySurface only (riscos-mesa 20.3.5-26): how long, in microseconds,
    eglSwapBuffers on this window surface would wait for the vsync now (0:
    it wouldn't; -1: not known). With eglSwapWouldWaitRISCOS's "yes", a
    program can spend most of the wait polling the Wimp and swap in time for

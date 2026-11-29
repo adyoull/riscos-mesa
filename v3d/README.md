@@ -151,12 +151,12 @@ All of these are system variables, read when the program starts:
 | `V3DM$Trace` | Every request to the module, and each frame made, chosen and finished. |
 | `V3DM$Dump <file>` | The first jobs (`V3DM$DumpJobs`, default 3) with every buffer they use, for replaying off the Pi; `tools/v3dm-dump.py` prints one. After a GPU hang, V3DRender's `*V3DDump` and its kit's replay are the other half. |
 | `V3DM$Fake` | No GPU: the libdrm layer answers as a V3D 4.2 would without running anything (`libdrm/src/drm_riscos_fake.c`), so Mesa's ARM side (start-up, shader compiler, command lists, buffers) runs under RISC OS on Linux in QEMU. Nothing is drawn. |
-| `V3DM$Overlap 0` | Frames not overlapped (on by default from 20.3.5-25): a window the GPU presents shows each frame as its swap ends, rather than the frame before while the GPU draws this one. To compare. |
+| `V3DM$Overlap 0` | Frames not overlapped (on by default from 20.3.5-26): a window the GPU presents shows each frame as its swap ends, rather than the frame before while the GPU draws this one. To compare. |
 | `V3DM$KeepColour` | An overlapped frame's colour buffer is loaded into the tiles when the frame doesn't start with a full clear, as before 20.3.5-26 (to compare). |
 | `V3DM$BOCache <MB>` | The most Mesa's buffer cache keeps (8 to 512; default 128). |
 | `V3DM$TileAlloc <KB>` | The most tile memory a frame's binner gets up front (64 to 65536; default 4096, Mesa's own 512). |
 | `V3DM$KeepDepth`, `V3DM$LateFlush`, `V3DM$NoScale` | Depth and stencil stored at the end of a frame; the frame's jobs submitted only when it's shown; our own scaling blit in place of V3DRender's. To compare. |
-| `MESA_SHADER_CACHE_DIR`, `MESA_SHADER_CACHE_MAX_SIZE`, `MESA_SHADER_CACHE_DISABLE`, `MESA_SHADER_CACHE_SHOW_STATS` | Mesa's shader disk cache (from 20.3.5-25): by default `<Choices$Write>.MesaLibs.ShaderCache` (`..._DIR` is a RISC OS path), 64 MB, one file an entry, new entries written when the program finishes with the GPU or exits; `true` for `..._DISABLE` turns it off, and `..._SHOW_STATS` gives hits and misses at the end. |
+| `MESA_SHADER_CACHE_DIR`, `MESA_SHADER_CACHE_MAX_SIZE`, `MESA_SHADER_CACHE_DISABLE`, `MESA_SHADER_CACHE_SHOW_STATS` | Mesa's shader disk cache (from 20.3.5-26): by default `<Choices$Write>.MesaLibs.ShaderCache` (`..._DIR` is a RISC OS path), 64 MB, one file an entry, new entries written when the program finishes with the GPU or exits; `true` for `..._DISABLE` turns it off, and `..._SHOW_STATS` gives hits and misses at the end. |
 | `V3DM$NoImport`, `V3DM$Uncached`, `V3DM$Tiled` | Turn off the memory import, the cached read-back buffer, or the linear colour buffer, to compare. |
 
 ## Not yet
