@@ -5,6 +5,12 @@
 #define OS_Byte               0x06
 #define OS_Word               0x07
 #define OS_Mouse              0x1C
+#define OS_CLI                0x05
+#define OS_File               0x08
+#define OS_ReadVarVal         0x23
+#define OS_SetVarVal          0x24
+#define Wimp_CreateWindow     0x400C1
+#define Wimp_GetWindowOutline 0x400E0
 #define OS_ReadModeVariable   0x35
 #define OS_ReadMonotonicTime  0x42
 #define OS_Pointer            0x64

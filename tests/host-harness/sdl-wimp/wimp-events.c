@@ -1,3 +1,5 @@
+#include <stdarg.h>
+#include <strings.h>
 /*
  * wimp-events.c - host test of the SDL RISC OS driver's Wimp event
  * handling (SDL_riscosevents.c): quitting from the desktop
@@ -199,6 +201,22 @@ size_t SDL_strlcpy_REAL(char *d, const char *s, size_t n) { snprintf(d, n, "%s",
 size_t SDL_strlen_REAL(const char *s) { return strlen(s); }
 char *SDL_getenv_REAL(const char *n) { return getenv(n); }
 int SDL_atoi_REAL(const char *s) { return atoi(s); }
+/* (David Sharp's icon bar menu, 20.3.5-27; and the threads' wait) */
+const char *SDL_GetHint_REAL(const char *n) { (void) n; return NULL; }
+Uint32 SDL_WasInit_REAL(Uint32 f) { (void) f; return 0; }
+char *SDL_strchr_REAL(const char *s, int c) { return strchr(s, c); }
+int SDL_strcasecmp_REAL(const char *a, const char *b) { return strcasecmp(a, b); }
+int SDL_snprintf_REAL(char *d, size_t n, const char *f, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, f);
+    r = vsnprintf(d, n, f, ap);
+    va_end(ap);
+    return r;
+}
+const char *RISCOS_AppDir(void) { return ""; }
+void RISCOS_WimpKeepOnScreen(SDL_VideoDevice *v) { (void) v; }
 void *SDL_memset_REAL(void *d, int c, size_t n) { return memset(d, c, n); }
 void *SDL_memcpy_REAL(void *d, const void *s, size_t n) { return memcpy(d, s, n); }
 int SDL_Error_REAL(SDL_errorcode c) { return -1; }
@@ -251,8 +269,15 @@ static void prequit(int size, int flags)
 static void menu_quit(void)
 {
     RISCOS_PollBlock event;
+    /* the icon bar menu opened (Menu on the icon), then its last item,
+       Quit (Info, Help when there is a !Help, the options, Quit) */
     SDL_zero(event);
-    event.menu[0] = 0;
+    event.click.window = -2;
+    event.click.icon = vdata.iconbar_icon;
+    event.click.buttons = 2;
+    wimp_event(6, &event);
+    SDL_zero(event);
+    event.menu[0] = riscos_menu_count - 1;
     event.menu[1] = -1;
     wimp_event(9, &event);
 }
