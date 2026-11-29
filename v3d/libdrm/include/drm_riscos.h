@@ -86,6 +86,22 @@ struct drm_riscos_present {
 #define DRM_IOCTL_RISCOS_PRESENT_SCALED \
   _IOC (_IOC_WRITE, DRM_RISCOS_BASE, 0x04, sizeof (struct drm_riscos_present))
 
+/* V3DRender 0.49: how much buffer memory the program expects to make, in
+   all, so V3DRender keeps that much claimed from RISC OS ahead of it (less
+   what its buffers already hold). It replaces the file's last statement;
+   0 withdraws it; it ends when the file closes. NOW: claimed before the
+   request returns (about a second for 64 MB on a quiet desktop), so the
+   program's first buffers cost nothing. ready_kb (out): the KB claimed
+   ahead now. An older V3DRender: EINVAL. */
+struct drm_riscos_reserve {
+    uint64_t bytes;
+    uint32_t flags;
+    uint32_t ready_kb;
+};
+#define DRM_RISCOS_RESERVE_NOW 1u
+#define DRM_IOCTL_RISCOS_RESERVE \
+  _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x05, sizeof (struct drm_riscos_reserve))
+
 /* 1 if the CPU doesn't cache any of [p, p + n): all in one dynamic area
    whose flags say not cacheable (and, for screen memory, the screen cache
    suspended); 0 if it may */

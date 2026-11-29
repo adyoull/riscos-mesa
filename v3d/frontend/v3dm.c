@@ -509,6 +509,27 @@ int v3dm_init(void)
         dev.fd = 0;
         return 0;
     }
+    /* V3DM$Reserve <MB> (V3DRender 0.49 on): the buffer memory the program
+       expects to make, claimed from RISC OS now, so its first buffers
+       don't wait for pages (Strada: about 3 s on a first page load). A
+       program sets it in its !Run. An older V3DRender refuses it: nothing
+       changes. */
+    {
+        const char *v = getenv("V3DM$Reserve");
+        long mb = v ? strtol(v, NULL, 10) : 0;
+        if (mb > 0) {
+            struct drm_riscos_reserve r;
+            int e;
+            memset(&r, 0, sizeof r);
+            r.bytes = (uint64_t) (mb > 1024 ? 1024 : mb) << 20;
+            r.flags = DRM_RISCOS_RESERVE_NOW;
+            e = drmIoctl(dev.fd, DRM_IOCTL_RISCOS_RESERVE, &r) ? errno : 0;
+            if (dev.trace || getenv("V3DM$Stats"))
+                fprintf(stderr, "v3dm: V3DM$Reserve %ld MB: %s, %u KB claimed ahead\n", mb,
+                        e ? (e == EINVAL || e == ENOTTY ? "not offered (V3DRender before 0.49)" : strerror(e)) : "claimed",
+                        e ? 0u : (unsigned) r.ready_kb);
+        }
+    }
     driParseOptionInfo(&dev.options_info, NULL, 0);
     memset(&config, 0, sizeof config);
     config.options = &dev.options;
