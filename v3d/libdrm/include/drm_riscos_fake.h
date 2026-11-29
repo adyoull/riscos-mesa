@@ -4,4 +4,8 @@
 #define DRM_RISCOS_FAKE_H
 /* answers one request as a V3D 4.2 would, with nothing run: 0 or -errno */
 int drm_riscos_fake_ioctl(unsigned long request, void *arg);
+/* the GPU it stands in for: V3DM$Fake's value, "vc4" or "etnaviv"
+   (anything else: v3d) */
+void drm_riscos_fake_set(const char *name);
+const char *drm_riscos_fake_name(void);
 #endif

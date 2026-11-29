@@ -2164,3 +2164,309 @@ diff -ruN a/src/mesa/main/shaderapi.c b/src/mesa/main/shaderapi.c
     assert(shader_size);
  
     /* add one for terminating zero */
+diff -ruN a/src/gallium/drivers/vc4/vc4_bufmgr.c b/src/gallium/drivers/vc4/vc4_bufmgr.c
+--- a/src/gallium/drivers/vc4/vc4_bufmgr.c
++++ b/src/gallium/drivers/vc4/vc4_bufmgr.c
+@@ -36,6 +36,9 @@
+ 
+ #include "vc4_context.h"
+ #include "vc4_screen.h"
++#ifdef __riscos__
++#include <drm_riscos.h>
++#endif
+ 
+ static bool dump_stats = false;
+ 
+@@ -151,7 +154,11 @@
+                 } else
+ #endif
+                 {
++#ifdef __riscos__
++                        drm_riscos_munmap(bo->map, bo->size);
++#else
+                         munmap(bo->map, bo->size);
++#endif
+                         VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
+                 }
+         }
+@@ -415,6 +422,18 @@
+         return bo;
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: a BO the program made itself on the GPU module's file (a
++ * CPU-cached colour buffer), by its handle: no flink or dma-buf on RISC
++ * OS. The BO is the screen's from now, and closed with the resource. */
++struct vc4_bo *
++vc4_bo_open_riscos_handle(struct vc4_screen *screen, uint32_t handle, uint32_t size)
++{
++        mtx_lock(&screen->bo_handles_mutex);
++        return vc4_bo_open_handle(screen, handle, size);
++}
++#endif
++
+ struct vc4_bo *
+ vc4_bo_open_name(struct vc4_screen *screen, uint32_t name)
+ {
+@@ -643,8 +662,15 @@
+                 abort();
+         }
+ 
++#ifdef __riscos__
++        /* riscos-mesa: the mmap offset is the BO's address (the GPU
++         * module's file is not a UnixLib descriptor) */
++        bo->map = drm_riscos_mmap(NULL, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED,
++                                  bo->screen->fd, offset);
++#else
+         bo->map = mmap(NULL, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                        bo->screen->fd, offset);
++#endif
+         if (bo->map == MAP_FAILED) {
+                 mesa_loge("mmap of bo %d (offset 0x%016llx, size %d) failed",
+                           bo->handle, (long long)offset, bo->size);
+diff -ruN a/src/gallium/drivers/vc4/vc4_bufmgr.h b/src/gallium/drivers/vc4/vc4_bufmgr.h
+--- a/src/gallium/drivers/vc4/vc4_bufmgr.h
++++ b/src/gallium/drivers/vc4/vc4_bufmgr.h
+@@ -68,6 +68,10 @@
+ void vc4_bo_last_unreference_locked_timed(struct vc4_bo *bo, time_t time);
+ struct vc4_bo *vc4_bo_open_name(struct vc4_screen *screen, uint32_t name);
+ struct vc4_bo *vc4_bo_open_dmabuf(struct vc4_screen *screen, int fd);
++#ifdef __riscos__
++struct vc4_bo *vc4_bo_open_riscos_handle(struct vc4_screen *screen, uint32_t handle,
++                                         uint32_t size);
++#endif
+ bool vc4_bo_flink(struct vc4_bo *bo, uint32_t *name);
+ int vc4_bo_get_dmabuf(struct vc4_bo *bo);
+ 
+diff -ruN a/src/gallium/drivers/vc4/vc4_resource.c b/src/gallium/drivers/vc4/vc4_resource.c
+--- a/src/gallium/drivers/vc4/vc4_resource.c
++++ b/src/gallium/drivers/vc4/vc4_resource.c
+@@ -677,6 +677,17 @@
+         case WINSYS_HANDLE_TYPE_FD:
+                 rsc->bo = vc4_bo_open_dmabuf(screen, whandle->handle);
+                 break;
++#ifdef __riscos__
++        case WINSYS_HANDLE_TYPE_KMS:
++                /* riscos-mesa: a handle on the GPU module's file, of a
++                 * raster image (one level) whose size the stride gives */
++                if (!whandle->stride)
++                        goto fail;
++                rsc->bo = vc4_bo_open_riscos_handle(screen, whandle->handle,
++                                                    whandle->offset +
++                                                    whandle->stride * prsc->height0);
++                break;
++#endif
+         default:
+                 mesa_logw("Attempt to import unsupported handle type %d",
+                           whandle->type);
+diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_screen.c
+--- a/src/gallium/drivers/vc4/vc4_screen.c
++++ b/src/gallium/drivers/vc4/vc4_screen.c
+@@ -39,6 +39,9 @@
+ #include <xf86drm.h>
+ #include "drm-uapi/drm_fourcc.h"
+ #include "drm-uapi/vc4_drm.h"
++#ifdef __riscos__
++#include <drm_riscos.h>
++#endif
+ #include "vc4_screen.h"
+ #include "vc4_context.h"
+ #include "vc4_resource.h"
+@@ -114,7 +117,11 @@
+ 
+         u_transfer_helper_destroy(pscreen->transfer_helper);
+ 
++#ifdef __riscos__
++        drm_riscos_close(screen->fd);   /* riscos-mesa: the GPU module's file (RISC3D_Close) */
++#else
+         close(screen->fd);
++#endif
+         ralloc_free(pscreen);
+ }
+ 
+@@ -538,7 +545,9 @@
+         return pscreen;
+ 
+ fail:
+-        close(fd);
++#ifndef __riscos__
++        close(fd);                      /* (riscos-mesa: the caller's, a GPU module's file) */
++#endif
+         ralloc_free(pscreen);
+         return NULL;
+ }
+diff -ruN a/src/etnaviv/drm/etnaviv_priv.h b/src/etnaviv/drm/etnaviv_priv.h
+--- a/src/etnaviv/drm/etnaviv_priv.h
++++ b/src/etnaviv/drm/etnaviv_priv.h
+@@ -208,6 +208,19 @@
+ 
+ #define VOID2U64(x) ((uint64_t)(unsigned long)(x))
+ 
++#ifdef __riscos__
++/* riscos-mesa: the GPU module's own clock (OS_ReadMonotonicTime): its
++ * deadlines are on that, not UnixLib's CLOCK_MONOTONIC */
++#include <drm_riscos.h>
++static inline void get_abs_timeout(struct drm_etnaviv_timespec *tv, uint64_t ns)
++{
++	int64_t sec, nsec;
++	drm_riscos_deadline_after(ns, &sec, &nsec);
++	tv->tv_sec = sec;
++	tv->tv_nsec = nsec;
++}
++#define CLOCK_MONOTONIC_COARSE CLOCK_MONOTONIC
++#else
+ static inline void get_abs_timeout(struct drm_etnaviv_timespec *tv, uint64_t ns)
+ {
+ 	struct timespec t;
+@@ -219,6 +232,7 @@
+ 		tv->tv_sec++;
+ 	}
+ }
++#endif
+ 
+ #if HAVE_VALGRIND
+ #  include <memcheck.h>
+diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
+--- a/src/etnaviv/drm/etnaviv_bo.c
++++ b/src/etnaviv/drm/etnaviv_bo.c
+@@ -62,7 +62,11 @@
+ 		util_vma_heap_free(&bo->dev->address_space, bo->va, bo->size);
+ 
+ 	if (bo->map)
++#ifdef __riscos__
++		drm_riscos_munmap(bo->map, bo->size);
++#else
+ 		os_munmap(bo->map, bo->size);
++#endif
+ 
+ 	if (bo->handle) {
+ 		struct drm_gem_close req = {
+@@ -398,15 +402,25 @@
+ 		if (ret)
+ 			return NULL;
+ 
++#ifdef __riscos__
++		/* riscos-mesa: GEM_INFO's offset is the BO's address */
++		map = drm_riscos_mmap(0, bo->size, PROT_READ | PROT_WRITE,
++				      MAP_SHARED, bo->dev->fd, req.offset);
++#else
+ 		map = os_mmap(0, bo->size, PROT_READ | PROT_WRITE,
+ 				  MAP_SHARED, bo->dev->fd, req.offset);
++#endif
+ 		if (map == MAP_FAILED) {
+ 			ERROR_MSG("mmap failed: %s", strerror(errno));
+ 			return NULL;
+ 		}
+ 
+ 		if (p_atomic_cmpxchg(&bo->map, NULL, map))
++#ifdef __riscos__
++			drm_riscos_munmap(map, bo->size);
++#else
+ 			munmap(map, bo->size);
++#endif
+ 	}
+ 
+ 	return bo->map;
+diff -ruN a/src/etnaviv/drm/etnaviv_device.c b/src/etnaviv/drm/etnaviv_device.c
+--- a/src/etnaviv/drm/etnaviv_device.c
++++ b/src/etnaviv/drm/etnaviv_device.c
+@@ -115,7 +115,11 @@
+ 	_mesa_hash_table_destroy(dev->name_table, NULL);
+ 
+ 	if (dev->closefd)
++#ifdef __riscos__
++		drm_riscos_close(dev->fd);	/* riscos-mesa: the GPU module's file */
++#else
+ 		close(dev->fd);
++#endif
+ 
+ 	free(dev);
+ }
+diff -ruN a/src/etnaviv/drm/etnaviv_gpu.c b/src/etnaviv/drm/etnaviv_gpu.c
+--- a/src/etnaviv/drm/etnaviv_gpu.c
++++ b/src/etnaviv/drm/etnaviv_gpu.c
+@@ -397,3 +397,18 @@
+ {
+ 	return &gpu->info;
+ }
++
++#ifdef __riscos__
++/* riscos-mesa: the winsys's test for a 3D core (npu 0) or an NPU (1), for
++ * the GPU library's frontend, which makes the screen itself (on the GPU
++ * module's file, not a dup() of it) */
++int etnaviv_riscos_core_is(struct etna_gpu *gpu, int npu)
++{
++	struct etna_core_info *info = etna_gpu_get_core_info(gpu);
++
++	if (npu)
++		return etna_core_has_feature(info, ETNA_FEATURE_CORE_NPU);
++	return etna_core_has_feature(info, ETNA_FEATURE_CORE_GPU) &&
++	       etna_core_has_feature(info, ETNA_FEATURE_PIPE_3D);
++}
++#endif
+diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
+--- a/src/etnaviv/drm/etnaviv_drmif.h
++++ b/src/etnaviv/drm/etnaviv_drmif.h
+@@ -116,6 +116,9 @@
+ int etna_gpu_get_param(struct etna_gpu *gpu, enum etna_param_id param,
+ 		uint64_t *value);
+ struct etna_core_info *etna_gpu_get_core_info(struct etna_gpu *gpu);
++#ifdef __riscos__
++int etnaviv_riscos_core_is(struct etna_gpu *gpu, int npu);
++#endif
+ 
+ 
+ /* pipe functions:
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
+@@ -31,6 +31,18 @@
+ 
+ #define debug 0
+ 
++#ifdef __riscos__
++/* riscos-mesa: no ELF build-id at run time (see v3d_disk_cache.c) */
++const char *riscos_mesa_cache_id(void);
++
++void
++etna_disk_cache_init(struct etna_compiler *compiler, const char *renderer)
++{
++   if (DBG_ENABLED(ETNA_DBG_NOCACHE))
++      return;
++   compiler->disk_cache = disk_cache_create(renderer, riscos_mesa_cache_id(), etna_mesa_debug);
++}
++#else
+ void
+ etna_disk_cache_init(struct etna_compiler *compiler, const char *renderer)
+ {
+@@ -49,6 +61,7 @@
+ 
+    compiler->disk_cache = disk_cache_create(renderer, timestamp, etna_mesa_debug);
+ }
++#endif
+ 
+ void
+ etna_disk_cache_init_shader_key(struct etna_compiler *compiler, struct etna_shader *shader)
+diff -ruN a/src/util/os_file.c b/src/util/os_file.c
+--- a/src/util/os_file.c
++++ b/src/util/os_file.c
+@@ -55,6 +55,19 @@
+     */
+    return dup(fd);
+ }
++#elif defined(__riscos__)
++/* riscos-mesa: the files the GPU library has (a GPU module's file, its
++ * sync files) aren't UnixLib descriptors, and none is dup()ed: vc4's and
++ * etnaviv's fence descriptors (EGL_ANDROID_native_fence_sync) aren't
++ * offered. Refused, so that the library needs no fcntl from UnixLib
++ * (programs linked against an earlier !MesaLibs). */
++int
++os_dupfd_cloexec(int fd)
++{
++   (void) fd;
++   errno = EBADF;
++   return -1;
++}
+ #else
+ int
+ os_dupfd_cloexec(int fd)

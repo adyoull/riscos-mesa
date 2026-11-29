@@ -69,6 +69,8 @@ static void modes(void)
 {
     if (fake < 0) {
         fake = var_set("V3DM$Fake");
+        if (fake)
+            drm_riscos_fake_set(getenv("V3DM$Fake"));       /* (used at once: see var_set) */
         trace = var_set("V3DM$Trace");
         stats = var_set("V3DM$Stats");
         {
@@ -107,7 +109,7 @@ static void find_device(void)
         return;
     device.found = 1;
     if (fake) {
-        strcpy(device.name, "v3d");
+        strcpy(device.name, drm_riscos_fake_name());
         return;
     }
     /* RISC3D's choice, if it is a DRM device */
@@ -637,6 +639,26 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     return 0;
 }
 
+/* (etnaviv's: as libdrm's, the direction in the request as Linux's
+   DRM_IOW/DRM_IOR give it) */
+int drmCommandWrite(int fd, unsigned long index, void *data, unsigned long size)
+{
+    unsigned long request = DRM_IOC(DRM_IOC_WRITE, DRM_IOCTL_BASE, DRM_COMMAND_BASE + index, size);
+    return drmIoctl(fd, request, data) ? -errno : 0;
+}
+
+int drmCommandRead(int fd, unsigned long index, void *data, unsigned long size)
+{
+    unsigned long request = DRM_IOC(DRM_IOC_READ, DRM_IOCTL_BASE, DRM_COMMAND_BASE + index, size);
+    return drmIoctl(fd, request, data) ? -errno : 0;
+}
+
+int drmCommandNone(int fd, unsigned long index)
+{
+    unsigned long request = DRM_IO(DRM_COMMAND_BASE + index);
+    return drmIoctl(fd, request, NULL) ? -errno : 0;
+}
+
 int drmCommandWriteRead(int fd, unsigned long index, void *data, unsigned long size)
 {
     unsigned long request = DRM_IOC(DRM_IOC_READ | DRM_IOC_WRITE, DRM_IOCTL_BASE,
@@ -777,6 +799,17 @@ int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd)
         return -errno;
     *sync_file_fd = a.fd;
     return 0;
+}
+
+void drm_riscos_deadline_after(uint64_t ns, int64_t *sec, int64_t *nsec)
+{
+    unsigned int cs = 0;
+    uint64_t t;
+    _swix(OS_ReadMonotonicTime, _OUT(0), &cs);
+    t = (uint64_t) cs * 10000000u;
+    t = ns > UINT64_MAX / 2 - t ? UINT64_MAX / 2 : t + ns;
+    *sec = (int64_t) (t / 1000000000u);
+    *nsec = (int64_t) (t % 1000000000u);
 }
 
 /* Mesa's deadline (CLOCK_MONOTONIC, ns) on the modules' clock */

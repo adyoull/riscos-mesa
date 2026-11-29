@@ -2,8 +2,20 @@
 
 `libMesaGPU` is the part of riscos-mesa that draws on a GPU on native
 RISC OS. Today that means the Raspberry Pi 4's V3D, through the
-V3DRender module. It is Mesa 26.1.6 built with only its v3d gallium
-driver. It sits beside Mesa 20.3.5, which stays the software renderer,
+V3DRender module. It is Mesa 26.1.6 built with its v3d gallium driver
+and, from 20.3.5-27, its vc4 and etnaviv drivers too:
+
+| RISC3D's DRM device | Mesa's driver | GPU | Module | State |
+|---|---|---|---|---|
+| `v3d` | v3d | Pi 4, 400, CM4 (V3D 4.2) | V3DRender | in use since 20.3.5-20 |
+| `vc4` | vc4 | Pi 1, 2, 3, Zero (VideoCore IV, V3D 2.1) | VC4Render | built in; not yet run on a GPU |
+| `etnaviv` | etnaviv | i.MX6's Vivante GC2000/GC880 | EtnaRender | built in; not yet run on a GPU |
+
+vc4 and etnaviv modules have no present, imported memory or sync
+objects, so their frames are always drawn into a buffer of the library's
+own and read back (vc4's made CPU-cached with VC4Render 0.04's
+`DRM_RISCOS_BO_CPU_CACHED`). `V3DM$Fake vc4` or `V3DM$Fake etnaviv` runs
+their ARM side with nothing drawn (below). It sits beside Mesa 20.3.5, which stays the software renderer,
 with every one of its names hidden but one (`riscos_mesa_gpu`), so the
 two Mesas link into one program without clashing. (This is case 3 of
 RISC3D's "two Mesas" plan.)
@@ -150,7 +162,7 @@ All of these are system variables, read when the program starts:
 | `V3DM$Why` | A line per job Mesa submits: why (`pipe flush` for glFlush, glFinish, a swap or a read-back; `reading a resource a job writes`; `writing a resource a job reads`; `a BO a job uses`; `directly` for blits, clears and compute), and two addresses as offsets from `v3d_job_submit`, to look up in the shared build's link map `stage/shared/obj/libMesaGPU.so.1.map` (sections are named after functions). |
 | `V3DM$Trace` | Every request to the module, and each frame made, chosen and finished. |
 | `V3DM$Dump <file>` | The first jobs (`V3DM$DumpJobs`, default 3) with every buffer they use, for replaying off the Pi; `tools/v3dm-dump.py` prints one. After a GPU hang, V3DRender's `*V3DDump` and its kit's replay are the other half. |
-| `V3DM$Fake` | No GPU: the libdrm layer answers as a V3D 4.2 would without running anything (`libdrm/src/drm_riscos_fake.c`), so Mesa's ARM side (start-up, shader compiler, command lists, buffers) runs under RISC OS on Linux in QEMU. Nothing is drawn. |
+| `V3DM$Fake` | No GPU: the libdrm layer answers as a V3D 4.2 would without running anything (`libdrm/src/drm_riscos_fake.c`), so Mesa's ARM side (start-up, shader compiler, command lists, buffers) runs under RISC OS on Linux in QEMU, or on a Pi beside its own GPU. Nothing is drawn. `V3DM$Fake vc4`: a Pi 3's VideoCore IV as VC4Render answers; `V3DM$Fake etnaviv`: an i.MX6Q's GC2000 as EtnaRender does (20.3.5-27). |
 | `V3DM$Overlap 0` | Frames not overlapped (on by default from 20.3.5-26): a window the GPU presents shows each frame as its swap ends, rather than the frame before while the GPU draws this one. To compare. |
 | `V3DM$KeepColour` | An overlapped frame's colour buffer is loaded into the tiles when the frame doesn't start with a full clear, as before 20.3.5-26 (to compare). |
 | `V3DM$Reserve <MB>`, `V3DM_RESERVE` | The buffer memory the program expects to make, claimed from RISC OS when it opens the GPU (V3DRender 0.49's `DRM_IOCTL_RISCOS_RESERVE`, with NOW), so its first buffers don't wait for pages; 1 to 1024 (from 20.3.5-27). `V3DM_RESERVE` (no `$`) is read first, from the program's own environment: a program can `setenv("V3DM_RESERVE", "64", 0)` before EGL starts, and other programs don't see it; set to `0`, it turns a system-wide `V3DM$Reserve` off for that program. `V3DM$Reserve` is a system variable, so every GPU program started while it's set claims. Nothing happens with an older V3DRender. With `V3DM$Stats` or `V3DM$Trace`, a line on stderr says which was read and what was claimed. |

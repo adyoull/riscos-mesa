@@ -9,7 +9,10 @@
  * last wrote there): the point is to find faults in that ARM side before
  * the Pi, not to check pictures.
  *
- * The identity answered is a Pi 4's V3D 4.2 (2 slices of 4 QPUs, rev 14).
+ * The identity answered is a Pi 4's V3D 4.2 (2 slices of 4 QPUs, rev 14);
+ * with V3DM$Fake "vc4", a Pi 3's VideoCore IV (V3D 2.1, as VC4Render 0.04:
+ * no sync objects), and with "etnaviv", an i.MX6Q's GC2000 rev 5108 (as
+ * EtnaRender 0.01: version 1.4, no softpin, no sync objects).
  * Buffers are malloc'd (4 KB aligned); their "GPU address" is their ARM
  * address. Jobs are accepted and finish at once; sync objects are always
  * signalled.
@@ -23,6 +26,8 @@
 
 #include "xf86drm.h"
 #include "drm-uapi/v3d_drm.h"
+#include "drm-uapi/vc4_drm.h"
+#include "drm-uapi/etnaviv_drm.h"
 #include "drm_riscos.h"
 #include "drm_riscos_fake.h"
 
@@ -31,6 +36,140 @@ static struct { void *p; uint32_t size; int imported; } bos[MAX_BOS];
 static uint32_t syncobjs;
 
 static int nr(unsigned long request) { return (int) (request & 0xff); }
+
+static int kind;                /* 0 v3d, 1 vc4, 2 etnaviv */
+static uint64_t seqno;          /* vc4's jobs, etnaviv's fences: all done at once */
+
+void drm_riscos_fake_set(const char *name)
+{
+    kind = name && !strcmp(name, "vc4") ? 1 : name && !strcmp(name, "etnaviv") ? 2 : 0;
+}
+
+const char *drm_riscos_fake_name(void)
+{
+    return kind == 1 ? "vc4" : kind == 2 ? "etnaviv" : "v3d";
+}
+
+/* a new BO of size bytes (0 for none): its handle, or 0 */
+static uint32_t new_bo(uint32_t size)
+{
+    uint32_t h;
+    for (h = 1; h < MAX_BOS && bos[h].p; h++)
+        ;
+    if (h == MAX_BOS || posix_memalign(&bos[h].p, 4096, (size + 4095) & ~4095u))
+        return 0;
+    memset(bos[h].p, 0, size);
+    bos[h].size = size;
+    bos[h].imported = 0;
+    return h;
+}
+
+static int vc4_ioctl(unsigned long request, void *arg)
+{
+    switch (nr(request) - DRM_COMMAND_BASE) {
+    case DRM_VC4_GET_PARAM: {
+        struct drm_vc4_get_param *a = arg;
+        switch (a->param) {
+        case DRM_VC4_PARAM_V3D_IDENT0: a->value = 0x02443356; break;   /* "V3D", 2 */
+        case DRM_VC4_PARAM_V3D_IDENT1: a->value = 0x00030c41; break;   /* .1, 3 slices x 4 QPUs */
+        case DRM_VC4_PARAM_V3D_IDENT2: a->value = 0; break;
+        case DRM_VC4_PARAM_SUPPORTS_BRANCHES:
+        case DRM_VC4_PARAM_SUPPORTS_ETC1:
+        case DRM_VC4_PARAM_SUPPORTS_THREADED_FS:
+        case DRM_VC4_PARAM_SUPPORTS_FIXED_RCL_ORDER:
+        case DRM_VC4_PARAM_SUPPORTS_MADVISE: a->value = 1; break;
+        default: return -EINVAL;                        /* perfmon */
+        }
+        return 0;
+    }
+    case DRM_VC4_CREATE_BO: {
+        struct drm_vc4_create_bo *a = arg;
+        a->handle = new_bo(a->size);
+        return a->handle ? 0 : -ENOMEM;
+    }
+    case DRM_VC4_CREATE_SHADER_BO: {
+        struct drm_vc4_create_shader_bo *a = arg;
+        a->handle = new_bo(a->size);
+        if (!a->handle)
+            return -ENOMEM;
+        memcpy(bos[a->handle].p, (const void *) (uintptr_t) a->data, a->size);
+        return 0;
+    }
+    case DRM_VC4_MMAP_BO: {
+        struct drm_vc4_mmap_bo *a = arg;
+        if (a->handle >= MAX_BOS || !bos[a->handle].p)
+            return -ENOENT;
+        a->offset = (uintptr_t) bos[a->handle].p;
+        return 0;
+    }
+    case DRM_VC4_SUBMIT_CL: {
+        struct drm_vc4_submit_cl *a = arg;
+        a->seqno = ++seqno;
+        return 0;
+    }
+    case DRM_VC4_GEM_MADVISE: {
+        struct drm_vc4_gem_madvise *a = arg;
+        a->retained = 1;
+        return 0;
+    }
+    case DRM_VC4_GET_TILING:
+        return -EINVAL;
+    case DRM_VC4_WAIT_SEQNO:
+    case DRM_VC4_WAIT_BO:
+    case DRM_VC4_SET_TILING:
+    case DRM_VC4_LABEL_BO:
+        return 0;
+    default:
+        return -EINVAL;
+    }
+}
+
+static int etnaviv_ioctl(unsigned long request, void *arg)
+{
+    switch (nr(request) - DRM_COMMAND_BASE) {
+    case DRM_ETNAVIV_GET_PARAM: {
+        struct drm_etnaviv_param *a = arg;
+        if (a->pipe != 0)
+            return -ENXIO;                              /* one core */
+        switch (a->param) {
+        case ETNAVIV_PARAM_GPU_MODEL: a->value = 0x2000; break;
+        case ETNAVIV_PARAM_GPU_REVISION: a->value = 0x5108; break;
+        case ETNAVIV_PARAM_GPU_PRODUCT_ID:
+        case ETNAVIV_PARAM_GPU_CUSTOMER_ID:
+        case ETNAVIV_PARAM_GPU_ECO_ID: a->value = 0; break;
+        case ETNAVIV_PARAM_SOFTPIN_START_ADDR: a->value = ~0ull; break;     /* MMU version 1 */
+        default: return -EINVAL;                        /* (the rest: Mesa's hwdb has it) */
+        }
+        return 0;
+    }
+    case DRM_ETNAVIV_GEM_NEW: {
+        struct drm_etnaviv_gem_new *a = arg;
+        a->handle = a->size < 0xFFFFF000u ? new_bo((uint32_t) a->size) : 0;
+        return a->handle ? 0 : -ENOMEM;
+    }
+    case DRM_ETNAVIV_GEM_INFO: {
+        struct drm_etnaviv_gem_info *a = arg;
+        if (a->handle >= MAX_BOS || !bos[a->handle].p)
+            return -ENOENT;
+        a->offset = (uintptr_t) bos[a->handle].p;
+        return 0;
+    }
+    case DRM_ETNAVIV_GEM_SUBMIT: {
+        struct drm_etnaviv_gem_submit *a = arg;
+        if (a->flags & (ETNA_SUBMIT_FENCE_FD_IN | ETNA_SUBMIT_FENCE_FD_OUT | ETNA_SUBMIT_SOFTPIN))
+            return -EINVAL;
+        a->fence = (uint32_t) ++seqno;
+        return 0;
+    }
+    case DRM_ETNAVIV_GEM_CPU_PREP:
+    case DRM_ETNAVIV_GEM_CPU_FINI:
+    case DRM_ETNAVIV_WAIT_FENCE:
+    case DRM_ETNAVIV_GEM_WAIT:
+        return 0;
+    default:                                            /* USERPTR, PM_QUERY_*: refused */
+        return -EINVAL;
+    }
+}
 
 static int get_param(struct drm_v3d_get_param *a)
 {
@@ -72,6 +211,8 @@ int drm_riscos_fake_ioctl(unsigned long request, void *arg)
     }
     if (((request >> 8) & 0xff) != DRM_IOCTL_BASE)
         return 0;                           /* RISC OS sync files: nothing to wait for */
+    if (kind && nr(request) >= DRM_COMMAND_BASE)
+        return kind == 1 ? vc4_ioctl(request, arg) : etnaviv_ioctl(request, arg);
     switch (nr(request)) {
     case DRM_COMMAND_BASE + DRM_V3D_GET_PARAM:
         return get_param(arg);
@@ -130,22 +271,24 @@ int drm_riscos_fake_ioctl(unsigned long request, void *arg)
         }
         return 0;
     }
-    case 0x00: {                            /* VERSION: as V3DRender would answer it */
+    case 0x00: {                            /* VERSION: as V3DRender (VC4Render, EtnaRender) would answer it */
         struct drm_version *a = arg;
+        const char *n = drm_riscos_fake_name();
+        size_t l = strlen(n);
         a->version_major = 1;
-        a->version_minor = 0;
+        a->version_minor = kind == 2 ? 4 : 0;
         a->version_patchlevel = 0;
-        if (a->name && a->name_len >= 3) memcpy(a->name, "v3d", 3);
+        if (a->name && a->name_len >= l) memcpy(a->name, n, l);
         if (a->date && a->date_len >= 8) memcpy(a->date, "20260515", 8);
         if (a->desc && a->desc_len >= 9) memcpy(a->desc, "V3DM$Fake", 9);
-        a->name_len = 3;
+        a->name_len = l;
         a->date_len = 8;
         a->desc_len = 9;
         return 0;
     }
     case 0x0c: {                            /* GET_CAP */
         struct drm_get_cap *a = arg;
-        a->value = a->capability == DRM_CAP_SYNCOBJ;
+        a->value = a->capability == DRM_CAP_SYNCOBJ && kind == 0;
         return 0;
     }
     case 0xBF: {                            /* SYNCOBJ_CREATE */

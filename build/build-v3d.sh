@@ -1,7 +1,8 @@
 #!/bin/bash
-# The GPU library, libMesaGPU: Mesa 26.1.6 with only its v3d gallium driver,
-# for the Raspberry Pi 4's GPU on native RISC OS (V3DRender, reached only
-# through RISC3D), behind riscos-mesa's EGL and OSMesa (RISC3D's "two
+# The GPU library, libMesaGPU: Mesa 26.1.6 with its v3d gallium driver for
+# the Raspberry Pi 4's GPU on native RISC OS (V3DRender, reached only
+# through RISC3D), and (20.3.5-27) vc4 for the Pi 1-3 and Zero
+# (VC4Render) and etnaviv for the i.MX6 (EtnaRender), behind riscos-mesa's EGL and OSMesa (RISC3D's "two
 # Mesas": Mesa 20.3.5 stays the software renderer). Also the test programs
 # v3dtri and v3dgles2.
 #
@@ -84,7 +85,7 @@ open(sys.argv[2], 'w').write(s)
 EOF
 if [ ! -f "$MB/build.ninja" ]; then
   PKG_CONFIG_LIBDIR="$O/pc" PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON setup "$MB" "$M" --cross-file "$O/cross.txt" --buildtype=release \
-    -Db_staticpic=$([ -n "${RO_PIC:-}" ] && echo true || echo false) -Ddefault_library=static -Dplatforms= -Dgallium-drivers=v3d -Dvulkan-drivers= \
+    -Db_staticpic=$([ -n "${RO_PIC:-}" ] && echo true || echo false) -Ddefault_library=static -Dplatforms= -Dgallium-drivers=v3d,vc4,etnaviv -Dvulkan-drivers= \
     -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dgles1=enabled -Dgles2=enabled \
     -Dopengl=true -Dshared-glapi=enabled -Dzstd=disabled -Dzlib=enabled -Dexpat=disabled \
     -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dtools= \
@@ -93,7 +94,7 @@ fi
 # The shader disk cache (riscos-mesa's patch: <Choices$Write>.MesaLibs.
 # ShaderCache, 64 MB, written as shaders are made): also set on a build
 # directory made before it was turned on.
-PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON configure "$MB" -Dshader-cache=enabled -Dshader-cache-max-size=64M >/dev/null
+PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON configure "$MB" -Dshader-cache=enabled -Dshader-cache-max-size=64M -Dgallium-drivers=v3d,vc4,etnaviv >/dev/null
 LIBS="src/mesa/libmesa.a src/gallium/drivers/v3d/libv3d.a src/gallium/drivers/v3d/libv3d-v42.a
   src/gallium/drivers/v3d/libv3d-v71.a src/broadcom/compiler/libbroadcom_compiler.a
   src/broadcom/libbroadcom_v3d.a src/broadcom/libbroadcom-v42.a src/broadcom/libbroadcom-v71.a
@@ -103,7 +104,11 @@ LIBS="src/mesa/libmesa.a src/gallium/drivers/v3d/libv3d.a src/gallium/drivers/v3
   src/compiler/glsl/libglsl.a src/compiler/glsl/glcpp/libglcpp.a src/compiler/nir/libnir.a
   src/compiler/spirv/libvtn.a src/compiler/libcompiler.a src/mesa/glapi/shared-glapi/libglapi.a
   src/mesa/glapi/glapi/libglapi_bridge.a src/util/libxmlconfig.a src/util/libmesa_util.a
-  src/util/libmesa_util_simd.a src/util/blake3/libblake3.a src/c11/impl/libmesa_util_c11.a"
+  src/util/libmesa_util_simd.a src/util/blake3/libblake3.a src/c11/impl/libmesa_util_c11.a
+  src/gallium/drivers/vc4/libvc4.a src/gallium/drivers/vc4/libvc4_neon.a
+  src/gallium/drivers/etnaviv/libetnaviv.a src/etnaviv/drm/libetnaviv_drm.a
+  src/etnaviv/hwdb/libetnaviv_hwdb.a src/etnaviv/isa/libetnaviv_decode.a
+  src/etnaviv/isa/libetnaviv_encode.a src/compiler/isaspec/libisaspec.a"
 # (ninja runs meson's own Python helpers: MESON_PYTHONPATH, if set, is the
 # PYTHONPATH that finds MESON's meson rather than another one: build/ci.sh)
 PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" ninja -C "$MB" $LIBS

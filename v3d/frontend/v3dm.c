@@ -42,6 +42,7 @@
 #include <errno.h>
 #include "xf86drm.h"
 #include "drm-uapi/v3d_drm.h"
+#include "drm-uapi/vc4_drm.h"
 #include "drm-uapi/drm_fourcc.h"
 #include "frontend/winsys_handle.h"
 #include "main/errors.h"
@@ -88,6 +89,11 @@ struct v3dm_context {
     unsigned overlay_serial;
 };
 
+/* Mesa's driver for RISC3D's GPU module (the table in v3dm_init): only
+   v3d has V3DRender's own requests (present, imported memory, the GPU's
+   tiles shown), so the others draw into a buffer that is read back */
+enum { KIND_V3D, KIND_VC4, KIND_ETNAVIV };
+
 static struct {
     int fd;
     struct pipe_screen *screen;
@@ -103,6 +109,7 @@ static struct {
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
+    int kind;                   /* KIND_V3D, KIND_VC4 or KIND_ETNAVIV: Mesa's driver for the module */
     char error[160];
 } dev;
 
@@ -177,7 +184,7 @@ static struct pipe_resource *colour_resource(struct v3dm_buffer *b, const struct
     unsigned stride = t->width0 * util_format_get_blocksize(t->format);
     if (b->tiled)
         return dev.screen->resource_create(dev.screen, t);     /* the GPU's own, in tiles */
-    if (!dev.tiled && b->target) {
+    if (!dev.tiled && b->target && dev.kind == KIND_V3D) {
         /* the caller's memory: whole 4 KB pages (the caller pads it), rows
            a multiple of 16 bytes */
         struct drm_riscos_import_memory im;
@@ -193,7 +200,9 @@ static struct pipe_resource *colour_resource(struct v3dm_buffer *b, const struct
         }
         b->target = NULL;               /* drawn into a buffer of its own, and copied */
     }
-    if (!dev.no_cached) {
+    if (dev.kind != KIND_V3D)
+        b->target = NULL;               /* (no imported memory: read back) */
+    if (!dev.no_cached && dev.kind == KIND_V3D) {
         struct drm_v3d_create_bo cb;
         memset(&cb, 0, sizeof cb);
         cb.size = (stride * t->height0 + 4095) & ~4095u;
@@ -205,6 +214,22 @@ static struct pipe_resource *colour_resource(struct v3dm_buffer *b, const struct
             close_handle(cb.handle);
         } else if (errno == EINVAL) {
             dev.no_cached = 1;          /* before V3DRender 0.11 */
+        }
+    } else if (!dev.no_cached && dev.kind == KIND_VC4) {
+        /* VC4Render 0.04: the same flag on vc4's CREATE_BO. Rows of 16
+           pixels' bytes (vc4's raster stride) */
+        struct drm_vc4_create_bo cb;
+        unsigned vstride = (stride + 63) & ~63u;
+        memset(&cb, 0, sizeof cb);
+        cb.size = (vstride * t->height0 + 4095) & ~4095u;
+        cb.flags = DRM_RISCOS_BO_CPU_CACHED;
+        if (drmIoctl(dev.fd, DRM_IOCTL_VC4_CREATE_BO, &cb) == 0) {
+            r = from_handle(t, cb.handle, vstride);
+            if (r)
+                return r;
+            close_handle(cb.handle);
+        } else if (errno == EINVAL) {
+            dev.no_cached = 1;          /* before VC4Render 0.04 */
         }
     }
     return dev.screen->resource_create(dev.screen, t);
@@ -466,6 +491,54 @@ static struct pipe_screen *create_v3d(int fd, struct pipe_screen_config *config)
     return v3d_screen_create(fd, config, NULL);
 }
 
+/* (Mesa's vc4 and etnaviv headers clash with v3d's in one file) */
+struct renderonly;
+struct pipe_screen *vc4_screen_create(int fd, const struct pipe_screen_config *config,
+                                      struct renderonly *ro);
+static struct pipe_screen *create_vc4(int fd, struct pipe_screen_config *config)
+{
+    return vc4_screen_create(fd, config, NULL);
+}
+
+/* etnaviv: as Mesa's winsys (etnaviv_drm_winsys.c) but on the module's
+   file itself, not a dup() of it (it isn't a UnixLib descriptor): the
+   first core with 3D, and the first NPU if any */
+struct etna_device;
+struct etna_gpu;
+struct etna_core_info;
+struct etna_device *etna_device_new(int fd);
+void etna_device_del(struct etna_device *dev);
+struct etna_gpu *etna_gpu_new(struct etna_device *dev, unsigned int core);
+void etna_gpu_del(struct etna_gpu *gpu);
+int etnaviv_riscos_core_is(struct etna_gpu *gpu, int npu);
+struct pipe_screen *etna_screen_create(struct etna_device *dev, struct etna_gpu *gpu,
+                                       struct etna_gpu *npu, struct renderonly *ro);
+static struct pipe_screen *create_etnaviv(int fd, struct pipe_screen_config *config)
+{
+    struct etna_device *d = etna_device_new(fd);
+    struct etna_gpu *gpu = NULL, *npu = NULL;
+    unsigned i;
+    (void) config;
+    if (!d)
+        return NULL;
+    for (i = 0; (!gpu || !npu) && i < 8; i++) {
+        struct etna_gpu *core = etna_gpu_new(d, i);
+        if (!core)
+            break;
+        if (!gpu && etnaviv_riscos_core_is(core, 0))
+            gpu = core;
+        else if (!npu && etnaviv_riscos_core_is(core, 1))
+            npu = core;
+        else
+            etna_gpu_del(core);
+    }
+    if (!gpu && !npu) {
+        etna_device_del(d);
+        return NULL;
+    }
+    return etna_screen_create(d, gpu, npu, NULL);
+}
+
 /* Touch KB of stack below the caller, so the stack has grown (on RISC OS,
    by ARMEABISupport's abort handler) before RESERVE NOW claims its pages.
    On the Pi with V3DRender 0.49, a program whose stack first needed a new
@@ -488,6 +561,8 @@ static const struct {
     struct pipe_screen *(*create)(int fd, struct pipe_screen_config *config);
 } drivers[] = {
     { "v3d", create_v3d },              /* Raspberry Pi 4 and 400 (V3DRender) */
+    { "vc4", create_vc4 },              /* Raspberry Pi 1, 2, 3 and Zero (VC4Render) */
+    { "etnaviv", create_etnaviv },      /* i.MX6's Vivante GC2000 and others (EtnaRender) */
     /* another GPU's module: a row here, and its Mesa driver in build-v3d.sh */
 };
 
@@ -509,7 +584,8 @@ int v3dm_init(void)
         snprintf(dev.error, sizeof dev.error, "this build has no Mesa driver for the \"%s\" GPU", name);
         return 0;
     }
-    dev.tiled = getenv("V3DM$Tiled") != NULL;
+    dev.kind = i == 0 ? KIND_V3D : i == 1 ? KIND_VC4 : KIND_ETNAVIV;
+    dev.tiled = dev.kind == KIND_V3D && getenv("V3DM$Tiled") != NULL;
     dev.no_cached = dev.tiled || getenv("V3DM$Uncached") != NULL;
     dev.no_import = dev.tiled || getenv("V3DM$NoImport") != NULL;
     dev.trace = getenv("V3DM$Trace") != NULL;
@@ -554,7 +630,7 @@ int v3dm_init(void)
             e = drmIoctl(dev.fd, DRM_IOCTL_RISCOS_RESERVE, &r) ? errno : 0;
             if (dev.trace || getenv("V3DM$Stats"))
                 fprintf(stderr, "v3dm: %s %ld MB: %s, %u KB claimed ahead\n", name, mb,
-                        e ? (e == EINVAL || e == ENOTTY ? "not offered (V3DRender before 0.49)" : strerror(e)) : "claimed",
+                        e ? (e == EINVAL || e == ENOTTY ? "not offered (V3DRender before 0.49, or another GPU's module)" : strerror(e)) : "claimed",
                         e ? 0u : (unsigned) r.ready_kb);
         }
     }
@@ -583,7 +659,9 @@ void v3dm_shutdown(void)
         return;
     st_screen_destroy(dev.fscreen);
     FREE(dev.fscreen);
-    dev.screen->destroy(dev.screen);     /* v3d: closes the module's file */
+    dev.screen->destroy(dev.screen);     /* v3d, vc4: closes the module's file */
+    if (dev.kind == KIND_ETNAVIV)
+        drm_riscos_close(dev.fd);        /* (etnaviv's device doesn't own it) */
     dev.screen = NULL;
     dev.fscreen = NULL;
     dev.fd = 0;
@@ -801,8 +879,8 @@ int v3dm_draw_into(v3dm_context *c, void *pixels, int row_bytes, unsigned width,
 
 int v3dm_draw_tiled(v3dm_context *c, int on, unsigned width, unsigned height)
 {
-    if (!c)
-        return 0;
+    if (!c || (on && dev.kind != KIND_V3D))
+        return 0;                       /* (only V3DRender shows the GPU's tiles) */
     if (on && c->target)
         drop_targets(c);
     if (on)
@@ -927,6 +1005,8 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     int scaled, flush_after = 0;
     if (!c || !dev.fd)
         return -ENODEV;
+    if (dev.kind != KIND_V3D)
+        return -ENOTTY;                 /* no present: plotted */
     /* Overlapped (v3dm_end_frame_shown): in a swap, the frame before this
        one (show), finished while the program drew this one, presented
        before this one's jobs are submitted, so the GPU draws this one
@@ -1213,6 +1293,8 @@ int v3dm_report_oom(void)
     int n;
     if (!dev.screen)
         return 0;
+    if (dev.kind != KIND_V3D)
+        return 0;                       /* (v3d's stand-in buffers only) */
     n = p_atomic_xchg(&v3d_screen(dev.screen)->riscos_oom, 0);
     if (n > 0 && (st = st_api_get_current()) != NULL)
         _mesa_error(st->ctx, GL_OUT_OF_MEMORY, "the GPU's memory is full (%d buffers refused)", n);

@@ -133,6 +133,10 @@ int drm_riscos_close(int fd);
    without it; a header shared by both must not use off_t.) */
 void *drm_riscos_mmap(void *addr, size_t size, int prot, int flags, int fd, uint64_t offset);
 int drm_riscos_munmap(void *addr, size_t size);
+/* now + ns on the GPU modules' clock (OS_ReadMonotonicTime, as
+   sec/nsec): the absolute deadlines etnaviv's requests carry (WAIT_FENCE,
+   GEM_CPU_PREP, GEM_WAIT) */
+void drm_riscos_deadline_after(uint64_t ns, int64_t *sec, int64_t *nsec);
 
 #ifdef __cplusplus
 }
