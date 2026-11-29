@@ -9,7 +9,7 @@ diff --git src/video/riscos/SDL_riscosvideo.h src/video/riscos/SDL_riscosvideo.h
  
  #define RISCOS_MAX_KEYS_PRESSED 6
  
-@@ -31,8 +32,106 @@ typedef struct SDL_VideoData
+@@ -31,8 +32,107 @@ typedef struct SDL_VideoData
  {
      int last_mouse_buttons;
      Uint8 key_pressed[RISCOS_MAX_KEYS_PRESSED];
@@ -34,6 +34,7 @@ diff --git src/video/riscos/SDL_riscosvideo.h src/video/riscos/SDL_riscosvideo.h
 +                                   less than a screen pixel) */
 +    SDL_bool rel_discard;       /* 2026: the next reading isn't a move (relative mode
 +                                   just taken, or the screen mode changed) */
++    SDL_bool keep_on_screen;    /* 2026: the mode changed: see RISCOS_WimpKeepOnScreen */
 +    int buttons_inside;         /* buttons pressed while over our window */
 +    int pending_clicks;         /* Mouse_Click buttons not yet reported (short clicks) */
 +    int pending_click_x, pending_click_y;   /* where the last of them happened (OS units) */
