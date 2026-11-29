@@ -107,7 +107,7 @@ defined=$(for f in "$LIB"/*.so.*; do $READELF --dyn-syms -W "$f" | awk '$7!="UND
 # (#needed: lines), and theirs: a program linked with it exports all those
 allowed() {
   local todo="$1" done="" l
-  while [ -n "$todo" ]; do
+  while [ -n "${todo// }" ]; do
     set -- $todo; l=$1; shift; todo="$*"
     case " $done " in *" $l "*) continue ;; esac
     done="$done $l"
@@ -185,6 +185,7 @@ mixed gpu-glestest "$T/glestest.c" "$T/es_cube.c" "$T/hrtime.c" -- -lEGL -lOSMes
 mixed gpu-glbench  "$T/glbench.c" "$T/hrtime.c"                 -- -lOSMesa -lMesaGPU
 mixed gpu-share    "$T/gpushare.c"                              -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-image    "$T/gpuimage.c"                              -- -lEGL -lOSMesa -lMesaGPU
+mixed gpu-cachetest "$T/cachetest.c" "$T/hrtime.c"              -- -lOSMesa -lMesaGPU
 # SDL: -ldl as well. The shared SDL holds all of SDL, SDL_LoadObject
 # included, which calls dlopen; a static SDL only brings it in for programs
 # that use it. (UnixLib's libdl.a: the program's own, as with UnixLib.)

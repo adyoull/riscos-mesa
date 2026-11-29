@@ -6,6 +6,7 @@
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
 #include <stddef.h>
+#include <errno.h>
 
 #include "riscos_mesa_gpu.h"
 #include "v3dm.h"
@@ -18,14 +19,19 @@ static const char *device(void)
     return v3dm_device_name();
 }
 
-static void *create_shared(int api, int major, int minor, void *share)
+static void *create_format(int api, int major, int minor, void *share, int colour_bits)
 {
     int a = api == 1 ? V3DM_API_GL : api == 2 ? V3DM_API_GLES1 : V3DM_API_GLES2;
     if (major <= 0) {                   /* the highest the GPU gives */
         major = a == V3DM_API_GLES1 ? 1 : a == V3DM_API_GLES2 ? 2 : 1;
         minor = a == V3DM_API_GLES1 ? 1 : 0;
     }
-    return v3dm_create(a, major, minor, 1, (v3dm_context *) share);
+    return v3dm_create_format(a, major, minor, 1, (v3dm_context *) share, colour_bits == 16 ? 16 : 32);
+}
+
+static void *create_shared(int api, int major, int minor, void *share)
+{
+    return create_format(api, major, minor, share, 32);
 }
 
 static void *create(int api, int major, int minor)
@@ -91,10 +97,67 @@ static void image_target(int renderbuffer, unsigned target, void *image)
         fn(target, image);
 }
 
+static int draw_tiled(void *context, int on, int width, int height)
+{
+    if (width <= 0 || height <= 0)
+        width = height = 1;
+    return v3dm_draw_tiled((v3dm_context *) context, on, (unsigned) width, (unsigned) height);
+}
+
+static int present(void *context, const int *rects, int n)
+{
+    return n < 0 ? -EINVAL : v3dm_present((v3dm_context *) context, rects, (unsigned) n);
+}
+
+static int present_scaled(void *context, const int *rects, int n, int width, int height)
+{
+    if (n < 0 || width < 0 || height < 0)
+        return -EINVAL;
+    return v3dm_present_scaled((v3dm_context *) context, rects, (unsigned) n,
+                               (unsigned) width, (unsigned) height);
+}
+
+static void end_frame(void *context)
+{
+    v3dm_end_frame((v3dm_context *) context);
+}
+
+static void end_frame_shown(void *context, int overlap)
+{
+    v3dm_end_frame_shown((v3dm_context *) context, overlap);
+}
+
+static void swap_end(void *context)
+{
+    v3dm_swap_end((v3dm_context *) context);
+}
+
+static int overlay(void *context, const void *rgba, int width, int height, int stride,
+                   unsigned serial, int x, int y)
+{
+    return v3dm_overlay((v3dm_context *) context, rgba, width, height, stride, serial, x, y);
+}
+
+/* glGetError, in riscos_mesa_gpu_functions (tools/gpu-functions.py): a
+   buffer the GPU module refused is GL_OUT_OF_MEMORY */
+unsigned glGetError(void);
+unsigned riscos_mesa_gpu_glGetError(void);
+unsigned riscos_mesa_gpu_glGetError(void)
+{
+    v3dm_report_oom();
+    return glGetError();
+}
+
+static void (*get_proc(const char *name))(void)
+{
+    return (void (*)(void)) _mesa_glapi_get_proc_address(name);
+}
+
 static const struct riscos_mesa_gpu gpu = {
     RISCOS_MESA_GPU_VERSION, device, create, destroy, make_current, read_frame,
     riscos_mesa_gpu_functions, v3dm_error, draw_into, finish, create_shared,
-    image_create, image_destroy, image_target,
+    image_create, image_destroy, image_target, draw_tiled, present, get_proc, create_format,
+    present_scaled, end_frame, end_frame_shown, swap_end, overlay,
 };
 
 __attribute__((visibility("default")))

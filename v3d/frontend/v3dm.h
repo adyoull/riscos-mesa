@@ -35,6 +35,9 @@ const char *v3dm_renderer(void);
    NULL, or a context whose objects it shares (of the same API). Contexts
    may be current in different threads at once. */
 v3dm_context *v3dm_create(int api, int major, int minor, int depth, v3dm_context *share);
+/* as v3dm_create, its colour buffer 32 bits (RGBA8) or 16 (RGB565) */
+v3dm_context *v3dm_create_format(int api, int major, int minor, int depth, v3dm_context *share,
+                                 int colour_bits);
 /* makes c current, drawing into an off-screen RGBA frame of this size
    (made again if the size changes); NULL: none current */
 int v3dm_make_current(v3dm_context *c, unsigned width, unsigned height);
@@ -48,6 +51,37 @@ void v3dm_destroy(v3dm_context *c);
 int v3dm_draw_into(v3dm_context *c, void *pixels, int row_bytes, unsigned width, unsigned height);
 /* c's frame is finished (in the caller's memory, if drawn there). 0, or -1 */
 int v3dm_finish(v3dm_context *c);
+/* buffers the GPU module refused since last asked: GL_OUT_OF_MEMORY in the
+   current context (its next glGetError). The count. */
+int v3dm_report_oom(void);
+/* on: the context's frames are in the GPU's own tiles (not the caller's
+   memory, nor rows), at this size, to be shown with v3dm_present; off: as
+   before. 1, or 0 */
+int v3dm_draw_tiled(v3dm_context *c, int on, unsigned width, unsigned height);
+/* V3DRender 0.31: the current frame copied by the GPU into the screen, into
+   n rectangles of 6 ints (dst_x, dst_y, width, height, src_x, src_y: screen
+   pixels from the top left, and the source's offset), returning once it is
+   stored. n 0: whether it would be taken. 0, or -errno (ENOTTY: not
+   offered; EINVAL: not this screen or frame; EBUSY: not just now) */
+int v3dm_present(v3dm_context *c, const int *rects, unsigned n);
+/* v3dm_present of the frame scaled by the GPU to width x height (the size
+   it's shown at; rectangles' source offsets in that), when that isn't the
+   frame's own size (0: as it is) */
+/* the end of c's frame (eglSwapBuffers): its depth/stencil are dropped,
+   not stored (undefined after a swap) */
+void v3dm_end_frame(v3dm_context *c);
+/* v3dm_end_frame for a frame shown by v3dm_present in this swap; overlap:
+   the swap may show the frame before while the GPU draws this one
+   (V3DM$Overlap). Then v3dm_swap_end after the swap's presents. */
+void v3dm_end_frame_shown(v3dm_context *c, int overlap);
+void v3dm_swap_end(v3dm_context *c);
+/* A picture (R,G,B,A bytes, top row first) copied over the current frame
+   at x, y from its top left (RISC3D's stats panel), before the frame
+   ends; kept on the GPU, updated when serial changes. 0, or -1 */
+int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int stride,
+                 unsigned serial, int x, int y);
+int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
+                        unsigned width, unsigned height);
 /* c's frame (c current), finished, as R,G,B,A bytes: rows row_bytes
    apart, the top row first or (top_first 0) last. 0, or -1 */
 int v3dm_read(v3dm_context *c, void *pixels, int row_bytes, int top_first);

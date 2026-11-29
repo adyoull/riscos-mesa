@@ -12,6 +12,7 @@
 #ifndef EGL_INTERNAL_H
 #define EGL_INTERNAL_H
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -71,7 +72,11 @@
 
 #define LAYOUT_TBGR 0              /* 0x00BBGGRR: R,G,B,X in memory = OSMESA_RGBA */
 #define LAYOUT_TRGB 1              /* 0x00RRGGBB: B,G,R,X in memory = OSMESA_BGRA */
+#define LAYOUT_565  2              /* 16 bits: red in bits 0-4, blue in 11-15, as RISC OS's
+                                      5:6:5 (sprite type 10, a C64K mode) = OSMESA_RGB_565_RISCOS */
+#define LAYOUT_BYTES(l) ((l) == LAYOUT_565 ? 2 : 4)    /* bytes a pixel */
 #define MODEFLAG_TRGB 0x4000
+#define MODEFLAG_565  0x0080       /* a 16 bpp mode is 5:6:5 (else 1:5:5:5) */
 
 /* Native window handles that aren't Wimp windows */
 #define HANDLE_SCREEN   (-1)       /* the whole screen (EGL_RISCOS_SCREEN_WINDOW) */
@@ -113,6 +118,9 @@
    resolution (EX0 EY0) one. */
 #define SPRITE_MODE_TYPE6_EIG(xeig, yeig) \
     (1 | ((180 >> (xeig)) << 1) | ((180 >> (yeig)) << 14) | (6 << 27))
+/* 16bpp 5:6:5 sprite type 10 (red in bits 0-4), likewise */
+#define SPRITE_MODE_TYPE10_EIG(xeig, yeig) \
+    (1 | ((180 >> (xeig)) << 1) | ((180 >> (yeig)) << 14) | (10 << 27))
 
 #ifndef Wimp_GetWindowState
 #define Wimp_GetWindowState 0x400CB
@@ -158,6 +166,8 @@ typedef struct egl_config {
     EGLint id;
     EGLint depth, stencil;
     int layout;
+    int rank;                   /* sorts before depth: 0 the screen's own depth's configs
+                                   (565 first in a 16 bpp desktop), 1 the others */
 } egl_config;
 
 enum { SURF_WINDOW, SURF_PBUFFER, SURF_PIXMAP };
@@ -184,6 +194,14 @@ const struct r3d_gl_function *r3d_functions(void);
 int r3d_in_program(void);
 int r3d_draw_into(void *pixels, int row_bytes, int width, int height);
 int r3d_in_place(const void *pixels);
+int r3d_draw_tiled(int on, int width, int height);
+struct r3d_context *r3d_create_format(int api, int major, int minor, struct r3d_context *share, int colour_bits);
+int r3d_present(const int *rects, int n);
+int r3d_present_scaled(const int *rects, int n, int width, int height);
+void r3d_end_frame(void);
+void r3d_end_frame_shown(int overlap);
+void r3d_swap_end(void);
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y);
 int r3d_can_share(void);
 struct r3d_context *r3d_create_shared(int api, int major, int minor, struct r3d_context *share);
 int r3d_can_image(void);
@@ -191,6 +209,8 @@ void *r3d_image_create(void *pixels, int row_bytes, int width, int height, unsig
 void r3d_image_destroy(void *image);
 void r3d_image_target(int renderbuffer, unsigned target, void *image);
 const char *r3d_error(void);
+
+#include "r3d_hud.h"         /* RISC3D's stats panel (risc3d/lib) */
 
 typedef struct egl_surface {
     EGLint magic;
@@ -245,6 +265,10 @@ typedef struct egl_surface {
     struct r3d_context *r3d_ovl_ctx;    /* the context whose plane shows it */
     unsigned int r3d_key;       /* the colour to paint (&BBGGRR) */
     int r3d_place[5];           /* x, y, w, h (pixels) placed or refused at; screen width */
+    /* the GPU's present (V3DRender 0.31, parts/risc3d.c) */
+    int r3d_pres;               /* drawn in the GPU's tiles, shown by its copy into the screen */
+    int r3d_pres_no;            /* the screen (r3dw_mode_key) the present was refused for; 0 none */
+    int r3d_pres_drop;          /* refused: go back to plotting at the end of this swap */
     /* pbuffer */
     void *mem;
     /* buffer age (EGL_EXT_buffer_age), partial update, locking */
@@ -312,7 +336,7 @@ typedef struct egl_image {
 typedef struct egl_display {
     EGLint magic;
     int initialised;
-    egl_config configs[8];
+    egl_config configs[12];
     int nconfigs;
     egl_surface *surfaces;
     egl_context *contexts;
@@ -427,6 +451,8 @@ static void ovl_check_all(egl_display *d);
 #define R3O_ON      1           /* frames on a display plane, under the key colour */
 #define R3O_FAILED  2           /* the plane said no: not until the place or mode changes */
 static void r3dw_paint_key(const egl_surface *s, const int *block);
+static void r3dw_collect(egl_surface *s, const int *block, const screen_info *scr, const os_rect *clip);
+static void r3dw_present_collected(egl_display *d);
 static void r3dw_surface_gone(egl_surface *s);
 static void r3dw_release_pixels(egl_surface *s);
 static void r3dw_context_gone(egl_display *d, struct r3d_context *r);

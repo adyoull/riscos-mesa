@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
@@ -21,6 +22,7 @@
 fake_screen_t fake_screen;
 fake_window_t fake_windows[FAKE_MAX_WINDOWS];
 int fake_vsyncs, fake_update_calls, fake_redraw_calls, fake_plots;
+int fake_plots_16;                      /* plots of 5:6:5 sprites */
 long long fake_time_us = -1;
 int fake_vsync_us = 16667;
 
@@ -69,8 +71,10 @@ void fake_set_screen(int w, int h, int trgb, int log2bpp)
     fake_screen.h = h;
     fake_screen.xeig = fake_screen.yeig = 1;
     fake_screen.log2bpp = log2bpp;
-    fake_screen.flags = trgb ? 0x4000 : 0;
+    fake_screen.flags = trgb == 2 ? 0x80 : trgb ? 0x4000 : 0;
     fake_screen.line_length = w * 4;
+    if (log2bpp == 4 && trgb == 2)          /* a real 5:6:5 screen: 16-bit pixels */
+        fake_screen.line_length = (w * 2 + 3) & ~3;
     fake_screen.mem = calloc((size_t) w * h * 3, 4);
     fake_screen.da_size = fake_screen.da_max = w * h * 4;     /* one bank, can't grow */
     fake_screen.vdu_bank = fake_screen.display_bank = 1;
@@ -106,8 +110,22 @@ unsigned int fake_bank_pixel(int bank, int x, int y_from_top)
                            (size_t) y_from_top * (fake_screen.line_length / 4) + x];
 }
 
+static int fake_screen_565(void) { return fake_screen.log2bpp == 4 && (fake_screen.flags & 0x80); }
+static unsigned int from_565(unsigned int p)
+{
+    unsigned int r = p & 31, g = (p >> 5) & 63, b = (p >> 11) & 31;
+    return (r << 3 | r >> 2) | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2) << 16;
+}
+static unsigned int to_565(unsigned int p)
+{
+    return ((p >> 3) & 31) | ((p >> 10) & 63) << 5 | ((p >> 19) & 31) << 11;
+}
+
 unsigned int fake_screen_pixel(int x, int y_from_top)
 {
+    if (fake_screen_565())
+        return from_565(((const unsigned short *) ((const char *) fake_screen.mem +
+                         (size_t) y_from_top * fake_screen.line_length))[x]);
     return fake_screen.mem[(size_t) y_from_top * (fake_screen.line_length / 4) + x];
 }
 
@@ -122,6 +140,7 @@ static int mode_info(int mode, int *log2bpp, int *flags)
     if (mode & 1) {                                 /* sprite mode word */
         int type = (mode >> 27) & 15;
         if (type == 6) { *log2bpp = 5; *flags = 0; return 1; }
+        if (type == 10) { *log2bpp = 4; *flags = 0x80; return 1; }      /* 5:6:5 */
         if (type == 5) { *log2bpp = 4; *flags = 0; return 1; }
         return 0;
     }
@@ -149,18 +168,18 @@ static _kernel_oserror *sprite_op(_kernel_swi_regs *r)
         int w = r->r[4], h = r->r[5], mode = r->r[6], log2bpp, flags, size;
         int *spr;
         if ((r->r[0] & 0xF00) != 0x100) return error("create: user area only");
-        if (!mode_info(mode, &log2bpp, &flags) || log2bpp != 5)
-            return error("create: 32bpp only in the fake");
-        size = 44 + w * h * 4;
+        if (!mode_info(mode, &log2bpp, &flags) || (log2bpp != 5 && !(log2bpp == 4 && (flags & 0x80))))
+            return error("create: 32bpp and 5:6:5 only in the fake");
+        size = 44 + (log2bpp == 4 ? (w * 2 + 3) & ~3 : w * 4) * h;
         if (area[3] + size > area[0]) return error("Not enough room in sprite area");
         spr = (int *) ((char *) area + area[3]);
         memset(spr, 0, size);
         spr[0] = size;
         strncpy((char *) &spr[1], (const char *) (long) r->r[2], 12);
-        spr[4] = w - 1;
+        spr[4] = log2bpp == 4 ? (w + 1) / 2 - 1 : w - 1;      /* words a row - 1 */
         spr[5] = h - 1;
         spr[6] = 0;
-        spr[7] = 31;
+        spr[7] = log2bpp == 4 && (w & 1) ? 15 : 31;
         spr[8] = 44;
         spr[9] = 44;
         spr[10] = mode;
@@ -172,11 +191,20 @@ static _kernel_oserror *sprite_op(_kernel_swi_regs *r)
     if (reason == 34 || reason == 52) {             /* put sprite (scaled) */
         const int *spr = (const int *) (long) r->r[2];
         const int *f = reason == 52 ? (const int *) (long) r->r[6] : NULL;
-        int w = spr[4] + 1, h = spr[5] + 1, log2bpp, flags, dx, dy, ow, oh, swap, sxe, sye;
+        int w = spr[4] + 1, h = spr[5] + 1, log2bpp, flags, dx, dy, ow, oh, swap, sxe, sye, s16;
         int px0 = r->r[3] >> fake_screen.xeig, py0 = r->r[4] >> fake_screen.yeig;
         const unsigned int *pix = (const unsigned int *) ((const char *) spr + spr[8]);
         if ((r->r[0] & 0xF00) != 0x200) return error("plot: pointer form only");
         mode_info(spr[10], &log2bpp, &flags);
+        s16 = log2bpp == 4;
+        if (s16) {
+            w = (spr[4] + 1) * 2 - (spr[7] == 15);
+            fake_plots_16++;
+            if (reason == 34 && !fake_screen_565())
+                return error("plot: a 5:6:5 sprite copied pixel for pixel into a screen of another format");
+        } else if (reason == 34 && fake_screen.log2bpp != 5) {
+            return error("plot: a 32bpp sprite copied pixel for pixel into a 16bpp screen");
+        }
         swap = ((flags ^ fake_screen.flags) & 0x4000) != 0;
         /* the sprite's own pixel size: a mode word's dpi, else the screen's */
         sxe = fake_screen.xeig; sye = fake_screen.yeig;
@@ -195,14 +223,21 @@ static _kernel_oserror *sprite_op(_kernel_swi_regs *r)
             if (y_up < 0 || y_up >= fake_screen.h || oy < clip[1] || oy >= clip[3]) continue;
             for (dx = 0; dx < ow; dx++) {
                 int x = px0 + dx, ox = x << fake_screen.xeig;
-                unsigned int p = pix[(size_t) sy * w + (int) ((long long) dx * w / ow)];
+                int sx = (int) ((long long) dx * w / ow);
+                unsigned int p = s16 ? from_565(((const unsigned short *) ((const char *) pix +
+                                                 (size_t) sy * (spr[4] + 1) * 4))[sx])
+                                     : pix[(size_t) sy * w + sx];
                 if (x < 0 || x >= fake_screen.w || ox < clip[0] || ox >= clip[2]) continue;
                 if (swap) p = (p & 0xFF00FF00u) | ((p >> 16) & 0xFF) | ((p & 0xFF) << 16);
                 if (x >= fake_watch[0] && x < fake_watch[2] &&
                     (fake_screen.h - 1 - y_up) >= fake_watch[1] && (fake_screen.h - 1 - y_up) < fake_watch[3] &&
                     (p & 0xFFFFFF) == (unsigned) fake_watch_value)
                     fake_watch_hits++;
-                fake_screen.mem[(size_t) (fake_screen.h - 1 - y_up) * (fake_screen.line_length / 4) + x] = p;
+                if (fake_screen_565())
+                    ((unsigned short *) ((char *) fake_screen.mem + (size_t) (fake_screen.h - 1 - y_up) *
+                                         fake_screen.line_length))[x] = (unsigned short) to_565(p);
+                else
+                    fake_screen.mem[(size_t) (fake_screen.h - 1 - y_up) * (fake_screen.line_length / 4) + x] = p;
             }
         }
         return NULL;
@@ -790,9 +825,88 @@ const struct r3d_gl_function r3d_gl_functions[] = {
 };
 /* osmesa/r3d_switch.h's (the switch itself is in the real libOSMesa) */
 const struct r3d_gl_function *r3d_functions(void) { return r3d_gl_functions; }
-int r3d_in_program(void) { return 0; }
+/* the GPU library with V3DRender 0.31's present (fake_r3d_present: as on
+   a native Pi 4 with it). The copy fills each rectangle (clipped to the
+   screen) with the frame's colour; fake_r3d_present_screen is what a test
+   (no rectangles) answers, fake_r3d_present_err what the next present
+   with rectangles answers (then 0 again). */
+int fake_r3d_present, fake_r3d_present_screen, fake_r3d_present_err, fake_r3d_presents,
+    fake_r3d_present_tests, fake_r3d_present_rects, fake_r3d_present_last[6], fake_r3d_tiled;
+int r3d_in_program(void) { return fake_r3d_present; }
+/* a GPU context with a 16-bit colour buffer: as any other here (r3d_swap
+   gives R,G,B,A all the same) */
+int fake_r3d_16;
+struct r3d_context *r3d_create_format(int api, int major, int minor, struct r3d_context *share, int colour_bits)
+{
+    (void) major; (void) minor; (void) share;
+    if (colour_bits == 16) fake_r3d_16++;
+    return fr_new(api == 1);
+}
+int r3d_draw_tiled(int on, int width, int height)
+{ (void) width; (void) height; if (!fake_r3d_present || !fr_cur) return 0; fake_r3d_tiled = on; return 1; }
+int r3d_present(const int *rects, int n)
+{
+    int i, x, y;
+    if (!fake_r3d_present) return -ENOTTY;
+    if (!fr_cur) return -EINVAL;
+    if (n == 0) { fake_r3d_present_tests++; return fake_r3d_present_screen; }
+    if (fake_r3d_present_err) { i = fake_r3d_present_err; fake_r3d_present_err = 0; return i; }
+    fake_r3d_presents++;
+    fake_r3d_present_rects += n;
+    for (i = 0; i < n; i++) {
+        const int *p = rects + 6 * i;
+        memcpy(fake_r3d_present_last, p, sizeof fake_r3d_present_last);
+        for (y = p[1]; y < p[1] + p[3]; y++)
+            for (x = p[0]; x < p[0] + p[2]; x++)
+                if (x >= 0 && y >= 0 && x < fake_screen.w && y < fake_screen.h &&
+                    p[4] + x - p[0] < fr_cur->w && p[5] + y - p[1] < fr_cur->h)
+                    fake_screen.mem[(size_t) y * (fake_screen.line_length / 4) + x] = fr_cur->clear;
+    }
+    return 0;
+}
+/* GPU library version 8 (fake_r3d_scaled_ok): the frame scaled to the
+   size it's shown at first (fake_r3d_shown_w/h: the last one asked for) */
+int fake_r3d_scaled_ok, fake_r3d_shown_w, fake_r3d_shown_h, fake_r3d_scaled_presents;
+int fake_r3d_end_frames;
+void r3d_end_frame(void) { fake_r3d_end_frames++; }
+int fake_r3d_overlap_asked, fake_r3d_swap_ends;
+void r3d_end_frame_shown(int overlap) { fake_r3d_end_frames++; fake_r3d_overlap_asked += overlap != 0; }
+void r3d_swap_end(void) { fake_r3d_swap_ends++; }
+/* GPU library 10: RISC3D's stats panel copied onto the GPU's frame
+   (fake_r3d_overlay_ok: taken; the count of calls) */
+int fake_r3d_overlay_ok, fake_r3d_overlays;
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y)
+{
+    (void) rgba; (void) width; (void) height; (void) stride; (void) serial; (void) x; (void) y;
+    fake_r3d_overlays++;
+    return fake_r3d_overlay_ok ? 0 : -1;
+}
+int r3d_present_scaled(const int *rects, int n, int width, int height)
+{
+    int i, x, y;
+    if (!width && !height) return r3d_present(rects, n);
+    if (!fake_r3d_present || !fake_r3d_scaled_ok) return -ENOTTY;
+    if (!fr_cur) return -EINVAL;
+    if (n == 0) { fake_r3d_present_tests++; return fake_r3d_present_screen; }
+    if (fake_r3d_present_err) { i = fake_r3d_present_err; fake_r3d_present_err = 0; return i; }
+    fake_r3d_presents++;
+    fake_r3d_scaled_presents++;
+    fake_r3d_present_rects += n;
+    fake_r3d_shown_w = width;
+    fake_r3d_shown_h = height;
+    for (i = 0; i < n; i++) {
+        const int *p = rects + 6 * i;
+        memcpy(fake_r3d_present_last, p, sizeof fake_r3d_present_last);
+        for (y = p[1]; y < p[1] + p[3]; y++)
+            for (x = p[0]; x < p[0] + p[2]; x++)
+                if (x >= 0 && y >= 0 && x < fake_screen.w && y < fake_screen.h &&
+                    p[4] + x - p[0] < width && p[5] + y - p[1] < height)
+                    fake_screen.mem[(size_t) y * (fake_screen.line_length / 4) + x] = fr_cur->clear;
+    }
+    return 0;
+}
 int r3d_draw_into(void *pixels, int row_bytes, int width, int height)
-{ (void) pixels; (void) row_bytes; (void) width; (void) height; return 0; }
+{ (void) pixels; (void) row_bytes; (void) width; (void) height; fake_r3d_tiled = 0; return 0; }
 int r3d_in_place(const void *pixels) { (void) pixels; return 0; }
 /* the GPU library's sharing (fake_r3d_share: as on a native Pi 4) */
 int fake_r3d_share, fake_r3d_shared;

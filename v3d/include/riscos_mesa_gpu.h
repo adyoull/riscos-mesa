@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 4
+#define RISCOS_MESA_GPU_VERSION 10
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -73,6 +73,54 @@ struct riscos_mesa_gpu {
        glEGLImageTargetRenderbufferStorageOES (1) with such an image, in the
        current context */
     void (*image_target)(int renderbuffer, unsigned target, void *image);
+    /* (version 5) on: the context, made current at this size, draws into
+       a frame of its own in the GPU's tiles, to be shown with present
+       (read still reads it); off: its own frame in rows, as before.
+       1, or 0 */
+    int (*draw_tiled)(void *context, int on, int width, int height);
+    /* (version 5, V3DRender 0.31) the context's current frame copied by
+       the GPU into the screen, into n rectangles of 6 ints (dst_x, dst_y,
+       width, height, src_x, src_y: screen pixels from the screen's top
+       left, and the offset in the frame, top row first), returning once
+       it is stored. n 0: only whether it would be taken. 0, or -errno:
+       ENOTTY not offered, EINVAL not this screen or frame, EBUSY not just
+       now (plot it this time) */
+    int (*present)(void *context, const int *rects, int n);
+    /* (version 6) any gl entry point by its GL name, as Mesa's own
+       GetProcAddress gives it, including the extension functions that
+       aren't in functions (glActiveStencilFaceEXT, say); NULL if Mesa 26
+       doesn't know the name. libOSMesa fills its list from this. */
+    void (*(*get_proc)(const char *name))(void);
+    /* (version 7) create_shared (share NULL: none) with a colour buffer of
+       32 bits (RGBA8) or 16 (RGB565: EGL's 5:6:5 configs). read still
+       gives R,G,B,A bytes. NULL: see error() */
+    void *(*create_format)(int api, int major, int minor, void *share, int colour_bits);
+    /* (version 8) present, of the frame scaled by the GPU to width x
+       height first (the size it's shown at: the rectangles' source
+       offsets are in that), when that isn't the frame's own size; 0 x 0:
+       as present. Nearest when both are whole multiples, else bilinear */
+    int (*present_scaled)(void *context, const int *rects, int n, int width, int height);
+    /* (version 8) the end of the context's frame (eglSwapBuffers, before
+       it's shown or read): its depth and stencil, undefined after a swap,
+       aren't stored, and its jobs are submitted (drawn while the swap
+       waits for the vsync) */
+    void (*end_frame)(void *context);
+    /* (version 9) end_frame for a frame that present (or present_scaled)
+       shows in this swap. overlap 1: the caller allows the swap to show
+       the frame before this one while the GPU draws this one (the whole
+       frame shown, nothing reading the back buffer's old contents); the
+       library does so unless V3DM$Overlap is 0. Then swap_end once the
+       swap's presents are done. */
+    void (*end_frame_shown)(void *context, int overlap);
+    void (*swap_end)(void *context);
+    /* (version 10) a picture (R,G,B,A bytes, top row first, rows stride
+       bytes apart) copied over the context's current frame with its top
+       left at x, y (frame pixels from the top left), clipped to the
+       frame, before end_frame/end_frame_shown: RISC3D's stats panel. The
+       library keeps it on the GPU and updates it when serial changes.
+       0, or -1 */
+    int (*overlay)(void *context, const void *rgba, int width, int height, int stride,
+                   unsigned serial, int x, int y);
 };
 
 /* the library's one exported name */

@@ -59,9 +59,11 @@ The same applies to programs linked with OpenAL Soft (libopenal, section
     v2 or (at your option) any later version. riscos-mesa's small patch to
     it (patches/openal) is under the same terms. Source:
     https://github.com/kcat/openal-soft (tag openal-soft-1.19.1).
-13. RISC3D client library 0.9 (in libOSMesa: risc3d/, contexts drawn by a
-    hardware path where the RISC3D module has a driver) - MIT (below).
-    Source: RISC3D's repository at tag v0.9.
+13. RISC3D client library 0.13-4 (in libOSMesa: risc3d/, contexts drawn by
+    a hardware path where the RISC3D module has a driver, and the stats
+    panel) - MIT (below). The panel's font is a bitmap made from DejaVu
+    Sans Mono Bold: the Bitstream Vera font licence (below).
+    Source: RISC3D's repository at tag v0.33.
 14. The GPU library, libMesaGPU (libMesaGPU.a, libMesaGPU.so.1 in
     !MesaLibs): Mesa 3D 26.1.6 with only its v3d driver - MIT, as Mesa
     20.3.5 (see 2), with the C11 threads emulation under the Boost
@@ -1198,8 +1200,9 @@ pixman-arm-asm.h:
 
 13. RISC3D client library
 
-risc3d/ (lib/r3d.h, lib/r3d_gl.c, lib/r3d_dsa.c, gen/, proto/r3d_shared.h),
-built into libOSMesa from riscos-mesa 20.3.5-19.
+risc3d/ (lib/r3d.h, lib/r3d_gl.c, lib/r3d_dsa.c, lib/r3d_hud.c and its
+headers, gen/, proto/r3d_shared.h), built into libOSMesa from riscos-mesa
+20.3.5-19 (the stats panel, lib/r3d_hud.c, from 20.3.5-26).
 
 MIT License
 
@@ -1222,6 +1225,56 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The stats panel's font (risc3d/lib/r3d_hud_font.h; risc3d/third/dejavu/LICENSE):
+
+DejaVu fonts (https://dejavu-fonts.github.io/). RISC3D's HUD (lib/r3d_hud_font.h)
+is a bitmap made from DejaVu Sans Mono Bold at 15 px by tools/mkhudfont.py.
+
+Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
+Bitstream Vera is a trademark of Bitstream, Inc.
+DejaVu changes are in public domain.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of the fonts accompanying this license ("Fonts") and associated
+documentation files (the "Font Software"), to reproduce and distribute the
+Font Software, including without limitation the rights to use, copy, merge,
+publish, distribute, and/or sell copies of the Font Software, and to permit
+persons to whom the Font Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright and trademark notices and this permission notice shall
+be included in all copies of one or more of the Font Software typefaces.
+
+The Font Software may be modified, altered, or added to, and in particular
+the designs of glyphs or characters in the Fonts may be modified and
+additional glyphs or characters may be added to the Fonts, only if the fonts
+are renamed to names not containing either the words "Bitstream" or the word
+"Vera".
+
+This License becomes null and void to the extent applicable to Fonts or Font
+Software that has been modified and is distributed under the "Bitstream
+Vera" names.
+
+The Font Software may be sold as part of a larger software package but no
+copy of one or more of the Font Software typefaces may be sold by itself.
+
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF COPYRIGHT, PATENT,
+TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL BITSTREAM OR THE GNOME
+FOUNDATION BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING
+ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
+THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE
+FONT SOFTWARE.
+
+Except as contained in this notice, the names of Gnome, the Gnome
+Foundation, and Bitstream Inc., shall not be used in advertising or
+otherwise to promote the sale, use or other dealings in this Font Software
+without prior written authorization from the Gnome Foundation or Bitstream
+Inc., respectively. For further information, contact: fonts at gnome dot
+org.
 
 ===========================================================================
 

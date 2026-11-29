@@ -27,6 +27,7 @@
 #define _swix   r3dc_swix
 #define strcspn r3dc_strcspn
 #define clock   r3dc_clock
+#define clock_gettime r3dc_clock_gettime
 #define sin     r3dc_sin
 #define cos     r3dc_cos
 #define sqrtf   r3dc_sqrtf
@@ -39,6 +40,7 @@
 __attribute__((visibility("hidden"))) _kernel_oserror *r3dc_swix(int swi, unsigned mask, ...);
 __attribute__((visibility("hidden"))) size_t r3dc_strcspn(const char *s, const char *reject);
 __attribute__((visibility("hidden"))) clock_t r3dc_clock(void);
+__attribute__((visibility("hidden"))) int r3dc_clock_gettime(clockid_t id, struct timespec *t);
 __attribute__((visibility("hidden"))) double r3dc_sin(double x);
 __attribute__((visibility("hidden"))) double r3dc_cos(double x);
 __attribute__((visibility("hidden"))) float r3dc_sqrtf(float x);

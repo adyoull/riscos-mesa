@@ -30,6 +30,7 @@
 
 #include <pthread.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <kernel.h>
 #include <swis.h>
@@ -118,6 +119,7 @@ int r3d_in_program(void)
 struct r3d_context {
     void *c;                    /* the GPU library's */
     int w, h;                   /* the frame's size */
+    int sized;                  /* r3d_surface has given it a size (its viewport set to fit) */
     void *into;                 /* r3d_draw_into's memory, when the GPU draws there */
     void *buffer;               /* r3d_target's, or NULL */
     int format, row_length, y_up;
@@ -152,12 +154,15 @@ static void cur_set(struct r3d_context *r)
 
 static struct r3d_context *only;
 
-static struct r3d_context *gpu_create_shared(int api, int major, int minor, struct r3d_context *share)
+static struct r3d_context *gpu_create_format(int api, int major, int minor, struct r3d_context *share,
+                                             int colour_bits)
 {
     struct r3d_context *r = (struct r3d_context *) calloc(1, sizeof *r);
     if (!r)
         return NULL;
-    if (share)
+    if (gpu->version >= 7)
+        r->c = gpu->create_format(api, major, minor, share ? share->c : NULL, colour_bits);
+    else if (share)
         r->c = gpu->version >= 3 ? gpu->create_shared(api, major, minor, share->c) : NULL;
     else
         r->c = gpu->create(api, major, minor);
@@ -167,6 +172,11 @@ static struct r3d_context *gpu_create_shared(int api, int major, int minor, stru
     }
     r->w = r->h = 1;
     return r;
+}
+
+static struct r3d_context *gpu_create_shared(int api, int major, int minor, struct r3d_context *share)
+{
+    return gpu_create_format(api, major, minor, share, 32);
 }
 
 static struct r3d_context *gpu_create(int api, int major, int minor)
@@ -248,11 +258,24 @@ static void APIENTRY switch_glFlush(void)
     copy_to_target(cur);
 }
 
+/* Mesa 20.3.5's dispatch (the software renderer's, which EGL's and
+   OSMesa's dispatch tables are made from), for every GL name it has */
+unsigned int _glapi_get_dispatch_table_size(void);
+const char *_glapi_get_proc_name(unsigned int offset);
+void _glapi_riscos_proc_names(const char **names, unsigned int slots);   /* (riscos-proc-names) */
+
+static int gpu_function_cmp(const void *key, const void *entry)
+{
+    return strcmp((const char *) key, ((const struct riscos_mesa_gpu_function *) entry)->name);
+}
+
 const struct r3d_gl_function *r3d_functions(void)
 {
     static struct r3d_gl_function *list;
     const struct riscos_mesa_gpu_function *f;
-    int n;
+    const char **names;
+    unsigned int slots = 0, off;
+    int n, total;
     decide();
     if (!gpu)
         return r3ds_gl_functions;
@@ -260,7 +283,11 @@ const struct r3d_gl_function *r3d_functions(void)
         return list;
     for (n = 0; gpu->functions[n].name; n++)
         ;
-    list = (struct r3d_gl_function *) calloc((size_t) n + 1, sizeof *list);
+    /* (version 6) room for the GPU library's entry points that aren't in
+       its list, found by name below */
+    if (gpu->version >= 6)
+        slots = _glapi_get_dispatch_table_size();
+    list = (struct r3d_gl_function *) calloc((size_t) n + slots + 1, sizeof *list);
     if (!list) {
         static const struct r3d_gl_function none[1] = { { NULL, NULL } };
         return none;
@@ -281,6 +308,31 @@ const struct r3d_gl_function *r3d_functions(void)
         list = NULL;
         return r3ds_gl_functions;
     }
+    /* Its list has only the functions Mesa 26 has entry points for by
+       name; extension functions (glActiveStencilFaceEXT, ...) are only
+       had through GetProcAddress. Without them, a GPU context's call went
+       to the software renderer's function and did nothing (David Sharp:
+       GL_EXT_stencil_two_side's back face never set). So every name Mesa
+       20.3.5's dispatch has that isn't in the list is asked for. (The
+       list is sorted by name: tools/gpu-functions.py.) */
+    total = n;
+    names = slots ? (const char **) malloc(slots * sizeof *names) : NULL;
+    if (names)
+        _glapi_riscos_proc_names(names, slots);     /* (one pass, not one per slot) */
+    for (off = 0; off < slots; off++) {
+        const char *name = names ? names[off] : _glapi_get_proc_name(off);
+        void (*fn)(void);
+        if (!name || strncmp(name, "gl", 2) ||
+            bsearch(name, gpu->functions, (size_t) n, sizeof *gpu->functions, gpu_function_cmp))
+            continue;
+        fn = gpu->get_proc(name);
+        if (fn) {
+            list[total].name = name;
+            list[total].fn = fn;
+            total++;
+        }
+    }
+    free(names);
     return list;
 }
 
@@ -314,6 +366,19 @@ struct r3d_context *r3d_create_shared(int api, int major, int minor, struct r3d_
     return gpu ? gpu_create_shared(api, major, minor, share) : r3ds_create_shared(api, major, minor, share);
 }
 
+/* As r3d_create_shared (share NULL: none), the colour buffer 16 bits
+   (RGB565) or 32. Where that can't be (the command stream, a GPU library
+   before version 7) the context is 32 bits: its frame is read back as
+   R,G,B,A all the same. */
+struct r3d_context *r3d_create_format(int api, int major, int minor, struct r3d_context *share,
+                                      int colour_bits)
+{
+    decide();
+    if (gpu)
+        return gpu_create_format(api, major, minor, share, colour_bits);
+    return share ? r3ds_create_shared(api, major, minor, share) : r3ds_create_version(api, major, minor);
+}
+
 int r3d_can_share(void)
 {
     decide();
@@ -342,6 +407,74 @@ void r3d_image_target(int renderbuffer, unsigned target, void *image)
 {
     if (r3d_can_image() && cur)
         gpu->image_target(renderbuffer, target, image);
+}
+
+/* frames in tiles, shown by the GPU's present: the GPU library only
+   (version 5) */
+int r3d_draw_tiled(int on, int width, int height)
+{
+    decide();
+    if (!gpu || gpu->version < 5 || !cur)
+        return 0;
+    cur->into = NULL;
+    if (width > 0 && height > 0) {
+        cur->w = width;
+        cur->h = height;
+    }
+    return gpu->draw_tiled(cur->c, on, cur->w, cur->h);
+}
+
+int r3d_present(const int *rects, int n)
+{
+    decide();
+    if (!gpu || gpu->version < 5)
+        return -ENOTTY;
+    if (!cur)
+        return -EINVAL;
+    return gpu->present(cur->c, rects, n);
+}
+
+void r3d_end_frame(void)
+{
+    decide();
+    if (gpu && gpu->version >= 8 && cur)
+        gpu->end_frame(cur->c);
+}
+
+void r3d_end_frame_shown(int overlap)
+{
+    decide();
+    if (gpu && gpu->version >= 9 && cur)
+        gpu->end_frame_shown(cur->c, overlap);
+    else
+        r3d_end_frame();
+}
+
+void r3d_swap_end(void)
+{
+    decide();
+    if (gpu && gpu->version >= 9 && cur)
+        gpu->swap_end(cur->c);
+}
+
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y)
+{
+    decide();
+    if (!gpu || gpu->version < 10 || !cur)
+        return -1;
+    return gpu->overlay(cur->c, rgba, width, height, stride, serial, x, y);
+}
+
+int r3d_present_scaled(const int *rects, int n, int width, int height)
+{
+    decide();
+    if (!width && !height)
+        return r3d_present(rects, n);
+    if (!gpu || gpu->version < 8)
+        return -ENOTTY;
+    if (!cur)
+        return -EINVAL;
+    return gpu->present_scaled(cur->c, rects, n, width, height);
 }
 
 struct r3d_context *r3d_create(void)
@@ -378,6 +511,39 @@ void r3d_make_current(struct r3d_context *r)
         gpu->make_current(NULL, 0, 0);
 }
 
+/* a gl function of the GPU library's, by name (NULL if it hasn't it) */
+static void (*gpu_gl(const char *name))(void)
+{
+    const struct riscos_mesa_gpu_function *f;
+    for (f = gpu->functions; f->name; f++)
+        if (!strcmp(f->name, name))
+            return f->fn;
+    return NULL;
+}
+
+/* The first surface or buffer the current context draws into sets its
+   viewport and scissor box to fit, as the command stream's client does
+   (and as GL does when a context is first made current with a drawable).
+   Mesa set them at the context's first make_current, at the 1x1 it had
+   before it had one, so a program that never calls glViewport drew into
+   one pixel: through EGL (r3d_surface) and, until 20.3.5-26, through
+   OSMesaMakeCurrent (r3d_target) and r3d_draw_into too. */
+static void fit_viewport(int width, int height)
+{
+    if (!cur->sized && (width > 1 || height > 1)) {    /* (1x1: EGL's "no surface") */
+        static void (*viewport)(int, int, int, int), (*scissor)(int, int, int, int);
+        cur->sized = 1;
+        if (!viewport) {
+            viewport = (void (*)(int, int, int, int)) gpu_gl("glViewport");
+            scissor = (void (*)(int, int, int, int)) gpu_gl("glScissor");
+        }
+        if (viewport && scissor) {
+            viewport(0, 0, width, height);
+            scissor(0, 0, width, height);
+        }
+    }
+}
+
 void r3d_surface(int width, int height)
 {
     decide();
@@ -392,6 +558,7 @@ void r3d_surface(int width, int height)
         cur->h = height;
         gpu->make_current(cur->c, width, height);
     }
+    fit_viewport(width, height);
 }
 
 void r3d_destroy(struct r3d_context *r)
@@ -423,6 +590,7 @@ int r3d_draw_into(void *pixels, int row_bytes, int width, int height)
     if (width > 0 && height > 0) {
         cur->w = width;
         cur->h = height;
+        fit_viewport(width, height);
     }
     return cur->into != NULL;
 }
@@ -494,6 +662,8 @@ const char *r3d_target(struct r3d_context *r, void *buffer, int width, int heigh
         if (cur == r)
             gpu->make_current(r->c, width, height);
     }
+    if (cur == r)
+        fit_viewport(width, height);
     return NULL;
 }
 

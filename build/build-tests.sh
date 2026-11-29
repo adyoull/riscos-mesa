@@ -14,6 +14,31 @@ $CC $RO_CFLAGS $GL -static "$T/prof.c"       -o "$STAGE/tests/prof,e1f"       $L
 [ -f "$STAGE/lib/libGLU.a" ] && $CC $RO_CFLAGS $GL -static "$T/glutest.c" -o "$STAGE/tests/glutest,e1f" -lGLU $LIBS
 [ -f "$STAGE/lib/libEGL.a" ] && $CC $RO_CFLAGS $GL -static "$T/egltest.c" "$T/hrtime.c" \
     -o "$STAGE/tests/egltest,e1f" -lEGL $LIBS
+# EGL window surfaces shown by V3DRender 0.31's present against the CPU plot
+# (a menu opened over the window; GPU library linked in)
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/presenttest.c" "$T/hrtime.c" \
+    -o "$STAGE/tests/presenttest,e1f" -lEGL -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
+# A buffer the GPU refuses: GL_OUT_OF_MEMORY and no crash (with *Set V3DM$Refuse <n>)
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/oomtest.c" \
+    -o "$STAGE/tests/oomtest,e1f" -lEGL -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
+# Two-sided stencil through EXT_stencil_two_side, ATI_separate_stencil and GL 2.0
+# what a draw call costs the CPU, by kind (GPU library linked in; software
+# with *Set LIBGL_ALWAYS_SOFTWARE 1)
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/drawtest.c" "$T/hrtime.c" \
+    -o "$STAGE/tests/drawtest,e1f" -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
+# what uploads, indexed draws from client memory and read-backs cost the
+# CPU, with a check of each upload format
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/streamtest.c" "$T/hrtime.c" \
+    -o "$STAGE/tests/streamtest,e1f" -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
+# a texture changed while the GPU may still be drawing with it: the upload
+# must wait for the GPU (or get a new buffer)
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/uploadrace.c" "$T/hrtime.c" \
+    -o "$STAGE/tests/uploadrace,e1f" -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
+# the shader disk cache: a set of programs built, drawn and checked; run twice
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/cachetest.c" "$T/hrtime.c" \
+    -o "$STAGE/tests/cachetest,e1f" -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
+[ -f "$STAGE/lib/libMesaGPU.a" ] && $CC $RO_CFLAGS $GL -static "$T/stenciltest.c" \
+    -o "$STAGE/tests/stenciltest,e1f" -lEGL -lOSMesa -Wl,-u,riscos_mesa_gpu -lMesaGPU -lstdc++ -lz -lm
 # Two texture units selected with the ARB names, through freeglut (as TORCS and plib)
 [ -f "$STAGE/lib/libglut.a" ] && $CC $RO_CFLAGS $GL -static "$T/multitex.c" \
     -o "$STAGE/tests/multitex,e1f" -lglut -lEGL $LIBS

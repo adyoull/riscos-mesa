@@ -5,6 +5,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <malloc.h>
 #include <pthread.h>
@@ -14,6 +15,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <EGL/eglext_riscos.h>
+#include "r3d_hud.h"
 #include <GL/gl.h>
 #include <GL/osmesa.h>
 
@@ -80,13 +82,13 @@ static void test_basics(void)
     CHECK(strcmp(eglQueryString(dpy, EGL_CLIENT_APIS), "OpenGL OpenGL_ES") == 0, "client APIs");
     ext = eglQueryString(dpy, EGL_EXTENSIONS);
     CHECK(ext && strstr(ext, "EGL_RISCOS_wimp_window"), "extension string");
-    CHECK(eglGetConfigs(dpy, NULL, 0, &n) && n == 8, "8 configs (got %d)", n);
+    CHECK(eglGetConfigs(dpy, NULL, 0, &n) && n == 12, "12 configs: 8888 in two orders, 5:6:5 (got %d)", n);
 
     /* The spec's default EGL_RENDERABLE_TYPE is ES: desktop GL configs don't match. */
-    CHECK(eglChooseConfig(dpy, NULL, cfgs, 16, &n) && n == 8, "default choose (ES) = all (%d)", n);
+    CHECK(eglChooseConfig(dpy, NULL, cfgs, 16, &n) && n == 12, "default choose (ES) = all (%d)", n);
     {
         EGLint a[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
-        CHECK(eglChooseConfig(dpy, a, cfgs, 16, &n) && n == 8, "GL configs (%d)", n);
+        CHECK(eglChooseConfig(dpy, a, cfgs, 16, &n) && n == 12, "GL configs (%d)", n);
         eglGetConfigAttrib(dpy, cfgs[0], EGL_DEPTH_SIZE, &v);
         CHECK(v == 0, "sorted: smallest depth first (%d)", v);
         eglGetConfigAttrib(dpy, cfgs[0], EGL_NATIVE_VISUAL_ID, &v);
@@ -94,7 +96,7 @@ static void test_basics(void)
     }
     {
         EGLint a[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_DEPTH_SIZE, 17, EGL_STENCIL_SIZE, 1, EGL_NONE };
-        CHECK(eglChooseConfig(dpy, a, cfgs, 16, &n) && n == 2, "depth>=17 stencil>=1 (%d)", n);
+        CHECK(eglChooseConfig(dpy, a, cfgs, 16, &n) && n == 3, "depth>=17 stencil>=1: one a colour format (%d)", n);
         eglGetConfigAttrib(dpy, cfgs[0], EGL_DEPTH_SIZE, &v);
         CHECK(v == 24, "depth 24");
     }
@@ -985,6 +987,243 @@ static void test_risc3d_plane(void)
     fake_r3d_on = 0;
 }
 
+/* The GPU's present (V3DRender 0.31): a visible-area window surface drawn
+   in the GPU's tiles and copied into the Wimp's rectangles by the GPU,
+   nothing read back; refusals plotted as before */
+static void test_risc3d_present(void)
+{
+    extern int fake_r3d_present, fake_r3d_present_screen, fake_r3d_present_err, fake_r3d_presents,
+        fake_r3d_present_tests, fake_r3d_present_rects, fake_r3d_present_last[6], fake_r3d_tiled;
+    EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
+    EGLContext r;
+    EGLSurface ws, ws2;
+    EGLint dmg[4] = { 10, 10, 20, 20 };
+    int block[64], swaps, pres, vs, *l = fake_r3d_present_last;
+
+    eglBindAPI(EGL_OPENGL_API);
+    fake_r3d_on = 1;
+    fake_r3d_present = 1;
+    fake_r3d_present_screen = 0;
+    r = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    fake_open_window(0x3100, 200, 300, 400, 460, 0, 0);        /* 100x80 at (100, 250) */
+    ws = eglCreateWindowSurface(dpy, cfg, 0x3100, NULL);
+    eglMakeCurrent(dpy, ws, ws, r);
+    CHECK(fake_r3d_tiled == 1 && fake_r3d_present_tests > 0, "present offered: drawn in the GPU's tiles");
+
+    swaps = fake_r3d_swaps; pres = fake_r3d_presents; vs = fake_vsyncs;
+    clear(0, 0, 1);
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_swaps == swaps && fake_r3d_presents == pres + 1, "swap: presented, nothing read back");
+    CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "the frame on screen");
+    CHECK(l[0] == 100 && l[1] == 250 && l[2] == 100 && l[3] == 80 && l[4] == 0 && l[5] == 0,
+          "one rectangle: the visible area in pixels from the top left (%d,%d %dx%d from %d,%d)",
+          l[0], l[1], l[2], l[3], l[4], l[5]);
+    CHECK(fake_vsyncs > vs, "swap interval 1: timed to a vsync");
+    {
+        extern int fake_r3d_end_frames;
+        int ef = fake_r3d_end_frames;
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_r3d_end_frames == ef + 1, "a swap ends the GPU's frame (depth/stencil not stored)");
+    }
+    {
+        /* the whole frame shown: the swap may overlap (show the frame before
+           while the GPU draws this one); then the swap's end. Damage, buffer
+           age or a preserved buffer: never. */
+        extern int fake_r3d_overlap_asked, fake_r3d_swap_ends;
+        int ov = fake_r3d_overlap_asked, se = fake_r3d_swap_ends;
+        EGLint age;
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_r3d_overlap_asked == ov + 1 && fake_r3d_swap_ends == se + 1,
+              "a whole-frame swap: overlap allowed, and the swap's end told");
+        ov = fake_r3d_overlap_asked;
+        eglSwapBuffersWithDamageKHR(dpy, ws, dmg, 1);
+        CHECK(fake_r3d_overlap_asked == ov, "a swap with damage: no overlap");
+        eglQuerySurface(dpy, ws, EGL_BUFFER_AGE_EXT, &age);
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_r3d_overlap_asked == ov, "buffer age asked: no overlap");
+        eglSurfaceAttrib(dpy, ws, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED);
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_r3d_overlap_asked == ov, "EGL_BUFFER_PRESERVED: no overlap");
+        eglSurfaceAttrib(dpy, ws, EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED);
+    }
+
+    /* damage: only that part, with its offset in the frame */
+    pres = fake_r3d_presents;
+    eglSwapBuffersWithDamageKHR(dpy, ws, dmg, 1);
+    CHECK(fake_r3d_presents == pres + 1 && l[2] <= 100 && l[3] <= 80 && l[2] < 100 &&
+          l[4] == l[0] - 100 && l[5] == l[1] - 250 && l[4] <= 10 && l[4] + l[2] >= 30 &&
+          l[5] <= 50 && l[5] + l[3] >= 70,
+          "damage: part of the frame, at its own offset (%d,%d %dx%d from %d,%d)", l[0], l[1], l[2], l[3], l[4], l[5]);
+
+    /* a redraw copies again, with nothing read back */
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    swaps = fake_r3d_swaps; pres = fake_r3d_presents;
+    block[0] = 0x3100;
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_presents == pres + 1 && fake_r3d_swaps == swaps &&
+          box_is(100, 250, 100, 80, BLUE_TBGR), "redraw: presented again");
+
+    /* EBUSY: plotted this time, presented next time */
+    fake_r3d_present_err = -EBUSY;
+    swaps = fake_r3d_swaps; pres = fake_r3d_presents;
+    clear(1, 0, 0);
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_swaps == swaps + 1 && box_is(100, 250, 100, 80, 0xFFu) && fake_r3d_tiled == 1,
+          "busy: read back and plotted, still in tiles");
+    clear(0, 1, 0);
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_presents == pres + 1 && box_is(100, 250, 100, 80, 0x00FF00u), "then presented again");
+
+    /* EINVAL: plotted, and drawn into the sprite from the next frame */
+    fake_r3d_present_err = -EINVAL;
+    swaps = fake_r3d_swaps; pres = fake_r3d_presents;
+    clear(0, 0, 1);
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_swaps == swaps + 1 && box_is(100, 250, 100, 80, BLUE_TBGR) && fake_r3d_tiled == 0,
+          "refused: read back and plotted, then out of tiles");
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_presents == pres && fake_r3d_swaps == swaps + 2, "and not presented again on this screen");
+    /* another screen mode: asked again */
+    fake_set_screen(800, 600, 0, 5);
+    eglSwapBuffers(dpy, ws);
+    pres = fake_r3d_presents;
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_tiled == 1 && fake_r3d_presents == pres + 1, "a new screen mode: presented again");
+    fake_set_screen(640, 480, 0, 5);
+    fake_reset_clip();
+    eglSwapBuffers(dpy, ws);
+
+    /* swap interval 0: no vsync wait */
+    eglSwapInterval(dpy, 0);
+    vs = fake_vsyncs;
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_vsyncs == vs, "swap interval 0: no vsync wait");
+    eglSwapInterval(dpy, 1);
+
+    /* not current: a redraw plots the sprite, no present */
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    pres = fake_r3d_presents;
+    block[0] = 0x3100;
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_presents == pres, "context not current: redraw plots");
+
+    /* a screen the module won't take, and no present at all */
+    fake_r3d_present_screen = -EINVAL;
+    fake_open_window(0x3101, 200, 300, 400, 460, 0, 0);
+    ws2 = eglCreateWindowSurface(dpy, cfg, 0x3101, NULL);
+    eglMakeCurrent(dpy, ws2, ws2, r);
+    swaps = fake_r3d_swaps;
+    eglSwapBuffers(dpy, ws2);
+    CHECK(fake_r3d_tiled == 0 && fake_r3d_swaps == swaps + 1, "screen refused: read back as before");
+    fake_r3d_present_screen = 0;
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    fake_r3d_present = 0;
+    eglMakeCurrent(dpy, ws2, ws2, r);
+    swaps = fake_r3d_swaps;
+    eglSwapBuffers(dpy, ws2);
+    CHECK(fake_r3d_tiled == 0 && fake_r3d_swaps == swaps + 1, "no present (ENOTTY): read back as before");
+
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
+    eglDestroySurface(dpy, ws2);
+    eglDestroyContext(dpy, r);
+    fake_r3d_on = 0;
+}
+
+/* Scaled windows (a render size, or a window scale) presented too: the
+   GPU scales the frame to the visible area first (GPU library version 8);
+   with an older library, plotted as before */
+static void test_risc3d_present_scaled(void)
+{
+    extern int fake_r3d_present, fake_r3d_present_screen, fake_r3d_presents, fake_r3d_present_last[6],
+        fake_r3d_tiled, fake_r3d_scaled_ok, fake_r3d_shown_w, fake_r3d_shown_h, fake_r3d_scaled_presents;
+    EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
+    EGLint rs[] = { EGL_RENDER_WIDTH_RISCOS, 50, EGL_RENDER_HEIGHT_RISCOS, 40, EGL_NONE };
+    EGLint sc[] = { EGL_WINDOW_SCALE_RISCOS, 2, EGL_NONE };
+    EGLContext r;
+    EGLSurface ws;
+    EGLint dmg[4] = { 10, 10, 5, 5 };
+    int block[64], swaps, pres, *l = fake_r3d_present_last;
+
+    eglBindAPI(EGL_OPENGL_API);
+    fake_r3d_on = 1;
+    fake_r3d_present = 1;
+    fake_r3d_present_screen = 0;
+    fake_r3d_scaled_ok = 1;
+    r = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+
+    /* a render size: 50x40 shown in a 100x80 visible area */
+    fake_open_window(0x3100, 200, 300, 400, 460, 0, 0);
+    ws = eglCreateWindowSurface(dpy, cfg, 0x3100, rs);
+    eglMakeCurrent(dpy, ws, ws, r);
+    CHECK(fake_r3d_tiled == 1, "render size: drawn in the GPU's tiles");
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    swaps = fake_r3d_swaps; pres = fake_r3d_scaled_presents;
+    clear(0, 0, 1);
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_swaps == swaps && fake_r3d_scaled_presents == pres + 1,
+          "render size: presented scaled, nothing read back");
+    CHECK(fake_r3d_shown_w == 100 && fake_r3d_shown_h == 80, "scaled to the visible area (%dx%d)",
+          fake_r3d_shown_w, fake_r3d_shown_h);
+    CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "the whole visible area filled");
+    CHECK(l[0] == 100 && l[1] == 250 && l[2] == 100 && l[3] == 80 && l[4] == 0 && l[5] == 0,
+          "one rectangle, offsets in the shown size (%d,%d %dx%d from %d,%d)", l[0], l[1], l[2], l[3], l[4], l[5]);
+
+    /* damage is stretched to the shown size */
+    pres = fake_r3d_scaled_presents;
+    eglSwapBuffersWithDamageKHR(dpy, ws, dmg, 1);
+    CHECK(fake_r3d_scaled_presents == pres + 1 && l[4] == l[0] - 100 && l[5] == l[1] - 250 &&
+          l[4] <= 20 && l[4] + l[2] >= 30 && l[2] < 100,
+          "damage stretched (%d,%d %dx%d from %d,%d)", l[0], l[1], l[2], l[3], l[4], l[5]);
+
+    /* the window resized: the new visible area */
+    fake_open_window(0x3100, 200, 300, 500, 500, 0, 0);
+    pres = fake_r3d_scaled_presents;
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_scaled_presents == pres + 1 && fake_r3d_shown_w == 150 && fake_r3d_shown_h == 100,
+          "resized: scaled to the new visible area (%dx%d)", fake_r3d_shown_w, fake_r3d_shown_h);
+
+    /* a redraw: presented scaled again */
+    pres = fake_r3d_scaled_presents; swaps = fake_r3d_swaps;
+    block[0] = 0x3100;
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_scaled_presents == pres + 1 && fake_r3d_swaps == swaps,
+          "redraw: presented scaled");
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
+
+    /* a window scale of 2 (visible area): presented, filling it */
+    fake_open_window(0x3100, 200, 300, 400, 460, 0, 0);
+    ws = eglCreateWindowSurface(dpy, cfg, 0x3100, sc);
+    eglMakeCurrent(dpy, ws, ws, r);
+    pres = fake_r3d_scaled_presents; swaps = fake_r3d_swaps;
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_scaled_presents == pres + 1 && fake_r3d_swaps == swaps &&
+          fake_r3d_shown_w == 100 && fake_r3d_shown_h == 80,
+          "window scale 2: presented scaled (%dx%d)", fake_r3d_shown_w, fake_r3d_shown_h);
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
+
+    /* an older GPU library: a scaled one is plotted, an unscaled one still presented */
+    fake_r3d_scaled_ok = 0;
+    ws = eglCreateWindowSurface(dpy, cfg, 0x3100, rs);
+    eglMakeCurrent(dpy, ws, ws, r);
+    swaps = fake_r3d_swaps; pres = fake_r3d_presents;
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_tiled == 0 && fake_r3d_swaps == swaps + 1 && fake_r3d_presents == pres,
+          "GPU library before version 8: scaled one read back and plotted");
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
+    ws = eglCreateWindowSurface(dpy, cfg, 0x3100, NULL);
+    eglMakeCurrent(dpy, ws, ws, r);
+    pres = fake_r3d_presents;
+    eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_tiled == 1 && fake_r3d_presents == pres + 1, "and an unscaled one still presented");
+
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
+    eglDestroyContext(dpy, r);
+    fake_r3d_present = 0;
+    fake_r3d_on = 0;
+}
+
 static void test_window(void)
 {
     EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
@@ -1011,7 +1250,8 @@ static void test_window(void)
     CHECK(RGB(fake_screen_pixel(99, 250)) == 0 && RGB(fake_screen_pixel(200, 250)) == 0 &&
           RGB(fake_screen_pixel(100, 249)) == 0 && RGB(fake_screen_pixel(100, 330)) == 0,
           "nothing outside it");
-    CHECK(fake_update_calls == 1 && fake_vsyncs == 0, "one UpdateWindow, no vsync wait in a window");
+    CHECK(fake_update_calls == 1 && fake_vsyncs == 1,
+          "one UpdateWindow, the plot timed to just after a vsync (up to one vsync's wait)");
 
     /* Redraw: wipe the screen, then the Redraw_Window_Request path */
     memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
@@ -1496,7 +1736,7 @@ static void test_trgb_screen(void)
         eglChooseConfig(dpy, d, c, 16, &n);
         eglGetConfigAttrib(dpy, c[0], EGL_DEPTH_SIZE, &d0);
         eglGetConfigAttrib(dpy, c[1], EGL_DEPTH_SIZE, &d1);
-        CHECK(n == 6 && d0 == 16 && d1 == 16, "sorted by depth before config id");
+        CHECK(n == 9 && d0 == 16 && d1 == 16, "sorted by depth before config id (%d)", n);
     }
     cfg = cfgs[0];
     ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
@@ -1523,6 +1763,191 @@ static void test_trgb_screen(void)
     /* Terminate with nothing current frees everything */
     CHECK(eglTerminate(dpy), "terminate");
     CHECK(!eglMakeCurrent(dpy, ws, ws, ctx) && eglGetError() == EGL_NOT_INITIALIZED, "gone after terminate");
+}
+
+/* 16-bit (5:6:5) configs: red in bits 0-4, as sprite type 10 and a C64K
+   mode. First in a 16 bpp desktop; plotted pixel for pixel in a 5:6:5
+   one, converted in a 32 bpp one; full screen straight into a 5:6:5
+   screen; pbuffers, pixmaps and eglCopyBuffers; RISC3D contexts asked
+   for a 16-bit colour buffer. */
+static void test_565(void)
+{
+    extern int fake_r3d_16;
+    EGLConfig cfgs[16], c565, c32;
+    EGLContext ctx, x32;
+    EGLSurface ws, ps, ds;
+    EGLint n, v, r, g, b, a, bs;
+    EGLint gl[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+    EGLint want565[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_RED_SIZE, 5, EGL_GREEN_SIZE, 6,
+                         EGL_BLUE_SIZE, 5, EGL_NONE };
+    EGLint want8[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_RED_SIZE, 8, EGL_NONE };
+    EGLint fmt[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_MATCH_FORMAT_KHR, EGL_FORMAT_RGB_565_KHR, EGL_NONE };
+    int plots, scaled, plots16;
+
+    /* a 32 bpp desktop: 8888 first, even when 5/6/5 is asked for */
+    fake_set_screen(640, 480, 0, 5);
+    eglInitialize(dpy, NULL, NULL);
+    eglChooseConfig(dpy, want565, cfgs, 16, &n);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_BUFFER_SIZE, &bs);
+    CHECK(n == 12 && bs == 32, "32 bpp desktop: 5/6/5 asked for, 8888 first (%d configs, %d bits)", n, bs);
+    eglChooseConfig(dpy, fmt, cfgs, 16, &n);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_RED_SIZE, &r);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_GREEN_SIZE, &g);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_BLUE_SIZE, &b);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_ALPHA_SIZE, &a);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_BUFFER_SIZE, &bs);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_NATIVE_VISUAL_ID, &v);
+    CHECK(n == 4 && r == 5 && g == 6 && b == 5 && a == 0 && bs == 16 && v == EGL_RISCOS_VISUAL_565,
+          "EGL_FORMAT_RGB_565_KHR: 4 configs, 5/6/5/0, 16 bits, visual &80 (%d: %d %d %d %d %d &%X)",
+          n, r, g, b, a, bs, v);
+    eglTerminate(dpy);
+
+    /* a 5:6:5 desktop: 5:6:5 first, unless more is asked for */
+    fake_set_screen(640, 480, 2, 4);
+    eglInitialize(dpy, NULL, NULL);
+    eglChooseConfig(dpy, gl, cfgs, 16, &n);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_BUFFER_SIZE, &bs);
+    CHECK(bs == 16, "16 bpp desktop: 5:6:5 first (%d bits)", bs);
+    eglChooseConfig(dpy, want565, cfgs, 16, &n);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_BUFFER_SIZE, &bs);
+    CHECK(bs == 16, "and when 5/6/5 is asked for (%d bits)", bs);
+    eglChooseConfig(dpy, want8, cfgs, 16, &n);
+    eglGetConfigAttrib(dpy, cfgs[0], EGL_BUFFER_SIZE, &bs);
+    CHECK(n == 8 && bs == 32, "red 8 asked for: 8888 only (%d, %d bits)", n, bs);
+
+    c565 = choose(EGL_RISCOS_VISUAL_565, 16, EGL_WINDOW_BIT);
+    c32 = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
+    ctx = eglCreateContext(dpy, c565, EGL_NO_CONTEXT, NULL);
+    CHECK(ctx != EGL_NO_CONTEXT, "5:6:5 context (software)");
+    fake_open_window(0x1000, 200, 300, 400, 460, 0, 0);     /* 100x80 at (100, 250) */
+    ws = eglCreateWindowSurface(dpy, c565, 0x1000, NULL);
+    CHECK(ws != EGL_NO_SURFACE && eglMakeCurrent(dpy, ws, ws, ctx), "5:6:5 window surface current");
+    {
+        GLint rb = 0, gb = 0, bb = 0;
+        glGetIntegerv(GL_RED_BITS, &rb); glGetIntegerv(GL_GREEN_BITS, &gb); glGetIntegerv(GL_BLUE_BITS, &bb);
+        CHECK(rb == 5 && gb == 6 && bb == 5, "GL sees 5/6/5 (%d %d %d)", rb, gb, bb);
+    }
+    plots = fake_plots; scaled = fake_scaled_plots; plots16 = fake_plots_16;
+    clear(0, 0, 1);
+    eglSwapBuffers(dpy, ws);
+    CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "blue on the 5:6:5 screen");
+    CHECK(fake_plots_16 > plots16 && fake_scaled_plots == scaled,
+          "a 5:6:5 sprite, plotted pixel for pixel (%d plots, %d scaled)", fake_plots - plots, fake_scaled_plots - scaled);
+    clear(1, 1, 0);
+    eglSwapBuffers(dpy, ws);
+    CHECK(box_is(100, 250, 100, 80, 0x00FFFF), "yellow too (red in the low bits)");
+    {
+        /* context and surface must match: a 32-bit one is EGL_BAD_MATCH */
+        x32 = eglCreateContext(dpy, c32, EGL_NO_CONTEXT, NULL);
+        CHECK(!eglMakeCurrent(dpy, ws, ws, x32) && eglGetError() == EGL_BAD_MATCH,
+              "8888 context, 5:6:5 surface: EGL_BAD_MATCH");
+        eglMakeCurrent(dpy, ws, ws, ctx);
+    }
+
+    /* the same surface in a 32 bpp desktop: converted on plot */
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    fake_set_screen(640, 480, 0, 5);
+    fake_reset_clip();
+    eglMakeCurrent(dpy, ws, ws, ctx);
+    scaled = fake_scaled_plots;
+    clear(0, 1, 0);
+    eglSwapBuffers(dpy, ws);
+    CHECK(box_is(100, 250, 100, 80, 0x00FF00) && fake_scaled_plots > scaled,
+          "in a 32 bpp desktop: converted (OS_SpriteOp 52)");
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
+
+    /* full screen, straight into a 5:6:5 screen's memory */
+    fake_set_screen(640, 480, 2, 4);
+    fake_reset_clip();
+    {
+        EGLint sb[] = { EGL_RENDER_BUFFER, EGL_SINGLE_BUFFER, EGL_NONE };
+        ds = eglCreateWindowSurface(dpy, c565, EGL_RISCOS_SCREEN_WINDOW, sb);
+        CHECK(ds != EGL_NO_SURFACE && eglMakeCurrent(dpy, ds, ds, ctx), "5:6:5 full screen, single buffered");
+        plots = fake_plots;
+        clear(1, 0, 0);
+        glFinish();
+        CHECK(RGB(fake_screen_pixel(0, 0)) == 0x0000FF && RGB(fake_screen_pixel(639, 479)) == 0x0000FF &&
+              fake_plots == plots, "drawn straight into screen memory, 2 bytes a pixel (&%06X)",
+              RGB(fake_screen_pixel(639, 479)));
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(dpy, ds);
+    }
+
+    /* a pbuffer, and eglCopyBuffers into a 32 bpp and a 5:6:5 pixmap */
+    {
+        EGLConfig pc = choose(EGL_RISCOS_VISUAL_565, 16, EGL_PBUFFER_BIT);
+        EGLint pa[] = { EGL_WIDTH, 7, EGL_HEIGHT, 5, EGL_NONE };
+        int *s32 = make_sprite(7, 5, 0), *area16, *s16;
+        unsigned char px[4];
+        ps = eglCreatePbufferSurface(dpy, pc, pa);
+        CHECK(ps != EGL_NO_SURFACE && eglMakeCurrent(dpy, ps, ps, ctx), "5:6:5 pbuffer (7x5: odd rows)");
+        clear(0, 1, 1);
+        glReadPixels(6, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        CHECK(px[0] == 0 && px[1] == 255 && px[2] == 255, "pbuffer reads back cyan (%d %d %d)", px[0], px[1], px[2]);
+        CHECK(eglCopyBuffers(dpy, ps, (EGLNativePixmapType) s32) &&
+              RGB(((unsigned *) ((char *) s32 + s32[8]))[6 + 4 * 7]) == 0xFFFF00,
+              "copied into a 32 bpp sprite (&%06X)", RGB(((unsigned *) ((char *) s32 + s32[8]))[6 + 4 * 7]));
+        /* a 7x5 5:6:5 sprite: rows of 4 words (8 pixels, the last unused) */
+        area16 = (int *) calloc(1, 16 + 44 + 16 * 5 + 16);
+        area16[0] = 16 + 44 + 16 * 5 + 16; area16[2] = 16; area16[3] = 16;
+        {
+            _kernel_swi_regs rr;
+            rr.r[0] = 256 + 15; rr.r[1] = (int) (long) area16; rr.r[2] = (int) (long) "p16"; rr.r[3] = 0;
+            rr.r[4] = 7; rr.r[5] = 5; rr.r[6] = 1 | (90 << 1) | (90 << 14) | (10 << 27);
+            _kernel_swi(0x2E /* OS_SpriteOp */, &rr, &rr);
+        }
+        s16 = area16 + 4;
+        CHECK(s16[7] == 15 && s16[4] == 3, "fake: a 7-wide 5:6:5 sprite is 4 words a row");
+        CHECK(eglCopyBuffers(dpy, ps, (EGLNativePixmapType) s16) &&
+              ((unsigned short *) ((char *) s16 + s16[8]))[6 + 4 * 8] == 0xFFE0,
+              "copied into a 5:6:5 sprite as it is (&%04X)", ((unsigned short *) ((char *) s16 + s16[8]))[6 + 4 * 8]);
+        {
+            /* and a pixmap surface on it */
+            EGLConfig xc = choose(EGL_RISCOS_VISUAL_565, 0, EGL_PIXMAP_BIT);
+            EGLContext x0 = eglCreateContext(dpy, xc, EGL_NO_CONTEXT, NULL);
+            EGLSurface xs = eglCreatePixmapSurface(dpy, xc, (EGLNativePixmapType) s16, NULL);
+            CHECK(xs != EGL_NO_SURFACE && eglMakeCurrent(dpy, xs, xs, x0), "pixmap surface on a 5:6:5 sprite");
+            clear(1, 0, 0);
+            glFinish();
+            CHECK(((unsigned short *) ((char *) s16 + s16[8]))[6 + 4 * 8] == 0x001F &&
+                  ((unsigned short *) ((char *) s16 + s16[8]))[0] == 0x001F,
+                  "drawn into it, rows 8 pixels apart (&%04X)", ((unsigned short *) ((char *) s16 + s16[8]))[6 + 4 * 8]);
+            eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroySurface(dpy, xs);
+            eglDestroyContext(dpy, x0);
+        }
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(dpy, ps);
+        free(area16);
+    }
+
+    /* RISC3D: a 5:6:5 config asks the GPU library for a 16-bit colour
+       buffer; its frame is read back into the 5:6:5 sprite */
+    {
+        extern int fake_r3d_present;
+        EGLContext r;
+        int before = fake_r3d_16;
+        fake_r3d_on = 1;
+        fake_r3d_present = 1;           /* (r3d_in_program: the GPU library) */
+        r = eglCreateContext(dpy, c565, EGL_NO_CONTEXT, NULL);
+        CHECK(r != EGL_NO_CONTEXT && fake_r3d_16 == before + 1, "GPU library: a 16-bit colour buffer asked for");
+        fake_r3d_present = 0;           /* (no present: read back) */
+        ws = eglCreateWindowSurface(dpy, c565, 0x1000, NULL);
+        eglMakeCurrent(dpy, ws, ws, r);
+        clear(1, 0, 1);
+        eglSwapBuffers(dpy, ws);
+        CHECK(box_is(100, 250, 100, 80, 0xFF00FF), "its frame read back into 5:6:5 and plotted");
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(dpy, ws);
+        eglDestroyContext(dpy, r);
+        fake_r3d_on = 0;
+    }
+    eglDestroyContext(dpy, ctx);
+    eglDestroyContext(dpy, x32);
+    eglTerminate(dpy);
+    fake_set_screen(640, 480, 0, 5);
+    fake_reset_clip();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1809,6 +2234,58 @@ static void test_damage(void)
     }
     eglDestroySurface(dpy, ws);
     eglDestroySurface(dpy, other);
+    eglDestroyContext(dpy, ctx);
+}
+
+/* RISC3D's stats panel (risc3d/lib/r3d_hud.c) in a software window's
+   frame: shown on the screen, top left, and not left in the surface's
+   pixels, which a program may keep between frames */
+static const char *hud_var;
+static const char *hud_variable(void) { return hud_var; }
+
+static void test_hud(void)
+{
+    struct r3d_hud_source src = { 0 };
+    EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 0, EGL_WINDOW_BIT);
+    EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    EGLSurface ws;
+    EGLint r1[] = { 300, 10, 20, 20 };
+    unsigned char px[4];
+    int calls;
+
+    src.variable = hud_variable;
+    hud_var = "on";
+    r3d_hud_source(&src);
+    fake_open_window(0x1300, 100, 200, 820, 600, 0, 0);   /* 360x200 at pixel (50, 180) */
+    ws = eglCreateWindowSurface(dpy, cfg, 0x1300, NULL);
+    eglMakeCurrent(dpy, ws, ws, ctx);
+    wipe();
+    clear(0, 1, 0);
+    eglSwapBuffers(dpy, ws);
+    CHECK(RGB(fake_screen_pixel(50 + 8 + 40, 180 + 8 + 40)) != GREEN, "panel shown at the top left");
+    CHECK(RGB(fake_screen_pixel(50 + 350, 180 + 190)) == GREEN, "the rest of the frame as drawn");
+    glReadPixels(8 + 40, 200 - 1 - (8 + 40), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    CHECK(px[0] == 0 && px[1] == 255 && px[2] == 0, "the surface's pixels put back (%d,%d,%d)", px[0], px[1], px[2]);
+
+    /* a swap with damage elsewhere: the whole frame shown, so the panel too */
+    wipe();
+    calls = fake_update_calls;
+    CHECK(eglSwapBuffersWithDamageKHR(dpy, ws, r1, 1), "swap with damage, panel on");
+    CHECK(RGB(fake_screen_pixel(50 + 8 + 40, 180 + 8 + 40)) != GREEN &&
+          RGB(fake_screen_pixel(50 + 350, 180 + 190)) == GREEN, "all of it shown, panel included");
+
+    /* off: as before */
+    hud_var = "off";
+    r3d_hud_source(&src);
+    wipe();
+    eglSwapBuffers(dpy, ws);
+    CHECK(RGB(fake_screen_pixel(50 + 8 + 40, 180 + 8 + 40)) == GREEN, "off: no panel");
+    (void) calls;
+
+    hud_var = NULL;
+    r3d_hud_source(&src);
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, ws);
     eglDestroyContext(dpy, ctx);
 }
 
@@ -2228,12 +2705,32 @@ static void test_swap_soon(void)
         eglMakeCurrent(dpy, fs, fs, ctx);
     }
 
-    /* a window surface never waits for a vsync */
+    /* a desktop window is timed as a full screen plot (as through an
+       overlay: up to one vsync), and says when a swap would wait longer
+       than 3 ms, so a program can wait in the Wimp instead */
     fake_open_window(0x1000, 200, 300, 400, 460, 0, 0);
     {
         EGLSurface ws = eglCreateWindowSurface(dpy, cfg, 0x1000, NULL);
         eglMakeCurrent(dpy, ws, ws, ctx);
-        CHECK(!eglSwapWouldWaitRISCOS(dpy, ws), "a window: wouldn't wait");
+        for (i = 0; i < 5; i++) {
+            fake_advance_us(5000);
+            eglSwapBuffers(dpy, ws);
+        }
+        CHECK(fake_time_us % 16667 == 0, "a window: each swap plotted just after a vsync");
+        fake_advance_us(2000);
+        CHECK(eglSwapWouldWaitRISCOS(dpy, ws), "a window, 14.7 ms to the vsync: would wait");
+        fake_advance_us(12000);
+        CHECK(!eglSwapWouldWaitRISCOS(dpy, ws), "a window, 2.7 ms to it: wouldn't");
+        t = fake_time_us;
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_time_us - t < 3000, "and the swap waited %lld us", fake_time_us - t);
+        eglSwapInterval(dpy, 0);
+        fake_advance_us(2000);
+        t = fake_time_us;
+        CHECK(!eglSwapWouldWaitRISCOS(dpy, ws), "a window, swap interval 0: wouldn't wait");
+        eglSwapBuffers(dpy, ws);
+        CHECK(fake_time_us == t, "and doesn't");
+        eglSwapInterval(dpy, 1);
         eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroySurface(dpy, ws);
     }
@@ -2332,6 +2829,7 @@ static void *run(void *arg)
     test_client_and_platform();
     test_surfaceless_and_sync();
     test_damage();
+    test_hud();
     test_lock();
     test_debug();
     test_current_rules();
@@ -2345,7 +2843,10 @@ static void *run(void *arg)
     test_eig_change_selector();
     test_risc3d();
     test_risc3d_plane();
+    test_risc3d_present();
+    test_risc3d_present_scaled();
     test_trgb_screen();
+    test_565();
     test_overlay(dpy);          /* last: hooks in the fake VideoOverlay */
     return NULL;
 }

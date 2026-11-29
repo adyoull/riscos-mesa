@@ -111,11 +111,11 @@ gen_check() {
 egl_harness() {
     cd "$H/egl" || return 1
     local X=$R/dispmanx
-    local F="-no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -Ifake -I$X/include -I$X -I$R/egl/include -I$M/include"
+    local F="-no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -Ifake -I$X/include -I$X -I$R/egl/include -I$M/include -I$R/risc3d/lib"
     gcc $F -D__riscos__ -c harness_es.c -o "$OUT/harness_es.o" &&
     gcc $F -D__riscos__ -c "$X/bcm_host.c" -o "$OUT/bcm_host.o" &&
     gcc -no-pie -O1 -w -std=gnu99 -I"$H/ovl/fake" -I. -Ifake -c "$H/ovl/fake_ovl.c" -o "$OUT/fake_ovl.o" &&
-    gcc $F harness.c harness_ovl.c fake_riscos.c "$OUT/fake_ovl.o" "$R/egl/egl_riscos.c" "$R/osmesa/pick.c" "$OUT/harness_es.o" "$OUT/bcm_host.o" \
+    gcc $F harness.c harness_ovl.c fake_riscos.c "$OUT/fake_ovl.o" "$R/egl/egl_riscos.c" "$R/osmesa/pick.c" "$R/risc3d/lib/r3d_hud.c" "$OUT/harness_es.o" "$OUT/bcm_host.o" \
         -o "$OUT/egl-harness" -L"$O" -lOSMesa -lpthread -Wl,-rpath,"$O" &&
     "$OUT/egl-harness" | tee "$OUT/egl.out" | tail -1 && grep -q "ALL PASS" "$OUT/egl.out"
 }
@@ -127,15 +127,16 @@ sdl_harness() {
     local SF="-no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -DSDL_VIDEO_DRIVER_RISCOS=1 -DSDL_VIDEO_OPENGL=1 \
         -DSDL_VIDEO_OPENGL_OSMESA=1 -I$S/include -I$S/src/video/riscos -I$S/src/video \
         -I$S/src -Iegl/fake -Iegl -I$R/egl/include -I$M/include -include $S/src/SDL_internal.h"
-    local EF="-no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -Iegl/fake -I$R/dispmanx/include -I$R/dispmanx -I$R/egl/include -I$M/include"
+    local EF="-no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -Iegl/fake -I$R/dispmanx/include -I$R/dispmanx -I$R/egl/include -I$M/include -I$R/risc3d/lib"
     gcc $SF -c harness.c -o "$OUT/sdl-harness.o" &&
     gcc $SF -c "$S/src/video/riscos/SDL_riscosopengl.c" -o "$OUT/sdl-gl.o" &&
     gcc $SF -c "$S/src/video/SDL_rect.c" -o "$OUT/sdl-rect.o" &&
     gcc $EF -c "$R/egl/egl_riscos.c" -o "$OUT/sdl-egl.o" &&
     gcc $EF -c egl/fake_riscos.c -o "$OUT/sdl-fake.o" &&
     gcc $EF -c "$R/osmesa/pick.c" -o "$OUT/sdl-pick.o" &&
+    gcc $EF -c "$R/risc3d/lib/r3d_hud.c" -o "$OUT/sdl-hud.o" &&
     gcc -no-pie -O1 -w -std=gnu99 -Iovl/fake -Iegl -Iegl/fake -c ovl/fake_ovl.c -o "$OUT/sdl-fake-ovl.o" &&
-    gcc -no-pie "$OUT/sdl-harness.o" "$OUT/sdl-gl.o" "$OUT/sdl-rect.o" "$OUT/sdl-egl.o" "$OUT/sdl-fake.o" "$OUT/sdl-pick.o" "$OUT/sdl-fake-ovl.o" \
+    gcc -no-pie "$OUT/sdl-harness.o" "$OUT/sdl-gl.o" "$OUT/sdl-rect.o" "$OUT/sdl-egl.o" "$OUT/sdl-fake.o" "$OUT/sdl-pick.o" "$OUT/sdl-hud.o" "$OUT/sdl-fake-ovl.o" \
         -o "$OUT/sdl-harness" -L"$O" -lOSMesa -lstdc++ -lz -lm -lpthread -Wl,-rpath,"$O" &&
     "$OUT/sdl-harness" | tee "$OUT/sdl.out" | tail -1 && grep -q "ALL CHECKS PASSED" "$OUT/sdl.out"
 }

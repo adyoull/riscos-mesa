@@ -48,4 +48,41 @@ void *r3d_image_create(void *pixels, int row_bytes, int width, int height, unsig
 void r3d_image_destroy(void *image);
 void r3d_image_target(int renderbuffer, unsigned target, void *image);
 
+/* With the GPU library (version 5) and V3DRender 0.31: the current
+   context draws into a frame of its own in the GPU's tiles (r3d_draw_tiled
+   1; 0 or r3d_draw_into: as before), and r3d_present has the GPU copy it
+   into n screen rectangles (6 ints each: dst_x, dst_y, width, height,
+   src_x, src_y; screen pixels from the top left), returning once stored.
+   n 0: only whether a present would be taken. 0, or -errno: ENOTTY (not
+   offered: the command stream, an older library or module), EINVAL (not
+   this screen or frame), EBUSY (not just now). r3d_swap still reads the
+   frame back. */
+int r3d_draw_tiled(int on, int width, int height);
+/* As r3d_create_shared (share NULL: none), with a 16-bit (RGB565) or
+   32-bit colour buffer; 32 where 16 can't be (the frame reads back as
+   R,G,B,A either way) */
+struct r3d_context *r3d_create_format(int api, int major, int minor, struct r3d_context *share,
+                                      int colour_bits);
+int r3d_present(const int *rects, int n);
+/* r3d_present of the frame scaled by the GPU to width x height first (the
+   size it's shown at; the rectangles' source offsets are in that); 0 x 0:
+   r3d_present. ENOTTY: the GPU library is older than version 8 */
+int r3d_present_scaled(const int *rects, int n, int width, int height);
+/* the end of the current context's frame (eglSwapBuffers): its depth and
+   stencil, undefined after a swap, aren't stored (GPU library version 8;
+   nothing otherwise) */
+void r3d_end_frame(void);
+/* r3d_end_frame for a frame r3d_present(_scaled) shows in this swap;
+   overlap: the swap may show the frame before while the GPU draws this
+   one (GPU library version 9, unless V3DM$Overlap 0; r3d_end_frame otherwise).
+   r3d_swap_end after the swap's presents. */
+void r3d_end_frame_shown(int overlap);
+void r3d_swap_end(void);
+/* (GPU library 10) a picture (R,G,B,A bytes, top row first) copied over
+   the current GPU context's frame at x, y from its top left, before the
+   frame ends: RISC3D's stats panel. 0, or -1 (not the GPU library, or
+   one before 10: the caller draws it in memory if the frame is read
+   back) */
+int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y);
+
 #endif

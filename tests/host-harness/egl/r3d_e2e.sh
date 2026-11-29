@@ -38,7 +38,7 @@ gcc -O2 -w -DR3D_HOST -include "$R/osmesa/r3d_stream_names.h" -Ir3dhost -I"$R/ri
 F="-no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -I$H/egl/fake -I$H/egl -I$R/dispmanx/include -I$R/dispmanx -I$R/egl/include -I$M/include -I$R/osmesa -I$R/v3d/include"
 gcc -no-pie -O1 -w -std=gnu99 -I"$H/ovl/fake" -I"$H/egl" -I"$H/egl/fake" -c "$H/ovl/fake_ovl.c" -o fake_ovl.o &&
 gcc $F -DFAKE_NO_R3D -I"$R/risc3d/lib" "$H/egl/r3d_e2e.c" "$H/egl/fake_riscos.c" "$R/egl/egl_riscos.c" "$R/osmesa/pick.c" \
-    "$R/osmesa/r3d_switch.c" fake_ovl.o r3d_gl.o \
+    "$R/osmesa/r3d_switch.c" "$R/risc3d/lib/r3d_hud.c" fake_ovl.o r3d_gl.o \
     -o r3d-e2e -L"$O" -lOSMesa -lpthread -lm -Wl,-rpath,"$O" || exit 1
 # OSMesa's own contexts through RISC3D (osmesa/risc3d_route.c): the
 # build machine's libOSMesa calls the routing hooks when the program has

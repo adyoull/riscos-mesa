@@ -121,7 +121,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglChooseConfig(EGLDisplay dpy, const EGLint *attr
                                               EGLint *num_config)
 {
     egl_display *d;
-    const egl_config *match[8];
+    const egl_config *match[sizeof ((egl_display *) 0)->configs / sizeof (egl_config)];
     int i, n;
 
     ENTER();
@@ -357,7 +357,7 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig 
     s->w = w > 0 ? w : 1;
     s->h = h > 0 ? h : 1;
     s->stride = s->w;
-    s->mem = calloc((size_t) s->w * s->h, 4);
+    s->mem = calloc((size_t) s->w * s->h, LAYOUT_BYTES(c->layout));
     if (!s->mem) {
         free(s);
         fail(EGL_BAD_ALLOC);
@@ -378,7 +378,7 @@ static EGLSurface create_pixmap_surface(EGLDisplay dpy, EGLConfig config,
     egl_display *d;
     const egl_config *c;
     egl_surface *s;
-    int i, w, h, layout;
+    int i, w, h, layout, stride;
     void *px;
 
     if (!(d = get_display(dpy, 1)) || !(c = get_config(d, config)))
@@ -389,7 +389,7 @@ static EGLSurface create_pixmap_surface(EGLDisplay dpy, EGLConfig config,
             return EGL_NO_SURFACE;
         }
     }
-    if (!pixmap_info(pixmap, &w, &h, &layout, &px)) {
+    if (!pixmap_info_stride(pixmap, &w, &h, &layout, &px, &stride)) {
         fail(EGL_BAD_NATIVE_PIXMAP);
         return EGL_NO_SURFACE;
     }
@@ -402,7 +402,7 @@ static EGLSurface create_pixmap_surface(EGLDisplay dpy, EGLConfig config,
     s->render_buffer = EGL_SINGLE_BUFFER;
     s->w = w;
     s->h = h;
-    s->stride = w;
+    s->stride = stride;
     s->pixels = px;
     add_surface(d, s);
     ok();
@@ -437,13 +437,14 @@ static EGLBoolean query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attri
 {
     egl_display *d;
     egl_surface *s;
-    int trgb;
+    int trgb, s565;
 
     if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
         return EGL_FALSE;
     if (!value)
         return fail(EGL_BAD_PARAMETER);
     trgb = s->cfg->layout == LAYOUT_TRGB;
+    s565 = s->cfg->layout == LAYOUT_565;
     switch (attribute) {
     case EGL_CONFIG_ID:        *value = s->cfg->id; break;
     case EGL_WIDTH:            *value = s->kind == SURF_PBUFFER ? s->pb_w : s->w; break;
@@ -461,6 +462,22 @@ static EGLBoolean query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attri
         /* 0 not using one, 1 shown through it, 2 one exists but it's hidden
            (something overlaps the window) */
         *value = s->ovl_shown ? 1 : s->ovl_id ? 2 : 0;
+        break;
+    case EGL_SWAP_WAIT_US_RISCOS:
+        /* as eglSwapWouldWaitRISCOS, in microseconds */
+        if (s->kind != SURF_WINDOW || s->swap_interval <= 0)
+            *value = 0;
+        else if (s->handle == HANDLE_SCREEN && s->banks)
+            *value = -1;
+        else if (s->handle == HANDLE_SCREEN || (s->handle >= 0 && !s->ovl_shown && r3dw_window_timed(s))) {
+            long long us = plot_wait_us(s);
+            *value = us < 0 ? -1 : us > 1000000 ? 1000000 : (EGLint) us;
+        } else
+            *value = -1;
+        break;
+    case EGL_PRESENT_RISCOS:
+        /* shown by the GPU's present (V3DRender), not plotted or overlaid */
+        *value = s->kind == SURF_WINDOW && s->r3d_pres && !s->ovl_shown ? EGL_TRUE : EGL_FALSE;
         break;
     case EGL_MULTISAMPLE_RESOLVE: *value = EGL_MULTISAMPLE_RESOLVE_DEFAULT; break;
     case EGL_HORIZONTAL_RESOLUTION:
@@ -501,14 +518,14 @@ static EGLBoolean query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attri
             return fail(EGL_BAD_ACCESS);
         switch (attribute) {
         case EGL_BITMAP_POINTER_KHR:  *value = (EGLAttribKHR) s->pixels; break;
-        case EGL_BITMAP_PITCH_KHR:    *value = s->stride * 4; break;
+        case EGL_BITMAP_PITCH_KHR:    *value = s->stride * LAYOUT_BYTES(s->cfg->layout); break;
         case EGL_BITMAP_ORIGIN_KHR:   *value = EGL_UPPER_LEFT_KHR; break;
-        case EGL_BITMAP_PIXEL_RED_OFFSET_KHR:   *value = trgb ? 16 : 0; break;
-        case EGL_BITMAP_PIXEL_GREEN_OFFSET_KHR: *value = 8; break;
-        case EGL_BITMAP_PIXEL_BLUE_OFFSET_KHR:  *value = trgb ? 0 : 16; break;
-        case EGL_BITMAP_PIXEL_ALPHA_OFFSET_KHR: *value = 24; break;
+        case EGL_BITMAP_PIXEL_RED_OFFSET_KHR:   *value = s565 ? 0 : trgb ? 16 : 0; break;
+        case EGL_BITMAP_PIXEL_GREEN_OFFSET_KHR: *value = s565 ? 5 : 8; break;
+        case EGL_BITMAP_PIXEL_BLUE_OFFSET_KHR:  *value = s565 ? 11 : trgb ? 0 : 16; break;
+        case EGL_BITMAP_PIXEL_ALPHA_OFFSET_KHR: *value = s565 ? 0 : 24; break;
         case EGL_BITMAP_PIXEL_LUMINANCE_OFFSET_KHR: *value = 0; break;
-        case EGL_BITMAP_PIXEL_SIZE_KHR: *value = 32; break;
+        case EGL_BITMAP_PIXEL_SIZE_KHR: *value = s565 ? 16 : 32; break;
         }
         break;
     default:
@@ -811,7 +828,7 @@ static void osmesa_context_attribs(const egl_config *c, const context_request *q
 {
     int n = 0;
     attribs[n++] = OSMESA_FORMAT;
-    attribs[n++] = c->layout == LAYOUT_TRGB ? OSMESA_BGRA : OSMESA_RGBA;
+    attribs[n++] = osmesa_format(c->layout);
     attribs[n++] = OSMESA_DEPTH_BITS;   attribs[n++] = c->depth;
     attribs[n++] = OSMESA_STENCIL_BITS; attribs[n++] = c->stencil;
     attribs[n++] = OSMESA_ACCUM_BITS;   attribs[n++] = 0;
@@ -868,7 +885,7 @@ EGLAPI EGLContext EGLAPIENTRY eglCreateContext(EGLDisplay dpy, EGLConfig config,
         return EGL_NO_CONTEXT;
     }
     /* RISC3D (a hardware path) where it has a driver; OSMesa otherwise */
-    ctx->r3d = r3dw_create(api, &q, share);
+    ctx->r3d = r3dw_create(api, &q, share, c);
     if (ctx->r3d)
         ctx->r3d_overlapped = r3dw_want_overlapped();
     else if (share && share->r3d)
@@ -1036,14 +1053,63 @@ EGLAPI EGLBoolean EGLAPIENTRY eglQueryContext(EGLDisplay dpy, EGLContext context
     return ok();
 }
 
+/* RISC3D's stats panel (risc3d/lib/r3d_hud.h: *Set RISC3D$HUD, or
+   Ctrl+Shift+H), drawn into a window's frame as it's shown. On the GPU
+   (GPU library 10) it's copied into the frame there; otherwise into the
+   frame in memory, with what was under it put back after the frame is
+   shown, so a program that keeps its picture between frames (preserved
+   contents, damage rectangles, SDL's framebuffer) never sees it. */
+typedef struct {
+    unsigned char *save;        /* what was under it (NULL: nothing to put back) */
+    int x, y, w, h;
+} hud_under;
+
+static void hud_draw_memory(egl_surface *s, hud_under *u)
+{
+    static const int formats[3] = { R3D_HUD_RGBX, R3D_HUD_BGRX, R3D_HUD_BGR565 };
+    const struct r3d_hud_image *im = r3d_hud_image();
+    int bpp = LAYOUT_BYTES(s->cfg->layout), row = s->stride * bpp, r;
+    unsigned char *p = s->pixels;
+    u->save = NULL;
+    if (!im || !p || (s->direct && !s->banks))
+        return;                         /* (straight onto the screen: nowhere to put it back from) */
+    r3d_hud_place(s->w, s->h, &u->x, &u->y);
+    u->w = im->width < s->w - u->x ? im->width : s->w - u->x;
+    u->h = im->height < s->h - u->y ? im->height : s->h - u->y;
+    if (u->w <= 0 || u->h <= 0)
+        return;
+    if (!s->banks && (u->save = malloc((size_t) u->w * u->h * bpp)) != NULL)
+        for (r = 0; r < u->h; r++)
+            memcpy(u->save + (size_t) r * u->w * bpp, p + (size_t) (u->y + r) * row + u->x * bpp,
+                   (size_t) u->w * bpp);
+    r3d_hud_draw(p, s->w, s->h, row, formats[s->cfg->layout], 0);
+}
+
+static void hud_put_back(egl_surface *s, hud_under *u)
+{
+    int bpp, row, r;
+    unsigned char *p = s->pixels;
+    if (!u->save)
+        return;
+    bpp = LAYOUT_BYTES(s->cfg->layout);
+    row = s->stride * bpp;
+    for (r = 0; r < u->h; r++)
+        memcpy(p + (size_t) (u->y + r) * row + u->x * bpp, u->save + (size_t) r * u->w * bpp,
+               (size_t) u->w * bpp);
+    free(u->save);
+    u->save = NULL;
+}
+
 /* eglSwapBuffers and the with-damage versions. */
 static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, EGLint n)
 {
     egl_display *d;
     egl_surface *s;
     screen_info scr;
-    int changed, is_current;
+    int changed, is_current, hud, n_given;
+    hud_under under;
 
+    est.calls++;
     if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
         return EGL_FALSE;
     if (n < 0 || (n > 0 && !rects))
@@ -1067,24 +1133,68 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
     }
 
     read_screen(&scr);
+    est.swaps++;
+    est.in_swap = 1;
+    /* (the panel says "Drawn in software" for a frame RISC3D didn't draw) */
+    r3d_hud_software(!(is_current && thr()->active && thr()->active->r3d));
+    hud = r3d_hud_frame();
+    under.save = NULL;
+    n_given = n;
     if (is_current && thr()->active && thr()->active->r3d) {
         /* RISC3D: the frame onto a display plane (zero copy), or read back
            into the surface's pixels and shown as usual */
         egl_context *c = thr()->active;
         int big = (size_t) s->w * s->h * 4 > 16u * 1024 * 1024;
-        int plane = r3dw_overlay_frame(d, c, s, &scr);
+        int plane;
+        /* depth/stencil: undefined after the swap, not stored. A frame the
+           GPU presents may overlap (the swap shows the one before while
+           the GPU draws this: GPU library 9, unless V3DM$Overlap 0) when the whole
+           frame is shown and the program can't see the old back buffer
+           (no damage rectangles or partial update, buffer age not asked,
+           not EGL_BUFFER_PRESERVED). */
+        if (hud) {
+            const struct r3d_hud_image *im = r3d_hud_image();
+            int x, y;
+            r3d_hud_place(s->w, s->h, &x, &y);
+            if (im && r3d_gpu_overlay(im->rgba, im->width, im->height, im->stride, im->serial, x, y) == 0)
+                hud = 0;                /* (on the GPU's frame) */
+        }
+        if (s->r3d_pres)
+            r3d_end_frame_shown(n_given == 0 && !s->age_queried && s->swap_behavior != EGL_BUFFER_PRESERVED);
+        else
+            r3d_end_frame();
+        plane = r3dw_overlay_frame(d, c, s, &scr);
         if (plane <= 0) {
-            if (r3dw_frame_into(s, c->r3d_overlapped && !big) < 0)
+            if (!s->r3d_pres && r3dw_frame_into(s, c->r3d_overlapped && !big) < 0) {
+                est.in_swap = 0;
                 return fail(EGL_BAD_SURFACE);
+            }
+            r3dw_present_vsync(s);      /* (the GPU's present: nothing read back) */
             if (plane < 0)
                 n = 0;                  /* was on the plane: show all of it */
+            if (hud && !s->r3d_pres) {
+                hud_draw_memory(s, &under);     /* (read back into memory) */
+                n = 0;                  /* (the panel's corner shown too) */
+            }
             present(d, s, &scr, n > 0 ? rects : NULL, n);
+            hud_put_back(s, &under);
+            if (s->r3d_pres)
+                r3d_swap_end();
+            r3dw_present_end_swap(s, &scr);
         }
     } else {
         if (is_current && thr()->active)
             glFinish();
+        r3dw_present_vsync(s);          /* a desktop window: timed to the vsync */
+        if (hud) {
+            hud_draw_memory(s, &under);
+            n = 0;                      /* (the panel's corner shown too) */
+        }
         present(d, s, &scr, n > 0 ? rects : NULL, n);
+        hud_put_back(s, &under);
     }
+    est.in_swap = 0;
+    est_tick();
     s->swaps++;
     s->age_queried = 0;
     s->n_damage = -1;
@@ -1134,13 +1244,13 @@ EGLAPI EGLBoolean EGLAPIENTRY eglCopyBuffers(EGLDisplay dpy, EGLSurface surface,
 {
     egl_display *d;
     egl_surface *s;
-    int w, h, layout, x, y, cw, ch;
+    int w, h, layout, x, y, cw, ch, stride;
     void *px;
 
     ENTER();
     if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
         return EGL_FALSE;
-    if (!pixmap_info(target, &w, &h, &layout, &px))
+    if (!pixmap_info_stride(target, &w, &h, &layout, &px, &stride))
         return fail(EGL_BAD_NATIVE_PIXMAP);
     if (thr()->active && thr()->active->r3d && thr()->active->draw == s) {
         if (!thr()->active->r3d_overlapped && s->r3d_ovl != R3O_ON)
@@ -1151,16 +1261,13 @@ EGLAPI EGLBoolean EGLAPIENTRY eglCopyBuffers(EGLDisplay dpy, EGLSurface surface,
     cw = w < s->w ? w : s->w;
     ch = h < s->h ? h : s->h;
     for (y = 0; y < ch; y++) {
-        const unsigned int *src = (const unsigned int *) s->pixels + (size_t) y * s->stride;
-        unsigned int *dst = (unsigned int *) px + (size_t) y * w;
-        if (layout == s->cfg->layout) {
-            memcpy(dst, src, cw * 4);
-        } else {
-            for (x = 0; x < cw; x++) {
-                unsigned int p = src[x];
-                dst[x] = (p & 0xFF00FF00u) | ((p >> 16) & 0xFF) | ((p & 0xFF) << 16);
-            }
-        }
+        const char *src = (const char *) s->pixels + (size_t) y * s->stride * LAYOUT_BYTES(s->cfg->layout);
+        char *dst = (char *) px + (size_t) y * stride * LAYOUT_BYTES(layout);
+        if (layout == s->cfg->layout)
+            memcpy(dst, src, (size_t) cw * LAYOUT_BYTES(layout));
+        else
+            for (x = 0; x < cw; x++)
+                pixel_put(dst, x, layout, pixel_get(src, x, s->cfg->layout));
     }
     return ok();
 }

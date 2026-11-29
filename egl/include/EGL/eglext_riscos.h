@@ -70,8 +70,10 @@
  *   default is 1: pixel for pixel, as before.
  *
  *   EGL_NATIVE_VISUAL_ID of a config is the RISC OS ModeFlags colour order
- *   of its pixels: 0 (0x00BBGGRR, as sprite type 6) or 0x4000 (0x00RRGGBB).
- *   The configs matching the current screen mode have the lowest IDs.
+ *   of its pixels: 0 (0x00BBGGRR, as sprite type 6), 0x4000 (0x00RRGGBB),
+ *   or 0x0080 (16 bits: 5:6:5 with red in bits 0-4, as sprite type 10 and
+ *   a C64K mode). The configs matching the current screen mode have the
+ *   lowest IDs, and in a 16 bpp mode the 5:6:5 ones sort first.
  */
 #ifndef EGLEXT_RISCOS_H
 #define EGLEXT_RISCOS_H
@@ -108,10 +110,26 @@ extern "C" {
 #define EGL_RENDER_WIDTH_RISCOS         0x3FF7
 #define EGL_RENDER_HEIGHT_RISCOS        0x3FF8
 
+/* eglQuerySurface only (riscos-mesa 20.3.5-26): EGL_TRUE when a window
+   surface's frames are shown by the GPU itself (natively on a Pi 4, the
+   GPU library drawing and V3DRender 0.31 or later presenting into the
+   window's visible rectangles), EGL_FALSE when they're plotted by the CPU
+   or shown through an overlay. As EGL_OVERLAY_RISCOS, it says how the
+   last frames were shown, so ask after a swap. */
+#define EGL_PRESENT_RISCOS              0x3FFD
+
+/* eglQuerySurface only (riscos-mesa 20.3.5-26): how long, in microseconds,
+   eglSwapBuffers on this window surface would wait for the vsync now (0:
+   it wouldn't; -1: not known). With eglSwapWouldWaitRISCOS's "yes", a
+   program can spend most of the wait polling the Wimp and swap in time for
+   the vsync rather than after it (SDL's driver does). */
+#define EGL_SWAP_WAIT_US_RISCOS         0x3FFE
+
 
 /* ModeFlags colour order bits reported as EGL_NATIVE_VISUAL_ID */
 #define EGL_RISCOS_VISUAL_TBGR          0x0000
 #define EGL_RISCOS_VISUAL_TRGB          0x4000
+#define EGL_RISCOS_VISUAL_565           0x0080
 
 typedef EGLBoolean (EGLAPIENTRYP PFNEGLREDRAWWINDOWRISCOSPROC) (EGLDisplay dpy, int *block);
 typedef EGLBoolean (EGLAPIENTRYP PFNEGLPLOTSURFACERISCOSPROC) (EGLDisplay dpy, EGLSurface surface, const int *block);

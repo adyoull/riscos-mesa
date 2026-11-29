@@ -18,7 +18,7 @@ cd mesa-$V
 # added to the end of the list is applied to an existing tree. (A patch
 # that is changed isn't re-applied: remove src/mesa-20.3.5 to start
 # again, or rebase with tools/mesa-branch.sh.)
-PATCHES="riscos riscos-speed riscos-glsl-decode riscos-glsl-batch gcc13-vectorizer riscos-startup riscos-size-limit riscos-span-speed riscos-direct-rows riscos-uncompressed riscos-fast-tex riscos-fast-fog riscos-fastest riscos-eglimage riscos-osmesa-buffers riscos-push-flush riscos-fog-span riscos-audit-fixes riscos-exact-speed riscos-glsl-wmask riscos-glsl-neon riscos-es-extras riscos-glsl-jit riscos-temps riscos-tex-neon riscos-blend-neon riscos-depth-neon riscos-span-fast riscos-span-stats riscos-alpha-fast riscos-zfirst riscos-pic riscos-dispatch riscos-es1-vao riscos-osmesa-risc3d"
+PATCHES="riscos riscos-speed riscos-glsl-decode riscos-glsl-batch gcc13-vectorizer riscos-startup riscos-size-limit riscos-span-speed riscos-direct-rows riscos-uncompressed riscos-fast-tex riscos-fast-fog riscos-fastest riscos-eglimage riscos-osmesa-buffers riscos-push-flush riscos-fog-span riscos-audit-fixes riscos-exact-speed riscos-glsl-wmask riscos-glsl-neon riscos-es-extras riscos-glsl-jit riscos-temps riscos-tex-neon riscos-blend-neon riscos-depth-neon riscos-span-fast riscos-span-stats riscos-alpha-fast riscos-zfirst riscos-pic riscos-dispatch riscos-es1-vao riscos-osmesa-risc3d riscos-two-sided-stencil riscos-osmesa-565 riscos-convert-neon riscos-proc-names"
 STAMP=.riscos-patches-applied
 if [ ! -f $STAMP ]; then
   echo "src/mesa-$V has no $STAMP (made by a much older build script):" >&2
@@ -79,12 +79,15 @@ rm -f libOSMesa-full.a
 R3=$HERE/risc3d OM=$HERE/osmesa
 $CC $RO_CFLAGS -O2 -include "$OM/r3d_compat.h" -include "$OM/r3d_stream_names.h" -I"$R3/include" \
   -I"$R3/lib" -I"$R3/gen" -I"$R3/proto" -c "$R3/lib/r3d_gl.c" -o r3d_gl.o
+# RISC3D's stats panel (client 0.13-2 on), drawn into frames by EGL's swap
+$CC $RO_CFLAGS -O2 -include "$OM/r3d_compat.h" -I"$R3/include" -I"$R3/lib" -I"$R3/gen" -I"$R3/proto" \
+  -c "$R3/lib/r3d_hud.c" -o r3d_hud.o
 $CC $RO_CFLAGS -O2 -Wall -fno-math-errno -c "$OM/r3d_compat.c" -o r3d_compat.o
 $CC $RO_CFLAGS -O2 -Wall -I"$HERE/egl/include" -I../include -I"$R3/lib" -c "$OM/pick.c" -o r3d_pick.o
 $CC $RO_CFLAGS -O2 -Wall -I"$HERE/egl/include" -I../include -I"$R3/lib" -c "$OM/risc3d_route.c" -o r3d_route.o
 $CC $RO_CFLAGS -O2 -Wall -I"$HERE/egl/include" -I../include -I"$R3/lib" -I"$HERE/v3d/include" \
   -c "$OM/r3d_switch.c" -o r3d_switch.o
-$AR rs libOSMesa-full.a r3d_gl.o r3d_compat.o r3d_pick.o r3d_route.o r3d_switch.o
+$AR rs libOSMesa-full.a r3d_gl.o r3d_hud.o r3d_compat.o r3d_pick.o r3d_route.o r3d_switch.o
 $RANLIB libOSMesa-full.a
 mkdir -p "$STAGE/lib" "$STAGE/include/GL" "$STAGE/include/KHR"
 cp libOSMesa-full.a "$STAGE/lib/libOSMesa.a"

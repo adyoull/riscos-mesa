@@ -49,9 +49,39 @@ static void read_screen(screen_info *s)
 /* Colour order of the screen, or -1 if it isn't 32bpp. */
 static int screen_layout(const screen_info *s)
 {
+    if (s->log2bpp == 4)        /* only 5:6:5 in TBGR order is a layout of ours */
+        return (s->flags & (MODEFLAG_565 | MODEFLAG_TRGB)) == MODEFLAG_565 ? LAYOUT_565 : -1;
     if (s->log2bpp != 5)
         return -1;
     return (s->flags & MODEFLAG_TRGB) ? LAYOUT_TRGB : LAYOUT_TBGR;
+}
+
+/* A pixel of a row in a layout (LAYOUT_*) as &AABBGGRR (5:6:5: opaque),
+   and back */
+static unsigned int pixel_get(const void *row, int x, int layout)
+{
+    unsigned int p;
+    if (layout == LAYOUT_565) {
+        unsigned int r, g, b;
+        p = ((const unsigned short *) row)[x];
+        r = p & 31; g = (p >> 5) & 63; b = p >> 11;
+        return 0xFF000000u | (r << 3 | r >> 2) | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2) << 16;
+    }
+    p = ((const unsigned int *) row)[x];
+    if (layout == LAYOUT_TRGB)
+        p = (p & 0xFF00FF00u) | ((p >> 16) & 0xFF) | ((p & 0xFF) << 16);
+    return p;
+}
+
+static void pixel_put(void *row, int x, int layout, unsigned int p)
+{
+    if (layout == LAYOUT_565)
+        ((unsigned short *) row)[x] = (unsigned short) (((p >> 3) & 31) | ((p >> 10) & 63) << 5 |
+                                                        ((p >> 19) & 31) << 11);
+    else if (layout == LAYOUT_TRGB)
+        ((unsigned int *) row)[x] = (p & 0xFF00FF00u) | ((p >> 16) & 0xFF) | ((p & 0xFF) << 16);
+    else
+        ((unsigned int *) row)[x] = p;
 }
 
 static int read_mode_variable(int mode, int var, int *value)
@@ -82,6 +112,8 @@ static int sprite_mode_for(int layout, const screen_info *s)
 
     if (layout == LAYOUT_TBGR)
         return SPRITE_MODE_TYPE6_EIG(s->xeig, s->yeig);
+    if (layout == LAYOUT_565)
+        return SPRITE_MODE_TYPE10_EIG(s->xeig, s->yeig);
     if (screen_layout(s) == LAYOUT_TRGB) {
         r.r[0] = 1;             /* return current mode specifier */
         if (_kernel_swi(OS_ScreenMode, &r, &r) == NULL)
@@ -152,6 +184,44 @@ static unsigned int monotonic_cs(void)
     _kernel_swi_regs r;
     _kernel_swi(OS_ReadMonotonicTime, &r, &r);
     return (unsigned int) r.r[0];
+}
+
+/* *Set EGL$Stats 1: every 5 seconds, a line on stderr of what window
+   swaps did: how many, how many window updates and rectangles they gave
+   (and Wimp redraws), how many frames the GPU's present showed or
+   refused, and how many were plotted. For telling a program's frame count
+   from what reached the screen (0 A.D., 20.3.5-26). */
+static struct {
+    unsigned calls, swaps, updates, rects, redraw_rects, gpu_shown, gpu_refused, plotted, last;
+    int in_swap;
+} est;
+
+static int est_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("EGL$Stats");
+        on = v && v[0] && v[0] != '0';
+    }
+    return on;
+}
+
+static void est_tick(void)
+{
+    unsigned now;
+    if (!est_on())
+        return;
+    now = monotonic_cs();
+    if (!est.last)
+        est.last = now;
+    if (now - est.last < 500)
+        return;
+    fprintf(stderr, "EGL$Stats: %u eglSwapBuffers calls, %u window swaps, %u window updates (%u rectangles; %u in redraws), "
+            "%u shown by the GPU, %u refused, %u plotted, in %.1f s\n",
+            est.calls, est.swaps, est.updates, est.rects, est.redraw_rects, est.gpu_shown, est.gpu_refused,
+            est.plotted, (now - est.last) / 100.0);
+    memset(&est, 0, sizeof est);
+    est.last = now;
 }
 
 /* Microseconds (monotonic), or -1 if there's no HAL counter to read. */
@@ -498,6 +568,17 @@ static void plot_rectangle(const egl_surface *surf, const int *block, const scre
     r.r[3] = x;
     r.r[4] = top - (surf->sprite_h << s->yeig);
     r.r[5] = 0;
+    if (surf->cfg->layout == LAYOUT_565 ? screen_layout(s) != LAYOUT_565 : s->log2bpp != 5) {
+        /* the sprite's pixels aren't the screen's (a 32 bpp sprite in a
+           64K colour desktop, say): PutSpriteUserCoords would copy them as
+           they are, two to a screen pixel (David Sharp, 23 Nov 2026), so
+           PutSpriteScaled at 1:1, whose SpriteExtend converts true colour
+           with no table. A 5:6:5 sprite in a 5:6:5 desktop is copied. */
+        static const int one[4] = { 1, 1, 1, 1 };
+        r.r[0] = SPRITEOP_PUT_SCALED;
+        r.r[6] = (int) one;
+        r.r[7] = 0;
+    }
     _kernel_swi(OS_SpriteOp, &r, &r);
     if (surf->sprite_h > surf->h)
         set_graphics_window(clip);
@@ -559,6 +640,7 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
        visible area surface (only != NULL) replots the work area ones too. */
     read_screen(&s);
     while (more) {
+        if (est.in_swap) est.rects++; else est.redraw_rects++;
         clip = redraw_clip(block);
         for (surf = d->surfaces; surf; surf = surf->next) {
             if (!window_surface_in(surf, handle) || surf->fixed || (only && only != surf))
@@ -579,8 +661,14 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
                     n = subtract_rect(pieces, n, &hole);
                 }
             }
-            if (n == 1 && pieces[0].x0 == clip.x0 && pieces[0].x1 == clip.x1 &&
+            if (surf->r3d_pres) {
+                /* the GPU copies it into the screen, after the loop
+                   (parts/risc3d.c) */
+                for (i = 0; i < n; i++)
+                    r3dw_collect(surf, block, &s, &pieces[i]);
+            } else if (n == 1 && pieces[0].x0 == clip.x0 && pieces[0].x1 == clip.x1 &&
                 pieces[0].y0 == clip.y0 && pieces[0].y1 == clip.y1) {
+                est.plotted++;
                 plot_rectangle(surf, block, &s, &clip);
             } else {
                 for (i = 0; i < n; i++) {
@@ -603,6 +691,7 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
         }
         more = next_redraw_rect(block);
     }
+    r3dw_present_collected(d);          /* before the Wimp can draw anything else there */
 }
 
 /* ---- damage: what a frame changed ---- */
@@ -991,6 +1080,7 @@ static void present_window(egl_display *d, egl_surface *surf, const screen_info 
         r.r[1] = (int) block;
         if (_kernel_swi(Wimp_UpdateWindow, &r, &r) != NULL)
             return;
+        est.updates++;
         plot_loop(d, surf->handle, surf, block, r.r[0]);
     }
 }

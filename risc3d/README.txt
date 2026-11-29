@@ -1,10 +1,11 @@
-RISC3D client library 0.12 (19 November 2026), for riscos-mesa's EGL
-=====================================================================
+RISC3D client library 0.13-4 (28 November 2026), for riscos-mesa's EGL
+=======================================================================
 
 RISC3D's front end for RISC OS programs: the GL functions as commands for
 the RISC3D module (r3d_glXxx, listed by name in r3d_gl_functions[]), and
-contexts. Source and a prebuilt static library, from RISC3D's repository
-at tag v0.12 (RiscOS/RISC3D/risc3d.bundle). MIT licence (LICENSE).
+contexts; and (0.13-2) the stats panel drawn into programs' frames. Source
+and a prebuilt static library, from RISC3D's repository after tag v0.33.
+MIT licence (LICENSE); the panel's font: third/dejavu/LICENSE.
 
   lib/r3d.h          the interface (all EGL needs)
   lib/r3d_gl.c       the library; it #includes lib/r3d_dsa.c,
@@ -13,8 +14,36 @@ at tag v0.12 (RiscOS/RISC3D/risc3d.bundle). MIT licence (LICENSE).
                      gl.xml (r3d_gl.h: types, enums; r3d_ops.h: opcodes;
                      r3d_exts.h: the extensions the stream carries)
   proto/r3d_shared.h the memory shared with the renderer
-  libRISC3D.a        built with riscos-crossdev 1.11's GCC 10:
-                     -O2 -mfpu=vfpv3 -mfloat-abi=hard (not PIC)
+  lib/r3d_hud.h      (0.13-2) the stats panel: see below
+  lib/r3d_hud.c, lib/r3d_hud_font.h, lib/r3d_stats.h
+  third/dejavu/LICENSE  the panel font's licence (Bitstream Vera)
+  libRISC3D.a        built with riscos-crossdev 1.14's GCC 10:
+                     -O2 -mfpu=vfpv3 -mfloat-abi=hard (not PIC);
+                     r3d_gl.o and r3d_hud.o
+
+New in 0.13-4 (riscos-mesa's request): r3d_hud_software (on). On: this
+program draws in software (EGL's current context isn't RISC3D's), so the
+panel says "Drawn in software" and leaves out the GPU's figures, though
+RISC3D has a driver. It redraws at once when the setting changes; calling
+it with the same value again costs nothing. Nothing else changed.
+
+New in 0.13-3: with a clock that counts centiseconds (UnixLib before
+5.0.3.13), the panel shows average frame times, as each frame measures 0,
+10 or 20 ms. 0.13-2 showed a steady 60 fps as amber.
+
+New in 0.13-2: the stats panel (lib/r3d_hud.h), like Reel's stats on the
+picture. The user turns it on with *Set RISC3D$HUD on (or a corner:
+top-right, bottom-left, bottom-right), or Ctrl+Shift+H at any time;
+*Set RISC3D$HUD off stops it. Once a frame, just before showing it:
+  if (r3d_hud_frame ())
+    - a frame in memory:  r3d_hud_draw (pixels, w, h, stride, format, y_up)
+    - a frame on the GPU: upload r3d_hud_image () (premultiplied RGBA,
+      top row first) when its serial changes, and draw it at
+      r3d_hud_place (w, h, &x, &y), blended ONE, ONE_MINUS_SRC_ALPHA
+It needs nothing new from the RISC3D module; with RISC3D 0.12 on and a
+driver that gives statistics it shows the GPU's figures too. Nothing else
+changed from 0.13.
+
 
 New in 0.12:
   r3d_create_shared (api, major,  a context sharing share's objects
