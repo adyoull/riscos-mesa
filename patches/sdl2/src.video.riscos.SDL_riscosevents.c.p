@@ -558,9 +558,10 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +/* 2026: mouse handling for a Wimp window. */
 +static void
 +RISCOS_PollMouseWindowed(_THIS)
-+{
-+    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-+    SDL_Mouse *mouse = SDL_GetMouse();
+ {
+     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
+     SDL_Mouse *mouse = SDL_GetMouse();
+-    SDL_Rect rect;
 +    SDL_Window *window = driverdata->wimp_sdl_window;
 +    int xeig = driverdata->xeig, yeig = driverdata->yeig;
 +    RISCOS_PointerMap map;
@@ -663,14 +664,13 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +static void
 +RISCOS_PollMouseFullscreen(_THIS)
- {
++{
 +    /* 2026: always report against our (full screen) window rather than
 +       mouse->focus, so that once the pointer has touched a screen edge and
 +       SDL has dropped the focus, it gets it back; convert OS units with the
 +       real eigen factors instead of assuming 2 OS units per pixel. */
-     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-     SDL_Mouse *mouse = SDL_GetMouse();
--    SDL_Rect rect;
++    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
++    SDL_Mouse *mouse = SDL_GetMouse();
 +    SDL_Window *window = _this->windows ? _this->windows : mouse->focus;
 +    RISCOS_PointerMap map;
      _kernel_swi_regs regs;
@@ -749,7 +749,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +765,602 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +765,634 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -777,6 +777,37 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +static int riscos_menu_items[3 + RISCOS_MENU_OPTIONS_MAX];  /* item number -> RISCOS_MENU_* */
 +static int riscos_menu_count;
 +
++/* A system variable's value (OS_ReadVarVal, macros expanded): 0, or -1
++   if unset. Through SWIs rather than _kernel_getenv, _kernel_setenv and
++   _kernel_oscli: !MesaLibs' libSDL2 may only use the UnixLib functions it
++   used in 20.3.5-19j (build/build-shared.sh), and those three are new. */
++static int
++RISCOS_ReadVar(const char *name, char *buf, int size)
++{
++    _kernel_swi_regs regs;
++    regs.r[0] = (int)name;
++    regs.r[1] = (int)buf;
++    regs.r[2] = size - 1;
++    regs.r[3] = 0;
++    regs.r[4] = 3;                      /* expanded to a string */
++    if (_kernel_swi(OS_ReadVarVal, &regs, &regs) != NULL)
++        return -1;
++    buf[regs.r[2]] = 0;
++    return 0;
++}
++
++static void
++RISCOS_SetVar(const char *name, const char *value)
++{
++    _kernel_swi_regs regs;
++    regs.r[0] = (int)name;
++    regs.r[1] = (int)value;
++    regs.r[2] = (int)SDL_strlen(value);
++    regs.r[3] = 0;
++    regs.r[4] = 4;                      /* a literal string */
++    _kernel_swi(OS_SetVarVal, &regs, &regs);
++}
++
 +static void
 +RISCOS_ReadMenuOptions(void)
 +{
@@ -785,7 +816,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    riscos_options = 0;
 +    if (hint)
 +        SDL_strlcpy(list, hint, sizeof(list));
-+    else if (_kernel_getenv("SDL_RISCOS_MENU_OPTIONS", list, sizeof(list)))
++    else if (RISCOS_ReadVar("SDL_RISCOS_MENU_OPTIONS", list, sizeof(list)))
 +        return;
 +    for (p = list; p && *p && riscos_options < RISCOS_MENU_OPTIONS_MAX; p = next) {
 +        char *eq;
@@ -806,7 +837,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +RISCOS_OptionOn(int option)
 +{
 +    char value[8];
-+    return !_kernel_getenv(riscos_option_var[option], value, sizeof(value))
++    return !RISCOS_ReadVar(riscos_option_var[option], value, sizeof(value))
 +        && SDL_strcasecmp(value, "on") == 0;
 +}
 +
@@ -999,7 +1030,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        return;
 +    if (riscos_menu_items[selection[0]] >= RISCOS_MENU_OPTION) {
 +        int k = riscos_menu_items[selection[0]] - RISCOS_MENU_OPTION;
-+        _kernel_setenv(riscos_option_var[k], RISCOS_OptionOn(k) ? "off" : "on");
++        RISCOS_SetVar(riscos_option_var[k], RISCOS_OptionOn(k) ? "off" : "on");
 +        RISCOS_MenuTicks();
 +    }
 +    switch (riscos_menu_items[selection[0]]) {
@@ -1008,7 +1039,8 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        if (help) {
 +            char command[320];
 +            SDL_snprintf(command, sizeof(command), "Filer_Run %s", help);
-+            _kernel_oscli(command);
++            regs.r[0] = (int)command;
++            _kernel_swi(OS_CLI, &regs, &regs);
 +        }
 +        break;
 +    }
@@ -1044,7 +1076,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +/* 2026: handle one Wimp event. Returns 0 for a null event, 1 otherwise. */
 +static int
 +RISCOS_WimpHandleEvent(_THIS, int reason, RISCOS_PollBlock *event)
-+{
+ {
 +    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
 +    _kernel_swi_regs regs;
 +
@@ -1328,7 +1360,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +void
 +RISCOS_PumpEvents(_THIS)
- {
++{
 +    /* Message_Quit: the program has taken SDL_APP_TERMINATING and SDL_QUIT
 +       and carried on instead of quitting, but the task must go. */
 +    if (riscos_quit.quit_received &&
