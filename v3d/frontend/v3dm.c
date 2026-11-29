@@ -509,13 +509,20 @@ int v3dm_init(void)
         dev.fd = 0;
         return 0;
     }
-    /* V3DM$Reserve <MB> (V3DRender 0.49 on): the buffer memory the program
-       expects to make, claimed from RISC OS now, so its first buffers
-       don't wait for pages (Strada: about 3 s on a first page load). A
-       program sets it in its !Run. An older V3DRender refuses it: nothing
+    /* V3DM_RESERVE / V3DM$Reserve <MB> (V3DRender 0.49 on): the buffer
+       memory the program expects to make, claimed from RISC OS now, so its
+       first buffers don't wait for pages (about 3 s on a web browser's
+       first page load). V3DM_RESERVE, with no $, is the program's own
+       environment (UnixLib keeps names without a $ to the program and its
+       children), so a program can setenv() it for itself before EGL starts;
+       set, it wins, so "0" also turns a system-wide V3DM$Reserve off.
+       V3DM$Reserve is the system variable, for a !Run, seen by every GPU
+       program started while it's set. An older V3DRender refuses: nothing
        changes. */
     {
-        const char *v = getenv("V3DM$Reserve");
+        const char *name = "V3DM_RESERVE", *v = getenv(name);
+        if (!v)
+            v = getenv(name = "V3DM$Reserve");
         long mb = v ? strtol(v, NULL, 10) : 0;
         if (mb > 0) {
             struct drm_riscos_reserve r;
@@ -525,7 +532,7 @@ int v3dm_init(void)
             r.flags = DRM_RISCOS_RESERVE_NOW;
             e = drmIoctl(dev.fd, DRM_IOCTL_RISCOS_RESERVE, &r) ? errno : 0;
             if (dev.trace || getenv("V3DM$Stats"))
-                fprintf(stderr, "v3dm: V3DM$Reserve %ld MB: %s, %u KB claimed ahead\n", mb,
+                fprintf(stderr, "v3dm: %s %ld MB: %s, %u KB claimed ahead\n", name, mb,
                         e ? (e == EINVAL || e == ENOTTY ? "not offered (V3DRender before 0.49)" : strerror(e)) : "claimed",
                         e ? 0u : (unsigned) r.ready_kb);
         }
