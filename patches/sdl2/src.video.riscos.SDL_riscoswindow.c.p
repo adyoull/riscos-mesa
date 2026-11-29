@@ -9,7 +9,7 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
  
    This software is provided 'as-is', without any express or implied
    warranty.  In no event will the authors be held liable for any damages
-@@ -20,47 +20,811 @@
+@@ -20,47 +20,876 @@
  */
  #include "../../SDL_internal.h"
  
@@ -56,6 +56,7 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +extern char *program_invocation_name, *program_invocation_short_name;
 +static char riscos_app_name[64];
 +static char riscos_app_sprite[13];
++static char riscos_app_dir[256];
 +
 +static int
 +RISCOS_WimpSpriteExists(const char *name)
@@ -86,17 +87,29 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +        regs.r[1] = (int)path; regs.r[2] = (int)canon;
 +        regs.r[3] = 0; regs.r[4] = 0; regs.r[5] = sizeof(canon);
 +        if (_kernel_swi(OS_FSControl, &regs, &regs) == NULL) {
-+            end = SDL_strrchr(canon, '.');        /* ...!App.!RunImage */
-+            if (end) {
++            /* The program's name can be the application directory itself
++               (UnixLib gives that when !Run starts !RunImage): then that
++               is the application, not the directory it's in. */
++            leaf = SDL_strrchr(canon, '.');
++            leaf = leaf ? leaf + 1 : canon;
++            regs.r[0] = 17;                       /* OS_File 17: read catalogue information */
++            regs.r[1] = (int)canon;
++            if (*leaf == '!' && _kernel_swi(OS_File, &regs, &regs) == NULL &&
++                (regs.r[0] == 2 || regs.r[0] == 3)) {
++                /* leaf already names it */
++            } else if ((end = SDL_strrchr(canon, '.')) != NULL) {   /* ...!App.!RunImage */
 +                *end = 0;
 +                leaf = SDL_strrchr(canon, '.');
 +                leaf = leaf ? leaf + 1 : canon;
 +                if (*leaf != '!')
 +                    leaf = NULL;
++            } else {
++                leaf = NULL;
 +            }
 +        }
 +    }
 +    if (leaf && leaf[1]) {
++        SDL_strlcpy(riscos_app_dir, canon, sizeof(riscos_app_dir));
 +        SDL_strlcpy(riscos_app_sprite, leaf, sizeof(riscos_app_sprite));
 +        SDL_strlcpy(riscos_app_name, leaf + 1, sizeof(riscos_app_name));
 +    } else if (program_invocation_short_name && *program_invocation_short_name) {
@@ -115,6 +128,15 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +{
 +    RISCOS_FindAppIdentity();
 +    return riscos_app_name;
++}
++
++/* 2026: the program's application directory (...!App), or "" if it isn't
++   run from one */
++const char *
++RISCOS_AppDir(void)
++{
++    RISCOS_FindAppIdentity();
++    return riscos_app_dir;
 +}
 +
 +int
@@ -592,7 +614,7 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +    SDL_VideoData *vdata = (SDL_VideoData *) _this->driverdata;
 +
 +    if (!RISCOS_IsWindowed(vdata) || vdata->wimp_sdl_window != window || vdata->full_window)
-         return;
++        return;
 +
 +    {
 +        /* A render size: the program asked for a new desktop window size;
@@ -604,7 +626,7 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +            window->w = d->render_w;
 +            window->h = d->render_h;
 +        }
-     }
++    }
 +    RISCOS_WimpFitWindow(_this, window);
 +}
 +
@@ -696,7 +718,7 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +    if (window->title)
 +        SDL_strlcpy(vdata->window_title, window->title, sizeof(vdata->window_title));
 +    if (!RISCOS_IsWindowed(vdata) || vdata->wimp_sdl_window != window)
-+        return;
+         return;
 +
 +    /* Redraw the title bar (RISC OS 3.8+ form of Wimp_ForceRedraw). */
 +    regs.r[0] = vdata->wimp_window;
@@ -729,11 +751,11 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +        vdata->has_caret = SDL_FALSE;
 +        /* Make sure the pointer is visible again on the desktop. */
 +        _kernel_osbyte(106, 1, 0);
-+    }
-+
+     }
+ 
 +    if (!driverdata)
 +        return;
- 
++
      SDL_free(driverdata);
      window->driverdata = NULL;
  }
@@ -785,6 +807,47 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +    return (d && d->render_w) ? SDL_TRUE : SDL_FALSE;
 +}
 +
++/* 2026: after a mode change, move the desktop window back onto the
++   screen if any of it (title bar and all) is now off it, the top left
++   first: going from a big desktop to a smaller one left it out of reach.
++   At the first null event after the change (from SDL_riscosevents.c): the
++   Wimp's own Open_Window_Requests for the new mode come after
++   Message_ModeChange and would put it back. */
++void
++RISCOS_WimpKeepOnScreen(_THIS)
++{
++    SDL_VideoData *vdata = (SDL_VideoData *) _this->driverdata;
++    int xeig = RISCOS_WimpReadEig(4), yeig = RISCOS_WimpReadEig(5);
++    int scr_w = RISCOS_WimpScreenSize(11) << xeig, scr_h = RISCOS_WimpScreenSize(12) << yeig;
++    RISCOS_WindowState state;
++    struct { int window; RISCOS_Box box; } outline;
++    _kernel_swi_regs regs;
++    int dx = 0, dy = 0;
++
++    state.open.window = vdata->wimp_window;
++    regs.r[1] = (int)&state;
++    if (_kernel_swi(Wimp_GetWindowState, &regs, &regs) != NULL)
++        return;
++    outline.window = vdata->wimp_window;
++    regs.r[1] = (int)&outline;
++    if (_kernel_swi(Wimp_GetWindowOutline, &regs, &regs) != NULL)
++        return;
++    if (outline.box.x1 > scr_w)
++        dx = scr_w - outline.box.x1;
++    if (outline.box.x0 + dx < 0)
++        dx = -outline.box.x0;
++    if (outline.box.y0 < 0)
++        dy = -outline.box.y0;
++    if (outline.box.y1 + dy > scr_h)
++        dy = scr_h - outline.box.y1;
++    if (dx || dy) {
++        RISCOS_WimpOpenAt(vdata->wimp_window, state.open.visible.x0 + dx, state.open.visible.y1 + dy,
++                          state.open.visible.x1 - state.open.visible.x0,
++                          state.open.visible.y1 - state.open.visible.y0);
++        vdata->rel_discard = SDL_TRUE;     /* the middle moved: not a move */
++    }
++}
++
 +/* 2026: see SDL_riscoswindow.h. A desktop window is fitted to the new
 +   mode's OS units per pixel (and window scale), so the picture and the
 +   mouse stay right across a change between 90 and 180 dpi. A full window
@@ -805,6 +868,8 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +        return;
 +    if (!vdata->full_window) {
 +        RISCOS_WimpFitWindow(_this, window);
++        if (!(window->flags & SDL_WINDOW_HIDDEN))
++            vdata->keep_on_screen = SDL_TRUE;
 +        return;
 +    }
 +    d = (SDL_WindowData *) window->driverdata;

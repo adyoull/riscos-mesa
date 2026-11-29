@@ -1,7 +1,7 @@
 diff --git src/video/riscos/SDL_riscoswindow.h src/video/riscos/SDL_riscoswindow.h
 --- src/video/riscos/SDL_riscoswindow.h
 +++ src/video/riscos/SDL_riscoswindow.h
-@@ -30,10 +30,81 @@ typedef struct
+@@ -30,10 +30,83 @@ typedef struct
      SDL_Window *window;
      sprite_area *fb_area;
      sprite_header *fb_sprite;
@@ -60,6 +60,7 @@ diff --git src/video/riscos/SDL_riscoswindow.h src/video/riscos/SDL_riscoswindow
 +/* 2026: the desktop's mode changed: the desktop window is fitted to it (a
 +   full window to the new screen size) */
 +extern void RISCOS_WindowModeChanged(_THIS);
++extern void RISCOS_WimpKeepOnScreen(_THIS);
 +/* 2026: keep the pointer off the screen's bottom edge while it is over a
 +   full window (so the icon bar's "bring to front automatically" doesn't
 +   fire over the game), or give it the whole screen again; and how many
@@ -80,6 +81,7 @@ diff --git src/video/riscos/SDL_riscoswindow.h src/video/riscos/SDL_riscoswindow
 +extern void RISCOS_WimpQuit(_THIS);
 +/* 2026: the program's name, from its application directory (see window.c) */
 +extern const char *RISCOS_AppName(void);
++extern const char *RISCOS_AppDir(void);
  extern SDL_bool RISCOS_GetWindowWMInfo(_THIS, SDL_Window * window,
                                      struct SDL_SysWMinfo *info);
  
