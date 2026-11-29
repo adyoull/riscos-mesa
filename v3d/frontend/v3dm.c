@@ -466,6 +466,23 @@ static struct pipe_screen *create_v3d(int fd, struct pipe_screen_config *config)
     return v3d_screen_create(fd, config, NULL);
 }
 
+/* Touch KB of stack below the caller, so the stack has grown (on RISC OS,
+   by ARMEABISupport's abort handler) before RESERVE NOW claims its pages.
+   On the Pi with V3DRender 0.49, a program whose stack first needed a new
+   page just after a RESERVE NOW that had to claim fresh pages died with
+   "ARMEABISupport could not handle an abort" (4 of 4 runs right after
+   *V3DRender pool 0; 0 of 4 with 64 KB touched first). Until the cause is
+   found: V3DM$ReserveStack <KB>, default 64, 0 off. */
+static void __attribute__((noinline)) v3dm_touch_stack(long kb)
+{
+    volatile char page[4096];
+    page[0] = 0;
+    page[sizeof page - 1] = 0;
+    if (kb > 4)
+        v3dm_touch_stack(kb - 4);
+    page[1] = 0;                /* not a tail call: each 4 KB stays */
+}
+
 static const struct {
     const char *name;
     struct pipe_screen *(*create)(int fd, struct pipe_screen_config *config);
@@ -525,7 +542,11 @@ int v3dm_init(void)
             v = getenv(name = "V3DM$Reserve");
         long mb = v ? strtol(v, NULL, 10) : 0;
         if (mb > 0) {
+            const char *sv = getenv("V3DM$ReserveStack");
+            long skb = sv ? strtol(sv, NULL, 10) : 64;
             struct drm_riscos_reserve r;
+            if (skb > 0)
+                v3dm_touch_stack(skb > 1024 ? 1024 : skb);
             int e;
             memset(&r, 0, sizeof r);
             r.bytes = (uint64_t) (mb > 1024 ? 1024 : mb) << 20;
