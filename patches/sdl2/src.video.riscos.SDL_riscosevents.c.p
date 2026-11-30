@@ -749,7 +749,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +765,668 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +765,671 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -1271,14 +1271,17 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +   and vsyncsnd lost 16%). So while SDL's audio is open, or with
 +   SDL_RISCOS_WAIT_THREADS "1" ("0": never), the wait is spent in short
 +   sleeps, which let our threads run, with a Wimp_Poll before each so the
-+   other tasks still get a turn every 2 ms or so. */
++   other tasks still get a turn every 2 ms or so.
++   Measured on a Pi 4 with vsyncsnd (vsync and sound on): 20.3.5-26 35.3
++   fps; with EGL's user-mode vsync wait and no double pacing (below and in
++   SDL_riscosopengl.c) 39.5 fps, against 40-41 with no sound; these sleeps
++   on top gave 37.6-38.8. So they're off unless SDL_RISCOS_WAIT_THREADS is
++   "1", for a program whose threads still starve. */
 +static SDL_bool
 +RISCOS_WaitForThreads(void)
 +{
 +    const char *hint = SDL_GetHint("SDL_RISCOS_WAIT_THREADS");
-+    if (hint && *hint)
-+        return *hint != '0' ? SDL_TRUE : SDL_FALSE;
-+    return SDL_WasInit(SDL_INIT_AUDIO) ? SDL_TRUE : SDL_FALSE;
++    return hint && *hint && *hint != '0' ? SDL_TRUE : SDL_FALSE;
 +}
 +
 +SDL_bool

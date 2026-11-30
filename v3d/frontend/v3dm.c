@@ -32,6 +32,7 @@
 #include "util/u_inlines.h"
 #include "util/u_memory.h"
 #include "util/simple_mtx.h"
+#include "util/hash_table.h"
 #include "util/xmlconfig.h"
 #include "v3d/v3d_screen.h"
 #include "broadcom/common/v3d_limits.h"
@@ -46,6 +47,8 @@
 #include "drm-uapi/drm_fourcc.h"
 #include "frontend/winsys_handle.h"
 #include "main/errors.h"
+#include "main/context.h"
+#include "state_tracker/st_cb_bitmap.h"
 #include "drm_riscos.h"
 #include "v3dm.h"
 
@@ -1121,11 +1124,26 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
    Then the frame's jobs are submitted, so the GPU draws it while the swap
    waits for the vsync, rather than from when it's shown (V3DM$LateFlush:
    as before, to compare). */
+/* Drawing Mesa has kept back to send later: immediate-mode vertices
+   (glBegin/glEnd, kept in the vbo module's buffer until something flushes
+   it) and glBitmap's cache. Sent now, into the frame being ended, before
+   the colour buffers change places or the depth buffer is dropped: with
+   overlapped frames they were drawn into the next frame's buffer instead,
+   and a program drawing with glBegin showed only its glClear (David
+   Sharp's vsyncsnd; 20.3.5-25 to -27test7). */
+static void flush_kept_drawing(v3dm_context *c)
+{
+    struct gl_context *ctx = c->st->ctx;
+    FLUSH_VERTICES(ctx, 0, 0);
+    st_flush_bitmap_cache(c->st);
+}
+
 void v3dm_end_frame(v3dm_context *c)
 {
     struct pipe_context *pipe;
     if (!c || !c->fb)
         return;
+    flush_kept_drawing(c);
     pipe = c->st->pipe;
     if (!dev.keep_depth && pipe->invalidate_resource && c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL])
         pipe->invalidate_resource(pipe, c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
@@ -1152,6 +1170,7 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
         return;
     b = c->fb;
     pipe = c->st->pipe;
+    flush_kept_drawing(c);
     if (!(overlap && dev.overlap && b->tiled && !dev.late_flush && b->textures[b->main])) {
         if (b->rotated) {
             /* not overlapped any more: the newest finished frame was
@@ -1175,6 +1194,17 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
     }
     if (!dev.keep_depth && pipe->invalidate_resource && b->textures[ST_ATTACHMENT_DEPTH_STENCIL])
         pipe->invalidate_resource(pipe, b->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
+    if (dev.trace && dev.kind == KIND_V3D) {
+        /* each job not yet submitted: the colour buffer it draws into */
+        struct v3d_context *v3d = v3d_context(pipe);
+        hash_table_foreach(v3d->jobs, entry) {
+            struct v3d_job *job = entry->data;
+            fprintf(stderr, "v3dm:   job %p: colour %p, depth %p, %u draws, clear %x/%x%s\n", (void *) job,
+                    (void *) job->key.cbufs[0].texture, (void *) job->key.zsbuf.texture,
+                    (unsigned) job->draw_calls_queued, (unsigned) job->clear_tlb, (unsigned) job->clear_draw,
+                    job->needs_flush ? ", needs flush" : "");
+        }
+    }
     if (c->unflushed) {                 /* the frame before wasn't presented: now it's due */
         st_context_flush(c->st, 0, NULL, NULL, NULL);
         c->unflushed = 0;
@@ -1243,6 +1273,7 @@ int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int s
     dst = c->fb->textures[c->fb->main];
     if (!dst)
         return -1;
+    flush_kept_drawing(c);              /* (the panel goes on top of it) */
     pipe = c->st->pipe;
     if (!c->overlay || (int) c->overlay->width0 != width || (int) c->overlay->height0 != height) {
         struct pipe_resource t;
