@@ -388,7 +388,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
          struct v3d_bo *spill_bo;
          int spill_size_per_thread;
  };
-@@ -360,6 +373,14 @@
+@@ -360,6 +373,23 @@
   */
  struct v3d_job {
          struct v3d_context *v3d;
@@ -399,11 +399,20 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
 +        /* riscos-mesa: BOs added lately (v3d_job_add_bo), by address: most
 +         * draws add the same few, and the set's hash lookup cost more */
 +        struct v3d_bo *riscos_recent_bos[16];
++        /* riscos-mesa: V3DM$Why 2: what the job's draws sampled and how
++         * many blended (v3dx_draw.c), printed at submit */
++        struct {
++                const void *rsc;        /* only compared, never followed */
++                uint16_t w, h;
++                uint16_t format;
++                uint8_t tiling, samples, levels, imported;
++        } riscos_tex[8];
++        uint32_t riscos_ntex, riscos_blended, riscos_verts;
 +#endif
          struct v3d_cl bcl;
          struct v3d_cl rcl;
          struct v3d_cl indirect;
-@@ -830,6 +851,20 @@
+@@ -830,6 +860,20 @@
  void v3d_job_add_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_add_tf_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job);
@@ -477,7 +486,15 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  #include "v3d_context.h"
  /* The OQ/semaphore packets are the same across V3D versions. */
  #define V3D_VERSION 42
-@@ -120,9 +122,19 @@
+@@ -37,6 +39,7 @@
+ #include "util/perf/cpu_trace.h"
+ #include "util/ralloc.h"
+ #include "util/set.h"
++#include "util/format/u_format.h"
+ #include "broadcom/clif/clif_dump.h"
+ 
+ void
+@@ -120,9 +123,19 @@
          if (!bo)
                  return;
  
@@ -497,7 +514,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          v3d_bo_reference(bo);
          _mesa_set_add(job->bos, bo);
          job->referenced_size += bo->size;
-@@ -157,6 +169,7 @@
+@@ -157,6 +170,7 @@
  v3d_flush_jobs_using_bo(struct v3d_context *v3d, struct v3d_bo *bo)
  {
          MESA_TRACE_FUNC();
@@ -505,7 +522,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          hash_table_foreach(v3d->jobs, entry) {
                  struct v3d_job *job = entry->data;
-@@ -196,6 +209,7 @@
+@@ -196,6 +210,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -513,7 +530,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct hash_entry *entry = _mesa_hash_table_search(v3d->write_jobs,
                                                             prsc);
          if (!entry)
-@@ -250,6 +264,7 @@
+@@ -250,6 +265,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -521,7 +538,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct v3d_resource *rsc = v3d_resource(prsc);
  
          /* We only need to force the flush on TF writes, which is the only
-@@ -622,6 +637,33 @@
+@@ -622,6 +638,74 @@
  /**
   * Submits the job to the kernel and then reinitializes it.
   */
@@ -540,8 +557,10 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 +v3d_riscos_print_why(struct v3d_job *job, void *caller)
 +{
 +        static int on = -1;
-+        if (on < 0)
-+                on = getenv("V3DM$Why") != NULL;
++        if (on < 0) {
++                const char *v = getenv("V3DM$Why");
++                on = v ? (atoi(v) >= 2 ? 2 : 1) : 0;
++        }
 +        if (!on)
 +                return;
 +        fprintf(stderr, "v3d: job %ux%u submitted: %s (from %+ld), by %+ld\n",
@@ -549,13 +568,52 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 +                v3d_riscos_why.why ? v3d_riscos_why.why : "directly",
 +                v3d_riscos_why.why ? (long) ((char *) v3d_riscos_why.from - (char *) v3d_job_submit) : 0L,
 +                (long) ((char *) caller - (char *) v3d_job_submit));
++        if (on < 2)
++                return;
++        /* V3DM$Why 2: what the job draws into and samples. Tiling: 0 raster,
++           1 lineartile, 2/3 ublinear, 4 UIF no XOR, 5 UIF XOR, R raster
++           (not tiled at all) */
++        char line[512];
++        int n = snprintf(line, sizeof line,
++                "v3d:   %u draws (%u blended, %u vertices), tiles %ux%u of %ux%u%s%s, "
++                "load %x store %x clear %x/%x invalidated %x, BOs %u KB",
++                job->draw_calls_queued, job->riscos_blended, job->riscos_verts,
++                job->tile_desc.draw_x, job->tile_desc.draw_y,
++                job->tile_desc.width, job->tile_desc.height,
++                job->msaa ? ", 4x MSAA" : "", job->double_buffer ? ", double-buffered" : "",
++                job->load, job->store, job->clear_tlb, job->clear_draw,
++                job->invalidated_load, job->referenced_size / 1024);
++        for (unsigned i = 0; i < job->nr_cbufs && n < (int) sizeof line; i++) {
++                struct pipe_resource *r = job->cbufs[i].texture;
++                if (!r)
++                        continue;
++                struct v3d_resource *rs = v3d_resource(r);
++                n += snprintf(line + n, sizeof line - n, "; colour %ux%u %s %s%c samples %u",
++                        r->width0, r->height0, util_format_short_name(r->format),
++                        rs->tiled ? "tiling " : "raster",
++                        rs->tiled ? '0' + rs->slices[0].tiling : ' ',
++                        r->nr_samples);
++        }
++        if (job->zsbuf.texture && n < (int) sizeof line)
++                n += snprintf(line + n, sizeof line - n, "; depth %s samples %u",
++                        util_format_short_name(job->zsbuf.texture->format),
++                        job->zsbuf.texture->nr_samples);
++        fprintf(stderr, "%s\n", line);
++        for (unsigned i = 0; i < job->riscos_ntex; i++)
++                fprintf(stderr, "v3d:   sampled %ux%u %s %s%c, %u levels, samples %u%s\n",
++                        job->riscos_tex[i].w, job->riscos_tex[i].h,
++                        util_format_short_name(job->riscos_tex[i].format),
++                        job->riscos_tex[i].tiling == 0xff ? "raster" : "tiling ",
++                        job->riscos_tex[i].tiling == 0xff ? ' ' : '0' + job->riscos_tex[i].tiling,
++                        job->riscos_tex[i].levels, job->riscos_tex[i].samples,
++                        job->riscos_tex[i].imported ? ", imported/shared memory" : "");
 +}
 +#endif
 +
  void
  v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
  {
-@@ -632,6 +674,9 @@
+@@ -632,6 +716,9 @@
  
          if (!job->needs_flush)
                  goto done;
@@ -565,7 +623,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          /* The GL_PRIMITIVES_GENERATED query is included with
           * OES_geometry_shader.
-@@ -660,7 +705,11 @@
+@@ -660,7 +747,11 @@
                  } else {
                     job->submit.in_sync_bcl = v3d->in_syncobj;
                  }
@@ -577,7 +635,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
                  v3d->in_fence_fd = -1;
          } else {
                  /* While the RCL will implicitly depend on the last RCL to have
-@@ -708,6 +757,11 @@
+@@ -708,6 +799,11 @@
  
          v3d_clif_dump(v3d, job);
  
@@ -1012,7 +1070,48 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.h b/src/gallium/drivers/v3d/v3d_s
 diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
 --- a/src/gallium/drivers/v3d/v3dx_draw.c
 +++ b/src/gallium/drivers/v3d/v3dx_draw.c
-@@ -1577,6 +1577,11 @@
+@@ -1388,6 +1388,40 @@
+         job->draw_calls_queued++;
+         if (v3d->streamout.num_targets)
+            job->tf_draw_calls_queued++;
++#ifdef __riscos__
++        /* riscos-mesa: V3DM$Why 2 lists what each job sampled */
++        {
++                struct v3d_texture_stateobj *t = &v3d->tex[MESA_SHADER_FRAGMENT];
++                for (unsigned i = 0; i < t->num_textures; i++) {
++                        struct pipe_sampler_view *v = t->textures[i];
++                        if (!v || !v->texture)
++                                continue;
++                        /* the resource sampled: the shadow, if there is one */
++                        struct pipe_resource *r = v3d_sampler_view(v)->texture;
++                        if (!r)
++                                r = v->texture;
++                        unsigned k;
++                        for (k = 0; k < job->riscos_ntex; k++)
++                                if (job->riscos_tex[k].rsc == r)
++                                        break;
++                        if (k == job->riscos_ntex && k < ARRAY_SIZE(job->riscos_tex)) {
++                                struct v3d_resource *rs = v3d_resource(r);
++                                job->riscos_tex[k].rsc = r;
++                                job->riscos_tex[k].w = r->width0;
++                                job->riscos_tex[k].h = r->height0;
++                                job->riscos_tex[k].format = r->format;
++                                job->riscos_tex[k].tiling = rs->tiled ? rs->slices[0].tiling : 0xff;
++                                job->riscos_tex[k].samples = r->nr_samples;
++                                job->riscos_tex[k].levels = r->last_level + 1;
++                                job->riscos_tex[k].imported = rs->bo && !rs->bo->private;
++                                job->riscos_ntex++;
++                        }
++                }
++                if (v3d->blend && v3d->blend->base.rt[0].blend_enable)
++                        job->riscos_blended++;
++                job->riscos_verts += draws[0].count;
++        }
++#endif
+ 
+         /* Increment the TF offsets by how many verts we wrote.
+          *
+@@ -1577,6 +1611,11 @@
  
          v3d->last_perfmon = v3d->active_perfmon;
  

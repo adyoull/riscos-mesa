@@ -6,6 +6,7 @@
    -lEGL -lOSMesa -lMesaGPU -lpthread; ctxbench [results file].
    Copyright (c) 2026 Andrew Youll. MIT licence. */
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -19,6 +20,18 @@ static EGLContext ctx_a, ctx_b;
 static EGLSurface pb_a, pb_b;
 static volatile int worker_run, worker_ready;
 static FILE *out;
+static volatile int spin_run;
+static volatile unsigned long spin_count;
+
+/* a thread with CPU work and no GL: how much of the core it gets while
+   the main thread waits for the GPU (V3DM$WaitSlice) */
+static void *spinner(void *arg)
+{
+    (void) arg;
+    while (spin_run)
+        spin_count++;
+    return NULL;
+}
 
 static double now_us(void)
 {
@@ -227,6 +240,28 @@ int main(int argc, char **argv)
         }
         fprintf(out, "tile then EGL fence: create %.1f us, server wait %.1f us, client wait %.1f us\n",
                 cs / 200, sw / 200, cw / 200);
+    }
+
+    {
+        /* the spinner alone for 1 s, then during 50 GPU-bound frames */
+        pthread_t sp;
+        unsigned long c0;
+        double alone, during, ms;
+        spin_run = 1;
+        pthread_create(&sp, NULL, spinner, NULL);
+        t0 = now_us();
+        c0 = spin_count;
+        while (now_us() - t0 < 1000000)
+            sched_yield();
+        alone = (spin_count - c0) / ((now_us() - t0) / 1e6);
+        t0 = now_us();
+        c0 = spin_count;
+        ms = comp_frames_ms(50);
+        during = (spin_count - c0) / ((now_us() - t0) / 1e6);
+        spin_run = 0;
+        pthread_join(sp, NULL);
+        fprintf(out, "another thread's CPU work while frames wait for the GPU (%.2f ms a frame): "
+                "%.0f%% of its rate with the main thread idle\n", ms, alone > 0 ? 100 * during / alone : 0);
     }
 
     worker_run = 1;

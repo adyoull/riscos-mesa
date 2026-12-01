@@ -39,6 +39,8 @@
 #include <stdio.h>
 #include "xf86drm.h"
 #include "drm-uapi/v3d_drm.h"   /* (V3DM$Stats: CREATE_BO sizes) */
+#include "drm-uapi/vc4_drm.h"   /* (waits in slices) */
+#include "drm-uapi/etnaviv_drm.h"
 #include "drm_riscos.h"
 #include "drm_riscos_fake.h"
 #include "drm_riscos_dump.h"
@@ -593,6 +595,149 @@ int drm_riscos_memory_present(const void *p, size_t n, uintptr_t *missing)
 
 /* ---- the call ---- */
 
+/* ---- GPU waits in slices (V3DM$WaitSlice) ----
+
+   The GPU modules wait for the GPU inside their SWI (SVC mode, the core
+   asleep), and RISC OS runs callbacks, so UnixLib's thread switches and
+   the Wimp's, only on the way back to user mode: a program's other
+   threads wait as long as the GPU does. So long waits are made as short
+   ones, one after another, each ending in user mode, where a switch due
+   is taken. Each module's waits are passed as it takes them:
+   - absolute on the modules' clock (OS_ReadMonotonicTime * 10,000,000 ns:
+     v3d's SYNCOBJ_WAIT, etnaviv's WAIT_FENCE, GEM_WAIT and GEM_CPU_PREP):
+     a slice ends at the next centisecond, when UnixLib's ticker would
+     switch threads anyway;
+   - relative (v3d's WAIT_BO, vc4's WAIT_SEQNO and WAIT_BO): slices of
+     V3DM$WaitSlice ms (2 by default), the time left counted down as the
+     modules do.
+   V3DM$WaitSlice 0 waits in one go, as before. A wait is one request to
+   V3DM$Stats and V3DM$Trace, however many slices it took. */
+
+static int wait_slice_ms = -1;
+
+static int64_t clock_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static int64_t module_cs_ns(void)
+{
+    unsigned int cs = 0;
+    _swix(OS_ReadMonotonicTime, _OUT(0), &cs);
+    return (int64_t) cs * 10000000;
+}
+
+static int is_timeout(int r)
+{
+    return r == -62 || r == -110;       /* ETIME, ETIMEDOUT (Linux's) */
+}
+
+static _kernel_oserror *module_ioctl(int fd, unsigned long request, void *arg, int *r)
+{
+    return _swix(device.ioctl_swi, _INR(0, 2) | _OUT(0), fd, request, arg, r);
+}
+
+/* an absolute deadline (ns on the modules' clock) at *dl: slices to the
+   next centisecond */
+static _kernel_oserror *wait_absolute(int fd, unsigned long request, void *arg, int64_t *dl, int *r)
+{
+    int64_t deadline = *dl;
+    _kernel_oserror *e;
+    for (;;) {
+        int64_t next = module_cs_ns() + 10000000;
+        if (deadline <= next)
+            break;
+        *dl = next;
+        e = module_ioctl(fd, request, arg, r);
+        *dl = deadline;
+        if (e || !is_timeout(*r))
+            return e;
+    }
+    return module_ioctl(fd, request, arg, r);
+}
+
+/* a relative timeout (ns) at *t, counted down: what is left is put back,
+   as the modules do */
+static _kernel_oserror *wait_relative(int fd, unsigned long request, void *arg, uint64_t *t, int *r)
+{
+    uint64_t slice = (uint64_t) wait_slice_ms * 1000000, left = *t, used;
+    int64_t start = clock_ns();
+    _kernel_oserror *e;
+    for (;;) {
+        used = (uint64_t) (clock_ns() - start);
+        if (left - (used < left ? used : left) <= slice) {
+            *t = used < left ? left - used : 0;
+            return module_ioctl(fd, request, arg, r);
+        }
+        *t = slice;
+        e = module_ioctl(fd, request, arg, r);
+        if (e || !is_timeout(*r)) {
+            used = (uint64_t) (clock_ns() - start);
+            *t = used < left ? left - used : 0;
+            return e;
+        }
+    }
+}
+
+static _kernel_oserror *ioctl_maybe_sliced(int fd, unsigned long request, void *arg, int *r)
+{
+    if (wait_slice_ms < 0) {
+        const char *v = getenv("V3DM$WaitSlice");
+        wait_slice_ms = v ? atoi(v) : 2;
+        if (wait_slice_ms < 0)
+            wait_slice_ms = 0;
+    }
+    if (wait_slice_ms) {
+        const char *n = device.name;
+        if (request == DRM_IOCTL_SYNCOBJ_WAIT) {
+            struct drm_syncobj_wait *a = arg;
+            return wait_absolute(fd, request, arg, (int64_t *) &a->timeout_nsec, r);
+        }
+        if (!strcmp(n, "v3d") && request == DRM_IOCTL_V3D_WAIT_BO)
+            return wait_relative(fd, request, arg, (uint64_t *) &((struct drm_v3d_wait_bo *) arg)->timeout_ns, r);
+        if (!strcmp(n, "vc4") && request == DRM_IOCTL_VC4_WAIT_SEQNO)
+            return wait_relative(fd, request, arg, (uint64_t *) &((struct drm_vc4_wait_seqno *) arg)->timeout_ns, r);
+        if (!strcmp(n, "vc4") && request == DRM_IOCTL_VC4_WAIT_BO)
+            return wait_relative(fd, request, arg, (uint64_t *) &((struct drm_vc4_wait_bo *) arg)->timeout_ns, r);
+        if (!strcmp(n, "etnaviv")) {
+            struct drm_etnaviv_timespec *ts = NULL;
+            if (request == DRM_IOCTL_ETNAVIV_WAIT_FENCE) {
+                struct drm_etnaviv_wait_fence *a = arg;
+                if (!(a->flags & ETNA_WAIT_NONBLOCK))
+                    ts = &a->timeout;
+            } else if (request == DRM_IOCTL_ETNAVIV_GEM_WAIT) {
+                struct drm_etnaviv_gem_wait *a = arg;
+                if (!(a->flags & ETNA_WAIT_NONBLOCK))
+                    ts = &a->timeout;
+            } else if (request == DRM_IOCTL_ETNAVIV_GEM_CPU_PREP) {
+                ts = &((struct drm_etnaviv_gem_cpu_prep *) arg)->timeout;
+            }
+            if (ts) {
+                int64_t dl = ts->tv_sec > INT64_MAX / 1000000000 - 1 ? INT64_MAX
+                             : ts->tv_sec * 1000000000 + ts->tv_nsec;
+                struct drm_etnaviv_timespec keep = *ts;
+                _kernel_oserror *e;
+                int64_t deadline = dl;
+                for (;;) {
+                    int64_t next = module_cs_ns() + 10000000;
+                    if (deadline <= next)
+                        break;
+                    ts->tv_sec = next / 1000000000;
+                    ts->tv_nsec = next % 1000000000;
+                    e = module_ioctl(fd, request, arg, r);
+                    *ts = keep;
+                    if (e || !is_timeout(*r))
+                        return e;
+                }
+                return module_ioctl(fd, request, arg, r);
+            }
+        }
+    }
+    return module_ioctl(fd, request, arg, r);
+}
+
 int drmIoctl(int fd, unsigned long request, void *arg)
 {
     int r = 0;
@@ -612,7 +757,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     else if (!device.ioctl_swi)
         r = -ENODEV;
     else
-        e = _swix(device.ioctl_swi, _INR(0, 2) | _OUT(0), fd, request, arg, &r);
+        e = ioctl_maybe_sliced(fd, request, arg, &r);
     if (!e)
         drm_riscos_dump_after(request, arg, r);
     if (stats)
