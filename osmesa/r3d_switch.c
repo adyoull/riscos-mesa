@@ -457,6 +457,14 @@ void r3d_swap_end(void)
         gpu->swap_end(cur->c);
 }
 
+void (*r3d_gpu_get_proc(const char *name))(void)
+{
+    decide();
+    if (!gpu || gpu->version < 6 || !name)
+        return NULL;
+    return gpu->get_proc(name);
+}
+
 int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y)
 {
     decide();

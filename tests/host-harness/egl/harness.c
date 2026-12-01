@@ -117,6 +117,12 @@ static void test_basics(void)
     CHECK(eglGetProcAddress("eglRedrawWindowRISCOS") ==
           (__eglMustCastToProperFunctionPointerType) eglRedrawWindowRISCOS, "GetProcAddress RISC OS ext");
     CHECK(eglGetProcAddress("eglNoSuchThing") == NULL, "unknown egl function");
+    {
+        extern void fake_gpu_clear_tex_image_ext(void);
+        CHECK(eglGetProcAddress("glClearTexImageEXT") == (void *) fake_gpu_clear_tex_image_ext,
+              "a function only Mesa 26 has: the GPU library's");
+        CHECK(eglGetProcAddress("glNoSuchThingEXT") == NULL, "unknown gl function");
+    }
 }
 
 static void test_pbuffer(void)

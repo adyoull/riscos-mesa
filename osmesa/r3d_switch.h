@@ -84,5 +84,10 @@ void r3d_swap_end(void);
    one before 10: the caller draws it in memory if the frame is read
    back) */
 int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y);
+/* (GPU library 6) a GL function of the GPU library's by name, including
+   those Mesa 20.3.5 has no slot for (GL_EXT_clear_texture's
+   glClearTexImageEXT, GL_EXT_multi_draw_indirect's ...): only for a GPU
+   context. NULL: none, or no GPU library */
+void (*r3d_gpu_get_proc(const char *name))(void);
 
 #endif

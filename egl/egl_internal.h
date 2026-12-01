@@ -202,6 +202,7 @@ void r3d_end_frame(void);
 void r3d_end_frame_shown(int overlap);
 void r3d_swap_end(void);
 int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y);
+void (*r3d_gpu_get_proc(const char *name))(void);
 int r3d_can_share(void);
 struct r3d_context *r3d_create_shared(int api, int major, int minor, struct r3d_context *share);
 int r3d_can_image(void);

@@ -879,6 +879,12 @@ void r3d_swap_end(void) { fake_r3d_swap_ends++; }
 /* GPU library 10: RISC3D's stats panel copied onto the GPU's frame
    (fake_r3d_overlay_ok: taken; the count of calls) */
 int fake_r3d_overlay_ok, fake_r3d_overlays;
+/* GPU library 6: a function only Mesa 26 has (GL_EXT_clear_texture's) */
+void fake_gpu_clear_tex_image_ext(void) {}
+void (*r3d_gpu_get_proc(const char *name))(void)
+{
+    return name && !strcmp(name, "glClearTexImageEXT") ? fake_gpu_clear_tex_image_ext : NULL;
+}
 int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y)
 {
     (void) rgba; (void) width; (void) height; (void) stride; (void) serial; (void) x; (void) y;
