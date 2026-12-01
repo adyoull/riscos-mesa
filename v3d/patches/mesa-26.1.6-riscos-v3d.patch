@@ -706,7 +706,7 @@ diff -ruN a/src/mesa/glapi/glapi/glapi.h b/src/mesa/glapi/glapi/glapi.h
 diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/core.c
 --- a/src/mesa/glapi/shared-glapi/core.c
 +++ b/src/mesa/glapi/shared-glapi/core.c
-@@ -148,9 +148,55 @@
+@@ -148,9 +148,105 @@
  #endif /* defined(_GLAPI_ENTRY_ARCH_TLS_H) */
  
  /* Current dispatch and current context variables */
@@ -748,34 +748,89 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
 +   }
 +}
 +
++/* (20.3.5-27) A slot per drawing thread (up to RISCOS_SLOTS), found by
++ * pthread_self: every GL call reads the dispatch, and Mesa reads the
++ * context, and UnixLib's pthread_getspecific walks the thread's list of
++ * keys when the last one asked for was another (as it is, these two
++ * alternating with libOSMesa's own): a GL call cost 175 ns with two
++ * threads drawing against 55 ns with one. A thread writes only its own
++ * slot's values; slots are added under the lock and never removed (a
++ * thread that ends has made no context current: EGL releases it). The
++ * keys stay the record, for threads past the slots. */
++#define RISCOS_SLOTS 16
++static struct riscos_slot {
++   pthread_t thread;
++   struct _glapi_table *dispatch;
++   void *context;
++} riscos_slots[RISCOS_SLOTS];
++static volatile int riscos_nslots;
++static pthread_mutex_t riscos_slots_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static inline struct riscos_slot *
++riscos_slot_find(pthread_t self)
++{
++   int i, n = riscos_nslots;
++   for (i = 0; i < n; i++)
++      if (pthread_equal(riscos_slots[i].thread, self))
++         return &riscos_slots[i];
++   return NULL;
++}
++
++static struct riscos_slot *
++riscos_slot_mine(void)
++{
++   pthread_t self = pthread_self();
++   struct riscos_slot *s = riscos_slot_find(self);
++   if (s)
++      return s;
++   pthread_mutex_lock(&riscos_slots_lock);
++   s = riscos_slot_find(self);
++   if (!s && riscos_nslots < RISCOS_SLOTS) {
++      s = &riscos_slots[riscos_nslots];
++      s->thread = self;
++      s->dispatch = pthread_getspecific(riscos_dispatch_key);
++      s->context = pthread_getspecific(riscos_context_key);
++      riscos_nslots = riscos_nslots + 1;   /* (after the slot is filled) */
++   }
++   pthread_mutex_unlock(&riscos_slots_lock);
++   return s;
++}
++
 +struct _glapi_table *
 +_mesa_glapi_riscos_dispatch(void)
 +{
-+   struct _glapi_table *t = pthread_getspecific(riscos_dispatch_key);
++   struct riscos_slot *s = riscos_slot_find(pthread_self());
++   struct _glapi_table *t = s ? s->dispatch : pthread_getspecific(riscos_dispatch_key);
 +   return t ? t : (struct _glapi_table *)table_noop_array;
 +}
 +
 +void *
 +_mesa_glapi_riscos_context(void)
 +{
-+   return pthread_getspecific(riscos_context_key);
++   struct riscos_slot *s = riscos_slot_find(pthread_self());
++   return s ? s->context : pthread_getspecific(riscos_context_key);
 +}
 +#endif
  
  static int
  stub_compare(const void *key, const void *elem)
-@@ -238,6 +284,10 @@
+@@ -238,6 +334,15 @@
  void
  _mesa_glapi_set_context(void *ptr)
  {
 +#ifdef __riscos__
 +   riscos_note_thread(ptr != NULL);
 +   pthread_setspecific(riscos_context_key, ptr);
++   {
++      struct riscos_slot *s = riscos_slot_mine();
++      if (s)
++         s->context = ptr;
++   }
 +#endif
     _mesa_glapi_tls_Context = ptr;
  }
  
-@@ -249,6 +299,10 @@
+@@ -249,6 +354,10 @@
  void *
  _mesa_glapi_get_context(void)
  {
@@ -786,18 +841,23 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
     return _mesa_glapi_tls_Context;
  }
  
-@@ -263,6 +317,10 @@
+@@ -263,6 +372,15 @@
     static once_flag flag = ONCE_FLAG_INIT;
     call_once(&flag, entry_patch_public);
  
 +#ifdef __riscos__
 +   riscos_note_thread(tbl != NULL);
 +   pthread_setspecific(riscos_dispatch_key, tbl);
++   {
++      struct riscos_slot *s = riscos_slot_mine();
++      if (s)
++         s->dispatch = (struct _glapi_table *) tbl;
++   }
 +#endif
     _mesa_glapi_tls_Dispatch =
        tbl ? tbl : (struct _glapi_table *)table_noop_array;
  }
-@@ -273,5 +331,9 @@
+@@ -273,5 +391,9 @@
  struct _glapi_table *
  _mesa_glapi_get_dispatch(void)
  {

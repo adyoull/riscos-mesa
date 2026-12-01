@@ -148,6 +148,21 @@ unsigned riscos_mesa_gpu_glGetError(void)
     return glGetError();
 }
 
+static void *fence_create(void *context)
+{
+    return v3dm_fence_create((v3dm_context *) context);
+}
+
+static int fence_wait(void *fence, unsigned long long timeout_ns)
+{
+    return v3dm_fence_wait(fence, timeout_ns);
+}
+
+static void fence_destroy(void *fence)
+{
+    v3dm_fence_destroy(fence);
+}
+
 static void (*get_proc(const char *name))(void)
 {
     return (void (*)(void)) _mesa_glapi_get_proc_address(name);
@@ -158,6 +173,7 @@ static const struct riscos_mesa_gpu gpu = {
     riscos_mesa_gpu_functions, v3dm_error, draw_into, finish, create_shared,
     image_create, image_destroy, image_target, draw_tiled, present, get_proc, create_format,
     present_scaled, end_frame, end_frame_shown, swap_end, overlay,
+    fence_create, fence_wait, fence_destroy,
 };
 
 __attribute__((visibility("default")))

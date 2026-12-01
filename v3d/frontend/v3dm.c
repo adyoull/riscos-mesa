@@ -1332,6 +1332,31 @@ int v3dm_report_oom(void)
     return n;
 }
 
+void *v3dm_fence_create(v3dm_context *c)
+{
+    struct pipe_fence_handle *f = NULL;
+    if (!c || !dev.screen || !dev.screen->fence_finish || !dev.screen->fence_reference)
+        return NULL;
+    st_context_flush(c->st, 0, &f, NULL, NULL);
+    if (c->fb)
+        c->unflushed = 0;               /* (an overlapped frame's jobs went too) */
+    return f;
+}
+
+int v3dm_fence_wait(void *fence, unsigned long long timeout_ns)
+{
+    if (!fence || !dev.screen)
+        return 1;
+    return dev.screen->fence_finish(dev.screen, NULL, (struct pipe_fence_handle *) fence, timeout_ns) ? 1 : 0;
+}
+
+void v3dm_fence_destroy(void *fence)
+{
+    struct pipe_fence_handle *f = (struct pipe_fence_handle *) fence;
+    if (f && dev.screen)
+        dev.screen->fence_reference(dev.screen, &f, NULL);
+}
+
 int v3dm_finish(v3dm_context *c)
 {
     return c ? fb_finish(c, c->fb) : -1;

@@ -89,5 +89,12 @@ int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigne
    glClearTexImageEXT, GL_EXT_multi_draw_indirect's ...): only for a GPU
    context. NULL: none, or no GPU library */
 void (*r3d_gpu_get_proc(const char *name))(void);
+/* (GPU library 11) a fence after all the current GPU context (this
+   thread's) has drawn, its jobs submitted but not waited for; NULL: none
+   (not a GPU context, or an older library). Waited for from any thread:
+   1 done, 0 timed out (0 ns: just ask). */
+void *r3d_gpu_fence_create(void);
+int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns);
+void r3d_gpu_fence_destroy(void *fence);
 
 #endif

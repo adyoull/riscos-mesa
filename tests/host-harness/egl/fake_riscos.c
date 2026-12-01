@@ -879,6 +879,27 @@ void r3d_swap_end(void) { fake_r3d_swap_ends++; }
 /* GPU library 10: RISC3D's stats panel copied onto the GPU's frame
    (fake_r3d_overlay_ok: taken; the count of calls) */
 int fake_r3d_overlay_ok, fake_r3d_overlays;
+/* GPU library 11: fences. fake_gpu_fence_done: the GPU's work done;
+   counts of fences made, waits (and how long asked) and destroyed */
+int fake_gpu_fence_done = 1, fake_gpu_fences, fake_gpu_fence_waits, fake_gpu_fences_destroyed;
+unsigned long long fake_gpu_fence_last_timeout;
+static int fake_gpu_fence_token;
+void *r3d_gpu_fence_create(void)
+{
+    if (!fake_r3d_on || !fr_cur)
+        return NULL;
+    fake_gpu_fences++;
+    return &fake_gpu_fence_token;
+}
+int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns)
+{
+    (void) fence;
+    fake_gpu_fence_waits++;
+    fake_gpu_fence_last_timeout = timeout_ns;
+    return fake_gpu_fence_done || timeout_ns == ~0ull;
+}
+void r3d_gpu_fence_destroy(void *fence) { (void) fence; fake_gpu_fences_destroyed++; }
+
 /* GPU library 6: a function only Mesa 26 has (GL_EXT_clear_texture's) */
 void fake_gpu_clear_tex_image_ext(void) {}
 void (*r3d_gpu_get_proc(const char *name))(void)

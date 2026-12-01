@@ -2105,6 +2105,54 @@ static void test_surfaceless_and_sync(void)
     eglDestroySurface(dpy, pb);
     eglDestroyContext(dpy, ctx);
     eglDestroyContext(dpy, ctx2);
+
+    {
+        /* (20.3.5-27) a GPU context's fence is the GPU's: made without
+           glFinish, waited for only when asked */
+        extern int fake_r3d_on, fake_r3d_finishes, fake_gpu_fence_done, fake_gpu_fences,
+            fake_gpu_fence_waits, fake_gpu_fences_destroyed;
+        extern unsigned long long fake_gpu_fence_last_timeout;
+        EGLContext g;
+        EGLSurface gpb;
+        EGLSyncKHR gf;
+        int fin, made, waits, gone;
+        eglBindAPI(EGL_OPENGL_ES_API);
+        fake_r3d_on = 1;
+        g = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+        gpb = eglCreatePbufferSurface(dpy, cfg, pa);
+        CHECK(g != EGL_NO_CONTEXT && eglMakeCurrent(dpy, gpb, gpb, g), "GPU context for fences");
+        fin = fake_r3d_finishes; made = fake_gpu_fences; waits = fake_gpu_fence_waits;
+        gone = fake_gpu_fences_destroyed;
+        fake_gpu_fence_done = 0;
+        gf = eglCreateSyncKHR(dpy, EGL_SYNC_FENCE_KHR, NULL);
+        CHECK(gf != EGL_NO_SYNC_KHR && fake_gpu_fences == made + 1 && fake_r3d_finishes == fin,
+              "GPU fence made without a glFinish");
+        CHECK(eglGetSyncAttribKHR(dpy, gf, EGL_SYNC_STATUS_KHR, &v) && v == EGL_UNSIGNALED_KHR &&
+              fake_gpu_fence_last_timeout == 0, "unsignalled while the GPU works (asked, not waited)");
+        CHECK(eglClientWaitSyncKHR(dpy, gf, 0, 1000) == EGL_TIMEOUT_EXPIRED_KHR &&
+              fake_gpu_fence_last_timeout == 1000, "a timed wait passes its timeout on");
+        CHECK(eglClientWaitSyncKHR(dpy, gf, 0, EGL_FOREVER_KHR) == EGL_CONDITION_SATISFIED_KHR &&
+              fake_gpu_fences_destroyed == gone + 1, "wait for ever: satisfied, the GPU fence let go");
+        CHECK(eglGetSyncAttribKHR(dpy, gf, EGL_SYNC_STATUS_KHR, &v) && v == EGL_SIGNALED_KHR,
+              "then signalled");
+        waits = fake_gpu_fence_waits;
+        CHECK(eglClientWaitSyncKHR(dpy, gf, 0, EGL_FOREVER_KHR) == EGL_CONDITION_SATISFIED_KHR &&
+              fake_gpu_fence_waits == waits, "a signalled fence isn't waited for again");
+        CHECK(eglDestroySyncKHR(dpy, gf), "destroy it");
+        gone = fake_gpu_fences_destroyed;
+        gf = eglCreateSyncKHR(dpy, EGL_SYNC_FENCE_KHR, NULL);
+        CHECK(eglWaitSyncKHR(dpy, gf, 0) && eglGetSyncAttribKHR(dpy, gf, EGL_SYNC_STATUS_KHR, &v) &&
+              v == EGL_SIGNALED_KHR, "server wait: done after");
+        gf = eglCreateSyncKHR(dpy, EGL_SYNC_FENCE_KHR, NULL);
+        CHECK(eglDestroySyncKHR(dpy, gf) && fake_gpu_fences_destroyed == gone + 2,
+              "destroyed unsignalled: its GPU fence let go");
+        fake_gpu_fence_done = 1;
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(dpy, gpb);
+        eglDestroyContext(dpy, g);
+        fake_r3d_on = 0;
+        eglBindAPI(EGL_OPENGL_API);
+    }
 }
 
 static void test_damage(void)

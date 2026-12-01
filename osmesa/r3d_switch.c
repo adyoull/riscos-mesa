@@ -457,6 +457,29 @@ void r3d_swap_end(void)
         gpu->swap_end(cur->c);
 }
 
+void *r3d_gpu_fence_create(void)
+{
+    decide();
+    if (!gpu || gpu->version < 11 || !cur)
+        return NULL;
+    return gpu->fence_create(cur->c);
+}
+
+int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns)
+{
+    decide();
+    if (!gpu || gpu->version < 11)
+        return 1;
+    return gpu->fence_wait(fence, timeout_ns);
+}
+
+void r3d_gpu_fence_destroy(void *fence)
+{
+    decide();
+    if (gpu && gpu->version >= 11 && fence)
+        gpu->fence_destroy(fence);
+}
+
 void (*r3d_gpu_get_proc(const char *name))(void)
 {
     decide();

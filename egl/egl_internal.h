@@ -203,6 +203,9 @@ void r3d_end_frame_shown(int overlap);
 void r3d_swap_end(void);
 int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigned serial, int x, int y);
 void (*r3d_gpu_get_proc(const char *name))(void);
+void *r3d_gpu_fence_create(void);
+int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns);
+void r3d_gpu_fence_destroy(void *fence);
 int r3d_can_share(void);
 struct r3d_context *r3d_create_shared(int api, int major, int minor, struct r3d_context *share);
 int r3d_can_image(void);
@@ -320,6 +323,9 @@ typedef struct egl_sync {
     EGLenum type;               /* EGL_SYNC_FENCE_KHR or EGL_SYNC_REUSABLE_KHR */
     EGLint status;              /* EGL_SIGNALED_KHR / EGL_UNSIGNALED_KHR */
     EGLLabelKHR label;
+    void *gpu_fence;            /* a GPU context's fence (GPU library 11), until signalled */
+    int waiters;                /* threads waiting for gpu_fence with EGL's lock released */
+    int destroyed;              /* eglDestroySyncKHR while waited for: the last waiter frees it */
     struct egl_sync *next;
 } egl_sync;
 

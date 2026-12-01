@@ -101,12 +101,57 @@ EGLAPI EGLBoolean EGLAPIENTRY eglUnlockSurfaceKHR(EGLDisplay dpy, EGLSurface sur
 
 /* ------------------------------------------------------------------ */
 /* EGL_KHR_fence_sync, EGL_KHR_reusable_sync, EGL_KHR_wait_sync         */
-/* Rendering is done by the CPU, in order: a fence is signalled as soon as
+/* (20.3.5-27) A fence made in a GPU context (the GPU library, 11 on) is
+   the GPU's own: making it submits the context's work and waits for
+   nothing; eglClientWaitSyncKHR waits for that work only (with EGL's lock
+   released, so the program's other threads go on using EGL), and
+   eglWaitSyncKHR likewise. Before, every fence was a glFinish under the
+   lock, a pbuffer surface read back too, which cost the web browser's
+   GPU tile painting most of its gain.
+   Otherwise rendering is done by the CPU, in order: a fence is signalled as soon as
    it's made (after glFinish). eglClientWaitSyncKHR doesn't wait: on an
    unsignalled reusable sync it returns EGL_TIMEOUT_EXPIRED_KHR at once,
    whatever the timeout. (Another thread could signal it meanwhile; a
    program that relies on that has to poll. Blocking would also stop the
    whole desktop, which is cooperatively multitasked.) */
+
+/* A GPU fence's work done yet? timeout_ns 0: just ask, under the lock;
+   otherwise waited for with EGL's lock released. The sync may be
+   destroyed meanwhile: the last waiter frees it. Its status after. */
+static EGLint sync_update(egl_sync *y, unsigned long long timeout_ns)
+{
+    void *f = y->gpu_fence;
+    int done;
+    if (!f)
+        return y->status;
+    if (!timeout_ns) {
+        done = r3d_gpu_fence_wait(f, 0);
+    } else {
+        y->waiters++;
+        pthread_mutex_unlock(&egl_mutex);
+        done = r3d_gpu_fence_wait(f, timeout_ns);
+        pthread_mutex_lock(&egl_mutex);
+        y->waiters--;
+    }
+    if (done && y->gpu_fence) {
+        r3d_gpu_fence_destroy(y->gpu_fence);
+        y->gpu_fence = NULL;
+        y->status = EGL_SIGNALED_KHR;
+    }
+    return y->status;
+}
+
+static void sync_free(egl_sync *y)
+{
+    if (y->waiters) {
+        y->destroyed = 1;               /* (a waiter frees it) */
+        return;
+    }
+    if (y->gpu_fence)
+        r3d_gpu_fence_destroy(y->gpu_fence);
+    y->magic = 0;
+    free(y);
+}
 
 static egl_sync *get_sync(egl_display *d, EGLSyncKHR sync)
 {
@@ -149,8 +194,15 @@ EGLAPI EGLSyncKHR EGLAPIENTRY eglCreateSyncKHR(EGLDisplay dpy, EGLenum type,
     y->magic = MAGIC_SYNC;
     y->type = type;
     if (type == EGL_SYNC_FENCE_KHR) {
-        glFinish();
-        y->status = EGL_SIGNALED_KHR;
+        egl_context *c = thr()->active;
+        if (c && c->r3d)
+            y->gpu_fence = r3d_gpu_fence_create();
+        if (y->gpu_fence) {
+            y->status = EGL_UNSIGNALED_KHR;
+        } else {
+            glFinish();
+            y->status = EGL_SIGNALED_KHR;
+        }
     } else {
         y->status = EGL_UNSIGNALED_KHR;
     }
@@ -172,8 +224,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroySyncKHR(EGLDisplay dpy, EGLSyncKHR sync)
             *p = y->next;
             break;
         }
-    y->magic = 0;
-    free(y);
+    sync_free(y);
     return ok();
 }
 
@@ -182,14 +233,19 @@ EGLAPI EGLint EGLAPIENTRY eglClientWaitSyncKHR(EGLDisplay dpy, EGLSyncKHR sync,
 {
     egl_display *d;
     egl_sync *y;
-    (void) timeout;
+    EGLint status;
     ENTER();
     if (!(d = get_display(dpy, 1)) || !(y = get_sync(d, sync)))
         return EGL_FALSE;
-    if ((flags & EGL_SYNC_FLUSH_COMMANDS_BIT_KHR) && thr()->active)
-        glFlush();
+    if ((flags & EGL_SYNC_FLUSH_COMMANDS_BIT_KHR) && thr()->active && !y->gpu_fence)
+        glFlush();                      /* (a GPU fence's work was submitted when it was made) */
+    status = sync_update(y, timeout == EGL_FOREVER_KHR ? ~0ull : (unsigned long long) timeout);
+    if (y->destroyed && !y->waiters) {
+        sync_free(y);                   /* (destroyed while this thread waited) */
+        y = NULL;
+    }
     ok();
-    return y->status == EGL_SIGNALED_KHR ? EGL_CONDITION_SATISFIED_KHR : EGL_TIMEOUT_EXPIRED_KHR;
+    return status == EGL_SIGNALED_KHR ? EGL_CONDITION_SATISFIED_KHR : EGL_TIMEOUT_EXPIRED_KHR;
 }
 
 EGLAPI EGLBoolean EGLAPIENTRY eglGetSyncAttribKHR(EGLDisplay dpy, EGLSyncKHR sync,
@@ -204,7 +260,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglGetSyncAttribKHR(EGLDisplay dpy, EGLSyncKHR syn
         return fail(EGL_BAD_PARAMETER);
     switch (attribute) {
     case EGL_SYNC_TYPE_KHR:   *value = y->type; break;
-    case EGL_SYNC_STATUS_KHR: *value = y->status; break;
+    case EGL_SYNC_STATUS_KHR: *value = sync_update(y, 0); break;
     case EGL_SYNC_CONDITION_KHR:
         if (y->type != EGL_SYNC_FENCE_KHR)
             return fail(EGL_BAD_ATTRIBUTE);
@@ -234,14 +290,22 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSignalSyncKHR(EGLDisplay dpy, EGLSyncKHR sync, 
 EGLAPI EGLint EGLAPIENTRY eglWaitSyncKHR(EGLDisplay dpy, EGLSyncKHR sync, EGLint flags)
 {
     egl_display *d;
+    egl_sync *y;
     ENTER();
-    if (!(d = get_display(dpy, 1)) || !get_sync(d, sync))
+    if (!(d = get_display(dpy, 1)) || !(y = get_sync(d, sync)))
         return EGL_FALSE;
     if (!cur_context())
         return fail(EGL_BAD_MATCH);
     if (flags != 0)
         return fail(EGL_BAD_PARAMETER);
-    return ok();                        /* GL runs in order on the CPU anyway */
+    /* A GPU fence: the work it follows done before this context's next
+       (waited for here: the GPU module can't make one job wait for
+       another's sync file). A software one: GL runs in order on the CPU
+       anyway. */
+    sync_update(y, ~0ull);
+    if (y->destroyed && !y->waiters)
+        sync_free(y);
+    return ok();
 }
 
 /* ------------------------------------------------------------------ */

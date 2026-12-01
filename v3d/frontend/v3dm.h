@@ -80,6 +80,13 @@ void v3dm_swap_end(v3dm_context *c);
    ends; kept on the GPU, updated when serial changes. 0, or -1 */
 int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int stride,
                  unsigned serial, int x, int y);
+/* (20.3.5-27) A fence after all c has drawn (c current in this thread):
+   its jobs are submitted, nothing waited for. NULL if none could be made.
+   Waited for from any thread: 1 done, 0 timed out (timeout_ns 0: just
+   ask). EGL's fences on GPU contexts, which were a glFinish each. */
+void *v3dm_fence_create(v3dm_context *c);
+int v3dm_fence_wait(void *fence, unsigned long long timeout_ns);
+void v3dm_fence_destroy(void *fence);
 int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height);
 /* c's frame (c current), finished, as R,G,B,A bytes: rows row_bytes

@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 10
+#define RISCOS_MESA_GPU_VERSION 11
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -121,6 +121,14 @@ struct riscos_mesa_gpu {
        0, or -1 */
     int (*overlay)(void *context, const void *rgba, int width, int height, int stride,
                    unsigned serial, int x, int y);
+    /* (version 11) a fence after everything the context (current in this
+       thread) has drawn so far: its jobs are submitted, nothing is waited
+       for. NULL: none (then wait as before, with glFinish) */
+    void *(*fence_create)(void *context);
+    /* (version 11) 1 once the fence's work is done, 0 if timeout_ns (0:
+       just ask) passed first. Any thread, any context or none. */
+    int (*fence_wait)(void *fence, unsigned long long timeout_ns);
+    void (*fence_destroy)(void *fence);
 };
 
 /* the library's one exported name */
