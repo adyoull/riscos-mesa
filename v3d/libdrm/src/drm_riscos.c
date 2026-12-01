@@ -756,8 +756,17 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         r = drm_riscos_fake_ioctl(request, arg);
     else if (!device.ioctl_swi)
         r = -ENODEV;
-    else
-        e = ioctl_maybe_sliced(fd, request, arg, &r);
+    else {
+        /* As Linux's libdrm: a request answered EINTR or EAGAIN is made
+           again with the same arguments. A GPU module's wait answers EINTR
+           when UnixLib claims its OS_UpCall 6 to run the program's other
+           threads (planned: UnixLib after rc10); absolute deadlines are
+           unchanged and relative timeouts already counted down, so the
+           request carries on where it stopped. V3DM$Stats counts it once. */
+        do
+            e = ioctl_maybe_sliced(fd, request, arg, &r);
+        while (!e && (r == -4 || r == -11));    /* EINTR, EAGAIN (Linux's) */
+    }
     if (!e)
         drm_riscos_dump_after(request, arg, r);
     if (stats)
