@@ -708,7 +708,16 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
                 above = 1;
             if (!window_surface_in(surf, handle) || !surf->fixed)
                 continue;
-            if (above)
+            if (above && surf->r3d_pres) {
+                /* alone in its window (parts/risc3d.c): the GPU copies the
+                   part of the loop's rectangle it covers, after the loop */
+                hole = fixed_rect(surf, block, &s);
+                if (hole.x0 < clip.x0) hole.x0 = clip.x0;
+                if (hole.y0 < clip.y0) hole.y0 = clip.y0;
+                if (hole.x1 > clip.x1) hole.x1 = clip.x1;
+                if (hole.y1 > clip.y1) hole.y1 = clip.y1;
+                r3dw_collect(surf, block, &s, &hole);
+            } else if (above)
                 plot_rectangle(surf, block, &s, &clip);
         }
         more = next_redraw_rect(block);

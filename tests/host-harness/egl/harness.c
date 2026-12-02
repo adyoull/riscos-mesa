@@ -1134,6 +1134,114 @@ static void test_risc3d_present(void)
     fake_r3d_on = 0;
 }
 
+/* A work area surface alone in its window is presented too (20.3.5-27:
+   ReelEGL's picture with icons below it); with another EGL surface in the
+   window it goes back to being plotted */
+static void test_risc3d_present_work_area(void)
+{
+    extern int fake_r3d_present, fake_r3d_present_screen, fake_r3d_presents, fake_r3d_present_last[6],
+        fake_r3d_tiled, fake_r3d_scaled_ok, fake_r3d_shown_w, fake_r3d_shown_h, fake_r3d_scaled_presents;
+    EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
+    EGLint wa[] = { EGL_WORK_AREA_X_RISCOS, 20, EGL_WORK_AREA_Y_RISCOS, -10,
+                    EGL_WORK_AREA_WIDTH_RISCOS, 40, EGL_WORK_AREA_HEIGHT_RISCOS, 20, EGL_NONE };
+    EGLint wa2[] = { EGL_WORK_AREA_X_RISCOS, 20, EGL_WORK_AREA_Y_RISCOS, -10,
+                     EGL_WORK_AREA_WIDTH_RISCOS, 40, EGL_WORK_AREA_HEIGHT_RISCOS, 20,
+                     EGL_WINDOW_SCALE_RISCOS, 2, EGL_NONE };
+    EGLContext r;
+    EGLSurface fx, other;
+    EGLint v = -1;
+    int block[64], swaps, pres, *l = fake_r3d_present_last;
+
+    eglBindAPI(EGL_OPENGL_API);
+    fake_r3d_on = 1;
+    fake_r3d_present = 1;
+    fake_r3d_present_screen = 0;
+    fake_r3d_scaled_ok = 1;
+    r = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+
+    /* 40x20 at work area (20, -10), window scrolled by (10, -4): px 105,
+       row 273 (as the plotted case in test_windows) */
+    fake_open_window(0x3200, 200, 300, 500, 420, 10, -4);
+    fx = eglCreateWindowSurface(dpy, cfg, 0x3200, wa);
+    eglMakeCurrent(dpy, fx, fx, r);
+    CHECK(fake_r3d_tiled == 1, "work area surface alone: drawn in the GPU's tiles");
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    swaps = fake_r3d_swaps; pres = fake_r3d_presents;
+    clear(0, 0, 1);
+    eglSwapBuffers(dpy, fx);
+    CHECK(fake_r3d_swaps == swaps && fake_r3d_presents == pres + 1, "work area surface: presented, nothing read back");
+    CHECK(l[0] == 105 && l[1] == 273 && l[2] == 40 && l[3] == 20 && l[4] == 0 && l[5] == 0,
+          "its place in the work area (%d,%d %dx%d from %d,%d)", l[0], l[1], l[2], l[3], l[4], l[5]);
+    CHECK(box_is(105, 273, 40, 20, BLUE_TBGR) && RGB(fake_screen_pixel(104, 273)) == 0 &&
+          RGB(fake_screen_pixel(145, 273)) == 0 && RGB(fake_screen_pixel(105, 272)) == 0,
+          "only there, not the rest of the visible area");
+    eglQuerySurface(dpy, fx, EGL_PRESENT_RISCOS, &v);
+    CHECK(v == EGL_TRUE, "EGL_PRESENT_RISCOS says so");
+
+    /* scrolled so its left 10 OS units (5 px) are off the visible area:
+       screen OS x 200-30+20 = 190, clipped at 200 */
+    fake_open_window(0x3200, 200, 300, 500, 420, 30, -4);
+    pres = fake_r3d_presents;
+    eglSwapBuffers(dpy, fx);
+    CHECK(fake_r3d_presents == pres + 1 && l[0] == 100 && l[2] == 35 && l[4] == 5 && l[5] == 0,
+          "partly scrolled away: the part on screen, from its offset (%d,%d %dx%d from %d,%d)",
+          l[0], l[1], l[2], l[3], l[4], l[5]);
+
+    /* scrolled right off: nothing presented, nothing plotted */
+    fake_open_window(0x3200, 200, 300, 500, 420, 400, -4);
+    pres = fake_r3d_presents; swaps = fake_r3d_swaps;
+    eglSwapBuffers(dpy, fx);
+    CHECK(fake_r3d_presents == pres && fake_r3d_swaps == swaps, "scrolled out of sight: nothing to copy");
+    fake_open_window(0x3200, 200, 300, 500, 420, 10, -4);
+
+    /* a redraw: presented again */
+    pres = fake_r3d_presents;
+    block[0] = 0x3200;
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_presents == pres + 1, "redraw: presented");
+
+    /* another EGL surface in the window: plotted from the next frame */
+    other = eglCreateWindowSurface(dpy, cfg, 0x3200, NULL);
+    CHECK(other != EGL_NO_SURFACE, "a second surface in the window");
+    eglSwapBuffers(dpy, fx);            /* (this one may still be presented) */
+    pres = fake_r3d_presents; swaps = fake_r3d_swaps;
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    clear(1, 0, 0);
+    eglSwapBuffers(dpy, fx);
+    CHECK(fake_r3d_tiled == 0 && fake_r3d_presents == pres && fake_r3d_swaps == swaps + 1 &&
+          box_is(105, 273, 40, 20, RED_TBGR), "not alone: read back and plotted");
+    eglQuerySurface(dpy, fx, EGL_PRESENT_RISCOS, &v);
+    CHECK(v == EGL_FALSE, "and EGL_PRESENT_RISCOS says so");
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, other);
+    eglDestroySurface(dpy, fx);
+
+    /* a window scale of 2: shown 80x40, through the scaled present */
+    fx = eglCreateWindowSurface(dpy, cfg, 0x3200, wa2);
+    eglMakeCurrent(dpy, fx, fx, r);
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    pres = fake_r3d_scaled_presents;
+    clear(0, 0, 1);
+    eglSwapBuffers(dpy, fx);
+    CHECK(fake_r3d_scaled_presents == pres + 1 && fake_r3d_shown_w == 80 && fake_r3d_shown_h == 40 &&
+          l[0] == 105 && l[1] == 273 && l[2] == 80 && l[3] == 40 && l[4] == 0 && l[5] == 0,
+          "window scale 2: presented scaled to 80x40 (%dx%d; %d,%d %dx%d from %d,%d)",
+          fake_r3d_shown_w, fake_r3d_shown_h, l[0], l[1], l[2], l[3], l[4], l[5]);
+    CHECK(box_is(105, 273, 80, 40, BLUE_TBGR), "the shown size filled");
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, fx);
+
+    eglDestroyContext(dpy, r);
+    fake_r3d_present = 0;
+    fake_r3d_scaled_ok = 0;
+    fake_r3d_on = 0;
+    {
+        int i;                          /* (the fake's window table is small) */
+        for (i = 0; i < FAKE_MAX_WINDOWS; i++)
+            if (fake_windows[i].handle == 0x3200)
+                fake_windows[i].handle = 0;
+    }
+}
+
 /* Scaled windows (a render size, or a window scale) presented too: the
    GPU scales the frame to the visible area first (GPU library version 8);
    with an older library, plotted as before */
@@ -2899,6 +3007,7 @@ static void *run(void *arg)
     test_risc3d_plane();
     test_risc3d_present();
     test_risc3d_present_scaled();
+    test_risc3d_present_work_area();
     test_trgb_screen();
     test_565();
     test_overlay(dpy);          /* last: hooks in the fake VideoOverlay */

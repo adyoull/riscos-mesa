@@ -188,8 +188,14 @@ static egl_surface *new_surface(egl_display *d, const egl_config *c, int kind)
 static void add_surface(egl_display *d, egl_surface *s)
 {
     egl_surface **p = &d->surfaces;
-    while (*p)
+    while (*p) {
+        /* a work area surface the GPU presents is no longer alone in its
+           window: plotted from its next frame (parts/risc3d.c) */
+        if (s->kind == SURF_WINDOW && (*p)->fixed && (*p)->r3d_pres &&
+            window_surface_in(*p, s->handle))
+            (*p)->r3d_pres_drop = 1;
         p = &(*p)->next;
+    }
     s->next = NULL;
     *p = s;
 }

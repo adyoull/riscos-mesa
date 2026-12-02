@@ -398,16 +398,31 @@ static int r3dw_present_setting(void)
     return on;
 }
 
+/* s is the only EGL surface in its window. A work area surface is
+   presented only then: several in one window stack, a later one over an
+   earlier one, and a CPU plot of one during the loop would be copied over
+   by another's present at its end. */
+static int r3dw_alone(const egl_surface *s)
+{
+    const egl_surface *o;
+    for (o = display.surfaces; o; o = o->next)
+        if (o != s && window_surface_in(o, s->handle))
+            return 0;
+    return 1;
+}
+
 /* s (the active RISC3D context's draw surface) can be shown by the GPU's
-   present: a visible-area window surface shown as it is, with no other
-   way of showing it, on a screen the module takes */
+   present: a window surface shown as it is, filling the visible area or
+   (from 20.3.5-27) at a place in the work area when it's the only EGL
+   surface in its window, with no other way of showing it, on a screen the
+   module takes */
 static int r3dw_present_wanted(egl_surface *s)
 {
     screen_info scr;
     int r;
     if (!r3d_in_program() || !r3dw_present_setting())
         return 0;
-    if (s->kind != SURF_WINDOW || s->handle <= 0 || s->fixed || s->dmx || s->banks ||
+    if (s->kind != SURF_WINDOW || s->handle <= 0 || (s->fixed && !r3dw_alone(s)) || s->dmx || s->banks ||
         s->direct || s->ever_locked || s->ovl_want == 1 || s->ovl_shown ||
         s->r3d_ovl == R3O_ON || !s->sprite)  /* (either layout: the GPU's frame is RGBA, V3DRender stores it in the screen's order) */
         return 0;
@@ -441,6 +456,7 @@ static struct {
 static void r3dw_collect(egl_surface *s, const int *block, const screen_info *scr, const os_rect *clip)
 {
     int *p, top = scr->height << scr->yeig;
+    int ox = block[1], oy = block[4];   /* the surface's top left on screen (OS units) */
     if (clip->x0 >= clip->x1 || clip->y0 >= clip->y1)
         return;
     if (r3dw_pres.n && (r3dw_pres.s != s || r3dw_pres.n == R3DW_PRESENT_RECTS))
@@ -450,7 +466,16 @@ static void r3dw_collect(egl_surface *s, const int *block, const screen_info *sc
     r3dw_pres.wa_dx = block[1] - block[5];
     r3dw_pres.wa_dy = block[4] - block[6];
     r3dw_pres.shown_w = r3dw_pres.shown_h = 0;
-    if (is_scaled(s)) {                 /* filling the visible area */
+    if (s->fixed) {
+        /* a work area surface: at its place in the work area (scrolled
+           with it), shown scale times its size */
+        ox = block[1] - block[5] + s->wa_x;
+        oy = block[4] - block[6] + s->wa_y;
+        if (s->scale > 1) {
+            r3dw_pres.shown_w = s->w * s->scale;
+            r3dw_pres.shown_h = s->h * s->scale;
+        }
+    } else if (is_scaled(s)) {          /* filling the visible area */
         r3dw_pres.shown_w = (block[3] - block[1]) >> scr->xeig;
         r3dw_pres.shown_h = (block[4] - block[2]) >> scr->yeig;
         if (r3dw_pres.shown_w < 1) r3dw_pres.shown_w = 1;
@@ -467,8 +492,8 @@ static void r3dw_collect(egl_surface *s, const int *block, const screen_info *sc
     p[1] = (top - clip->y1) >> scr->yeig;
     p[2] = (clip->x1 - clip->x0) >> scr->xeig;
     p[3] = (clip->y1 - clip->y0) >> scr->yeig;
-    p[4] = (clip->x0 - block[1]) >> scr->xeig;     /* from the visible area's top left */
-    p[5] = (block[4] - clip->y1) >> scr->yeig;
+    p[4] = (clip->x0 - ox) >> scr->xeig;           /* from the surface's top left */
+    p[5] = (oy - clip->y1) >> scr->yeig;
     r3dw_pres.os[r3dw_pres.n++] = *clip;
 }
 
