@@ -1199,6 +1199,30 @@ static void test_risc3d_present_work_area(void)
     block[0] = 0x3200;
     CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_presents == pres + 1, "redraw: presented");
 
+    /* the program's own redraw loop, eglPlotSurfaceRISCOS for each
+       rectangle (ReelEGL): presented by the GPU too, only its own area,
+       never the stale sprite */
+    {
+        _kernel_swi_regs rr;
+        int more, plotted = 0;
+        pres = fake_r3d_presents;
+        memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+        block[0] = 0x3200;
+        rr.r[1] = (int) (long) block;
+        _kernel_swi(0x400C8, &rr, &rr);             /* Wimp_RedrawWindow */
+        more = rr.r[0];
+        while (more) {
+            plotted += eglPlotSurfaceRISCOS(dpy, fx, block) == EGL_TRUE;
+            rr.r[1] = (int) (long) block;
+            _kernel_swi(0x400CA, &rr, &rr);         /* Wimp_GetRectangle */
+            more = rr.r[0];
+        }
+        CHECK(plotted > 0 && fake_r3d_presents > pres && l[0] == 105 && l[1] == 273 && l[2] == 40 &&
+              l[3] == 20 && box_is(105, 273, 40, 20, BLUE_TBGR) && RGB(fake_screen_pixel(104, 273)) == 0,
+              "eglPlotSurfaceRISCOS: presented, its own area only (%d,%d %dx%d from %d,%d)",
+              l[0], l[1], l[2], l[3], l[4], l[5]);
+    }
+
     /* another EGL surface in the window: plotted from the next frame */
     other = eglCreateWindowSurface(dpy, cfg, 0x3200, NULL);
     CHECK(other != EGL_NO_SURFACE, "a second surface in the window");

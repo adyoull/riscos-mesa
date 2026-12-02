@@ -552,6 +552,50 @@ static void r3dw_present_collected(egl_display *d)
     s->r3d_pres = 1;
 }
 
+/* eglPlotSurfaceRISCOS (the program's own redraw loop): one rectangle of
+   a surface the GPU presents, copied by the GPU at once, as the program
+   may draw other things there next. 0: not presented (the context isn't
+   current here, or the present was refused), and the caller plots the
+   sprite, the frame read back into it first where that's possible. No
+   Wimp_UpdateWindow here: the program is inside its redraw loop. */
+static int r3dw_present_now(egl_surface *s, const int *block, const screen_info *scr, os_rect clip)
+{
+    egl_context *c = thr()->active;
+    int n, r;
+    if (!s->r3d_pres)
+        return 0;
+    if (!c || !c->r3d || c->draw != s)
+        return 0;                       /* (the sprite is plotted as it is) */
+    if (s->fixed) {
+        os_rect f = fixed_rect(s, block, scr);
+        if (f.x0 > clip.x0) clip.x0 = f.x0;
+        if (f.y0 > clip.y0) clip.y0 = f.y0;
+        if (f.x1 < clip.x1) clip.x1 = f.x1;
+        if (f.y1 < clip.y1) clip.y1 = f.y1;
+        if (clip.x0 >= clip.x1 || clip.y0 >= clip.y1)
+            return 1;                   /* nothing of it here */
+    }
+    if (r3dw_pres.n)
+        r3dw_present_collected(&display);       /* (another surface's, first) */
+    r3dw_collect(s, block, scr, &clip);
+    n = r3dw_pres.n;
+    r3dw_pres.n = 0;
+    if (!n)
+        return 1;
+    r = r3d_present_scaled(r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h);
+    if (r == 0) {
+        est.gpu_shown++;
+        return 1;
+    }
+    est.gpu_refused++;
+    if (r != -EBUSY) {
+        s->r3d_pres_no = r3dw_mode_key(scr);
+        s->r3d_pres_drop = 1;           /* plotted from the next frame */
+    }
+    r3dw_frame_into(s, 0);
+    return 0;
+}
+
 /* eglSwapBuffers of a desktop window surface (the GPU's present, or the
    CPU's plot): timed as a full screen plot is (its swap interval from the
    last one, starting just after a vsync), so the copy, quicker than the
