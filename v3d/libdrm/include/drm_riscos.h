@@ -124,6 +124,8 @@ int drm_riscos_available(void);
 /* a file on that device (RISC3D_Open r1), or -1 with
    errno ENODEV */
 int drm_riscos_open(void);
+/* why the last drm_riscos_open failed ("" if it didn't, or no reason) */
+const char *drm_riscos_open_error(void);
 /* closes a file from drm_riscos_open (never close() it: it isn't a
    UnixLib descriptor) */
 int drm_riscos_close(int fd);

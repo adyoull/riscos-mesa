@@ -24,6 +24,8 @@
  *   (the next api...)
  *
  * route "none": no context of that API could be made (error: says why).
+ * fallback: (20.3.5-27) RISC3D was asked but the context is software's:
+ *   why, as the GPU library or RISC3D gave it.
  * RISC3D decides which: the GPU when it has a driver for this machine
  * (V3DRender on a Pi 4 natively, Linux3D on RISC OS on Linux), software
  * otherwise or with LIBGL_ALWAYS_SOFTWARE / RISC3D$Disable set.
@@ -36,6 +38,8 @@
 #include <EGL/eglext.h>
 #include <EGL/eglext_riscos.h>
 #include <GLES2/gl2.h>
+
+const char *r3d_error(void);    /* libOSMesa: why RISC3D's renderer refused, if it did */
 
 #ifndef GL_SHADING_LANGUAGE_VERSION
 #define GL_SHADING_LANGUAGE_VERSION 0x8B8C
@@ -90,6 +94,11 @@ static void probe(const char *title, EGLenum api, EGLint renderable, int es)
     fprintf(out, "route: %s\n", route == RISCOS_MESA_RISC3D ? "RISC3D" : "software");
     fprintf(out, "version: %s\n", str(GL_VERSION));
     fprintf(out, "renderer: %s\n", str(GL_RENDERER));
+    if (route == RISCOS_MESA_RISC3D && strstr(str(GL_RENDERER), "OffScreen")) {
+        /* RISC3D was asked, but the context is software's: why (20.3.5-27) */
+        const char *why = r3d_error();
+        fprintf(out, "fallback: %s\n", why && why[0] ? why : "RISC3D's renderer refused the context");
+    }
     if (es != 1)
         fprintf(out, "shading: %s\n", str(GL_SHADING_LANGUAGE_VERSION));
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);

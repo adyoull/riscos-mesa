@@ -15,6 +15,9 @@
 #ifdef __riscos__
 #include <kernel.h>
 #include <swis.h>
+#ifndef RISC3D_Info
+#define RISC3D_Info 0x5AF80
+#endif
 #endif
 
 #define PAD	8			/* pixels round the text */
@@ -83,10 +86,27 @@ os_statistics (struct r3d_stats *buf, int size, const char **driver)
 #ifdef __riscos__
   int need = 0;
   const char *nm = 0;
-  if (_swix (RISC3D_Statistics, _INR (0, 2) | _OUTR (2, 3), 0, buf, size, &need, &nm))
+  _kernel_oserror *e = _swix (RISC3D_Statistics, _INR (0, 2) | _OUTR (2, 3), 0, buf, size, &need, &nm);
+  if (!e)
+    {
+      *driver = nm ? nm : "";
+      return 0;
+    }
+  /* (client 0.13-5) Why not? No RISC3D (SWI not known), no driver
+     (&823D00), or a driver drawing in software (Linux3D 0.07's &823C08):
+     software. Otherwise a driver that gives no figures (&823D05: V3DRender
+     before 0.44, Linux3D before 0.07; &823C09: an older rol-3d): it may
+     well draw on a GPU, so not "software" unless RISC3D_Info says so
+     (r4 bit 1, as Linux3D 0.06 on a machine without one). 0.13-4 said
+     "Drawn in software" for all of these. */
+  if (e->errnum == 0x823D00 || e->errnum == 0x823C08 || e->errnum == 0x1E6 || e->errnum == 0x1E4)
     return -1;
-  *driver = nm ? nm : "";
-  return 0;
+  const char *dn = 0;
+  int flags = 0;
+  if (_swix (RISC3D_Info, _OUT (3) | _OUT (4), &dn, &flags) || !dn || (flags & 2))
+    return -1;
+  *driver = dn;
+  return -2;
 #else
   (void) buf, (void) size, (void) driver;
   return -1;
@@ -116,6 +136,7 @@ static struct
   /* the figures shown */
   double fps, avg_ms, max_ms;
   int have_stats;
+  int no_figures;			/* (0.13-5) a driver, but it gives no figures */
   char driver[32];
   double gpu_pct, mine_pct;
   int have_mine;
@@ -249,14 +270,14 @@ static void
 redraw (void)
 {
   char b[64];
-  int lines = H.have_stats ? LINES : 3;
+  int lines = H.have_stats ? LINES : H.no_figures ? 4 : 3;
   H.ph = PAD * 2 + lines * R3D_HUD_FH + 4 + GRAPH_H;
   memset (H.img, 0, sizeof H.img);
   fill (0, 0, PW, H.ph, 12, 12, 16, 200);	/* the panel */
   fill (0, 0, PW, 1, 120, 200, 255, 255);	/* a line along the top */
 
   int line = 0;
-  text (0, line, H.have_stats ? H.driver : "Drawn in software", TITLE);
+  text (0, line, H.have_stats || H.no_figures ? H.driver : "Drawn in software", TITLE);
   text (COLS - 6, line++, "RISC3D", LABEL);
 
   if (H.fps > 0 && H.coarse)
@@ -267,6 +288,8 @@ redraw (void)
     snprintf (b, sizeof b, "  -");
   row (line++, "FPS", b);
 
+  if (H.no_figures)
+    row (line++, "GPU", "driver gives no figures");
   if (H.have_stats)
     {
       if (H.prev_ok && H.have_mine)
@@ -331,6 +354,24 @@ redraw (void)
 
 /* ---- sampling ---- */
 
+/* the driver's name up to its first space or bracket ("Linux3D (Linux's
+   graphics driver)" -> "Linux3D") */
+static void
+short_name (const char *nm)
+{
+  size_t n = 0;
+  if (nm)
+    while (nm[n] && nm[n] != ' ' && nm[n] != '(' && n < sizeof H.driver - 1)
+      n++;
+  if (!n)
+    {
+      snprintf (H.driver, sizeof H.driver, "GPU");
+      return;
+    }
+  memcpy (H.driver, nm, n);
+  H.driver[n] = 0;
+}
+
 static void
 sample_stats (void)
 {
@@ -338,10 +379,14 @@ sample_stats (void)
   struct r3d_stats *s = (struct r3d_stats *) buf;
   const char *nm = "";
   memset (buf, 0, sizeof buf);
-  if (H.software || src.statistics (s, (int) sizeof buf, &nm) || s->version < 1)
+  int got = H.software ? -1 : src.statistics (s, (int) sizeof buf, &nm);
+  H.no_figures = got == -2;
+  if (got || s->version < 1)
     {
       H.have_stats = 0;
       H.prev_ok = 0;
+      if (H.no_figures)
+	short_name (nm);
       return;
     }
   H.have_stats = 1;

@@ -25,7 +25,9 @@
 #ifndef R3D_STATS_H
 #define R3D_STATS_H
 
+#ifndef R3D_STATS_NO_STDINT		/* (a freestanding module gives its own) */
 #include <stdint.h>
+#endif
 
 #define RISC3D_Statistics	0x5AF87
 

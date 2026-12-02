@@ -85,7 +85,9 @@ struct r3d_hud_source
   const char *(*variable) (void);	/* RISC3D$HUD, or 0 if unset */
   uint32_t (*task) (void);		/* this program's Wimp task handle, or 0 */
   /* RISC3D_Statistics: fills buf (size bytes), returns 0 and the driver's
-     name, or -1 if there are none */
+     name; -1 if there are none because there's no driver or it draws in
+     software; (client 0.13-5) -2 and the driver's name if there is a
+     driver that gives no figures */
   int (*statistics) (struct r3d_stats *buf, int size, const char **driver);
 };
 void r3d_hud_source (const struct r3d_hud_source *);	/* also forgets the state */

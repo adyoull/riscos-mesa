@@ -3,7 +3,8 @@
    thread, then with a second thread drawing in a shared context),
    eglMakeCurrent, glFlush, small FBO draws, a compositor-sized frame, and
    EGL fences. A mixed program: build against the devkit with
-   -lEGL -lOSMesa -lMesaGPU -lpthread; ctxbench [results file].
+   -lEGL -lOSMesa -lMesaGPU -lpthread; ctxbench [results file [-s]]: it
+   stops at once when the context isn't on the GPU, unless -s.
    Copyright (c) 2026 Andrew Youll. MIT licence. */
 #include <pthread.h>
 #include <sched.h>
@@ -187,6 +188,14 @@ int main(int argc, char **argv)
     destroy_sync = (PFNEGLDESTROYSYNCKHRPROC) eglGetProcAddress("eglDestroySyncKHR");
     server_wait = (PFNEGLWAITSYNCKHRPROC) eglGetProcAddress("eglWaitSyncKHR");
     fprintf(out, "ctxbench: %s / %s\n", (const char *) glGetString(GL_RENDERER), (const char *) glGetString(GL_VERSION));
+    if (strstr((const char *) glGetString(GL_RENDERER), "OffScreen") && !(argc > 2 && !strcmp(argv[2], "-s"))) {
+        /* in software it measures nothing useful and takes minutes, holding
+           the desktop if run single-tasking (2 Dec 2026): stop, unless -s */
+        fprintf(out, "not on the GPU: stopped (add -s after the results file to run in software)\n");
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglTerminate(dpy);
+        return 2;
+    }
     setup_draw();
     setup_comp();
     glFinish();

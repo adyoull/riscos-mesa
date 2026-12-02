@@ -150,15 +150,28 @@ static void close_at_exit(void)
     closed_at_exit = 1;
 }
 
+/* why the last drm_riscos_open failed: the module's error, as RISC OS
+   gave it (for the GPU library's one line on stderr) */
+static char open_error[128];
+
+const char *drm_riscos_open_error(void)
+{
+    return open_error;
+}
+
 int drm_riscos_open(void)
 {
     static int atexit_done;
     int fd = 0, context = 0;
+    _kernel_oserror *e = NULL;
     find_device();
+    open_error[0] = 0;
     if (fake)
         fd = 1;
-    else if (!device.name[0] || _swix(RISC3D_Open, _IN(0) | _OUTR(0, 1), 0, &context, &fd))
+    else if (!device.name[0] || (e = _swix(RISC3D_Open, _IN(0) | _OUTR(0, 1), 0, &context, &fd)) != NULL)
         fd = 0;
+    if (e)
+        snprintf(open_error, sizeof open_error, "%s (error &%X)", e->errmess, (unsigned) e->errnum);
     if (fd <= 0) {
         errno = ENODEV;
         return -1;

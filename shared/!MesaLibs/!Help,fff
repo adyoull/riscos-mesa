@@ -40,8 +40,10 @@ GPUProbe says what the GPU gives programs here (for RISC3D's setup window,
 or *Obey <MesaLibs$Dir>.GPUProbe -o <file> from a task window): for OpenGL,
 OpenGL ES (its highest) and OpenGL ES 1.1, lines of "key: value" --
 gpuprobe (the format, 1), egl, then for each: api, route (RISC3D,
-software or none), version, renderer, shading, max_texture_size,
-extensions, end.
+software or none), version, renderer, fallback (only when RISC3D was
+asked but the context drew in software: why, such as the GPU module's
+error), shading, max_texture_size, extensions, end. A program that
+falls back to software that way also says why, once, on stderr.
 
 Programs don't choose between the GPU and software: RISC3D decides. With
 !RISC3D in !Boot.Resources, programs draw on the GPU driver it loads at

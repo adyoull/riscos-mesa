@@ -569,6 +569,19 @@ static const struct {
     /* another GPU's module: a row here, and its Mesa driver in build-v3d.sh */
 };
 
+/* RISC3D lists a GPU, but the GPU library can't use it: said once on
+   stderr, whatever V3DM$Trace says, as the program then draws in software
+   with nothing else to show why (RISC3D, 2 Dec 2026: V3DRender couldn't
+   make its page table, and two programs fell back silently). Not said
+   when there's no GPU at all: software is then the normal case. */
+static void v3dm_say_refused(void)
+{
+    static int said;
+    if (said++)
+        return;
+    fprintf(stderr, "riscos-mesa: drawing in software: %s\n", dev.error);
+}
+
 int v3dm_init(void)
 {
     struct pipe_screen_config config;
@@ -585,6 +598,7 @@ int v3dm_init(void)
         ;
     if (i == sizeof drivers / sizeof drivers[0]) {
         snprintf(dev.error, sizeof dev.error, "this build has no Mesa driver for the \"%s\" GPU", name);
+        v3dm_say_refused();
         return 0;
     }
     dev.kind = i == 0 ? KIND_V3D : i == 1 ? KIND_VC4 : KIND_ETNAVIV;
@@ -601,8 +615,11 @@ int v3dm_init(void)
     }
     dev.fd = drm_riscos_open();
     if (dev.fd < 0) {
-        snprintf(dev.error, sizeof dev.error, "the %s GPU's module wouldn't open", name);
+        const char *why = drm_riscos_open_error();
+        snprintf(dev.error, sizeof dev.error, "the %s GPU's module wouldn't open%s%s", name,
+                 why[0] ? ": " : "", why);
         dev.fd = 0;
+        v3dm_say_refused();
         return 0;
     }
     /* V3DM_RESERVE / V3DM$Reserve <MB> (V3DRender 0.49 on): the buffer
@@ -646,6 +663,7 @@ int v3dm_init(void)
         snprintf(dev.error, sizeof dev.error, "Mesa's %s driver refused the GPU module's file", name);
         drm_riscos_close(dev.fd);
         dev.fd = 0;
+        v3dm_say_refused();
         return 0;
     }
     dev.fscreen = CALLOC_STRUCT(pipe_frontend_screen);

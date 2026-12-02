@@ -1,4 +1,4 @@
-RISC3D client library 0.13-4 (28 November 2026), for riscos-mesa's EGL
+RISC3D client library 0.13-5 (30 November 2026), for riscos-mesa's EGL
 =======================================================================
 
 RISC3D's front end for RISC OS programs: the GL functions as commands for
@@ -20,6 +20,14 @@ MIT licence (LICENSE); the panel's font: third/dejavu/LICENSE.
   libRISC3D.a        built with riscos-crossdev 1.14's GCC 10:
                      -O2 -mfpu=vfpv3 -mfloat-abi=hard (not PIC);
                      r3d_gl.o and r3d_hud.o
+
+New in 0.13-5: the panel said "Drawn in software" whenever the statistics
+weren't there, so with a driver that draws on a GPU but gives no figures
+(Linux3D before 0.07, V3DRender before 0.44) it said software wrongly. It
+now names the driver and says "driver gives no figures"; "Drawn in
+software" only with no driver, a driver drawing in software (RISC3D_Info
+r4 bit 1, or Linux3D 0.07's error &823C08), or r3d_hud_software (1).
+Nothing else changed.
 
 New in 0.13-4 (riscos-mesa's request): r3d_hud_software (on). On: this
 program draws in software (EGL's current context isn't RISC3D's), so the
