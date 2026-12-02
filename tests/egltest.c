@@ -19,6 +19,9 @@
  *                                -b 2|3 screen banks (experimental),
  *                                -p a sweeping bar instead of the cube
  *                                (makes tearing easy to see).
+ *   egltest -w -W                 the window's only surface is at a work area
+ *                                place (-F x,y,w,h; default 32,-32,160,120): the
+ *                                GPU presents it on a Pi 4 (20.3.5-27).
  *   egltest -w -R                 as -r, but the second surface has its own
  *                                GL context.
  *   egltest -w -V|-n             -V asks for a hardware overlay
@@ -587,6 +590,7 @@ static void app_plot_copy(int handle, EGLSurface fx)
 
 static int rs_w, rs_h;                            /* -S WxH: render size */
 static int overlay_opt;                           /* -V 1, -n -1, neither 0 */
+static int wa_only;                               /* -W: the window's only surface is at a work area place */
 
 /* EGL_OVERLAY_RISCOS: 0 plotted, 1 shown through the overlay, 2 hidden */
 static int overlay_state(EGLSurface s)
@@ -649,7 +653,7 @@ static int run_window(int second, double limit)
     cfg = pick_config(EGL_WINDOW_BIT, 16);
     ctx = cfg ? eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL) : EGL_NO_CONTEXT;
     {
-        EGLint oa[8];
+        EGLint oa[12];
         int n = 0;
         if (overlay_opt) {
             oa[n++] = EGL_OVERLAY_RISCOS; oa[n++] = overlay_opt > 0 ? EGL_TRUE : EGL_FALSE;
@@ -657,6 +661,14 @@ static int run_window(int second, double limit)
         if (rs_w > 0) {
             oa[n++] = EGL_RENDER_WIDTH_RISCOS; oa[n++] = rs_w;
             oa[n++] = EGL_RENDER_HEIGHT_RISCOS; oa[n++] = rs_h;
+        }
+        if (wa_only) {
+            n = 0;
+            oa[n++] = EGL_WORK_AREA_X_RISCOS; oa[n++] = fx_x;
+            oa[n++] = EGL_WORK_AREA_Y_RISCOS; oa[n++] = fx_y;
+            oa[n++] = EGL_WORK_AREA_WIDTH_RISCOS; oa[n++] = fx_w;
+            oa[n++] = EGL_WORK_AREA_HEIGHT_RISCOS; oa[n++] = fx_h;
+            say("the only surface: at work area %d,%d, %dx%d (-W)\n", fx_x, fx_y, fx_w, fx_h);
         }
         oa[n] = EGL_NONE;
         if (!fx_first)
@@ -859,6 +871,11 @@ static int run_window(int second, double limit)
                 say("  %s: %ld frames, present %.2f ms per frame\n", ovl_names[i], ovl_frames[i],
                     1000 * ovl_present[i] / ovl_frames[i]);
         say("overlay state changes %d, H pressed %d times\n", ovl_changes, toggles);
+        {
+            EGLint pv = 0;
+            eglQuerySurface(dpy, ws, EGL_PRESENT_RISCOS, &pv);
+            say("EGL_PRESENT_RISCOS at the end: %s\n", pv == EGL_TRUE ? "presented by the GPU" : "not presented");
+        }
         if (fx != EGL_NO_SURFACE)
             say("second surface: %d errors%s (last EGL error 0x%04x)\n", fx_errors,
                 fx_errors ? " - it wasn't drawn" : "", fx_last_error);
@@ -1004,6 +1021,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-O")) fx_first = 1;
         else if (!strcmp(argv[i], "-D")) damage_demo = 1;
         else if (!strcmp(argv[i], "-k")) keep_busy = 1;
+        else if (!strcmp(argv[i], "-W")) wa_only = 1;
         else if (!strcmp(argv[i], "-n")) overlay_opt = -1;
         else if (!strcmp(argv[i], "-V")) overlay_opt = 1;
         else if (!strcmp(argv[i], "-S") && i + 1 < argc) {
