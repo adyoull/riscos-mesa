@@ -856,7 +856,7 @@ EGLAPI __eglMustCastToProperFunctionPointerType EGLAPIENTRY eglGetProcAddress(co
            context); then the GPU library's for the functions only Mesa 26
            has (20.3.5-27). Their extensions are in a GPU context's
            GL_EXTENSIONS, and a program that found them advertised without
-           functions gave up on the GPU (Skia: GL_EXT_clear_texture,
+           functions gave up on the GPU (the web browser: GL_EXT_clear_texture,
            GL_EXT_multi_draw_indirect). */
         __eglMustCastToProperFunctionPointerType f =
             (__eglMustCastToProperFunctionPointerType) OSMesaGetProcAddress(procname);

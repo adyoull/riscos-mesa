@@ -66,6 +66,13 @@ frames on the GPU (the GPU draws one while the program makes the next:
 0 A.D. from 24 to 42 fps in a window), keeps compiled shaders on disc
 (`<Choices$Write>.MesaLibs.ShaderCache`), and shows RISC3D's stats panel
 over any program's frames (`*Set RISC3D$HUD on`, or Ctrl+Shift+H).
+20.3.5-27 lets a threaded program's other threads run while one waits
+for the GPU (V3DRender 0.52's `*V3DRender sleep on`, UnixLib
+5.0.3.13-rc12): a second thread went from half its speed to all of it,
+and the waiting thread's frames from 9.8 to 5.2 ms. It also makes EGL
+fences on the GPU, finds Mesa 26's own GL functions through
+`eglGetProcAddress`, shows work area GL views with the GPU, and carries
+Mesa's vc4 and etnaviv drivers for VC4Render and EtnaRender.
 
 ## The GPU
 

@@ -1,5 +1,5 @@
 /* ctxbench: what a GPU context's everyday operations cost the CPU on
-   riscos-mesa, as a Skia/WebKit-style program uses them: GL calls (one
+   riscos-mesa, as a web browser engine's graphics library uses them: GL calls (one
    thread, then with a second thread drawing in a shared context),
    eglMakeCurrent, glFlush, small FBO draws, a compositor-sized frame, and
    EGL fences. A mixed program: build against the devkit with
