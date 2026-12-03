@@ -549,7 +549,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +void
 +RISCOS_SetCaretFocus(_THIS, SDL_bool has)
- {
++{
 +    SDL_VideoData *vdata = (SDL_VideoData *)_this->driverdata;
 +    vdata->has_caret = has;
 +    SDL_SetKeyboardFocus(has ? vdata->wimp_sdl_window : NULL);
@@ -558,9 +558,10 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +/* 2026: mouse handling for a Wimp window. */
 +static void
 +RISCOS_PollMouseWindowed(_THIS)
-+{
-+    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-+    SDL_Mouse *mouse = SDL_GetMouse();
+ {
+     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
+     SDL_Mouse *mouse = SDL_GetMouse();
+-    SDL_Rect rect;
 +    SDL_Window *window = driverdata->wimp_sdl_window;
 +    int xeig = driverdata->xeig, yeig = driverdata->yeig;
 +    RISCOS_PointerMap map;
@@ -668,9 +669,8 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +       mouse->focus, so that once the pointer has touched a screen edge and
 +       SDL has dropped the focus, it gets it back; convert OS units with the
 +       real eigen factors instead of assuming 2 OS units per pixel. */
-     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-     SDL_Mouse *mouse = SDL_GetMouse();
--    SDL_Rect rect;
++    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
++    SDL_Mouse *mouse = SDL_GetMouse();
 +    SDL_Window *window = _this->windows ? _this->windows : mouse->focus;
 +    RISCOS_PointerMap map;
      _kernel_swi_regs regs;
@@ -749,7 +749,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +765,671 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +765,714 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -808,15 +808,43 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    _kernel_swi(OS_SetVarVal, &regs, &regs);
 +}
 +
++/* A system variable's whole value, however long, in memory from SDL_malloc
++   (for the caller to SDL_free); NULL if unset. */
++static char *
++RISCOS_ReadVarAlloc(const char *name)
++{
++    int size;
++    for (size = 256; size <= 65536; size *= 2) {
++        _kernel_swi_regs regs;
++        _kernel_oserror *e;
++        char *buf = (char *)SDL_malloc(size);
++        if (!buf)
++            return NULL;
++        regs.r[0] = (int)name;
++        regs.r[1] = (int)buf;
++        regs.r[2] = size - 1;
++        regs.r[3] = 0;
++        regs.r[4] = 3;                  /* expanded to a string */
++        e = _kernel_swi(OS_ReadVarVal, &regs, &regs);
++        if (e == NULL) {
++            buf[regs.r[2]] = 0;
++            return buf;
++        }
++        SDL_free(buf);
++        if (e->errnum != 0x1E4)         /* anything but "Buffer overflow" */
++            return NULL;
++    }
++    return NULL;
++}
++
 +static void
 +RISCOS_ReadMenuOptions(void)
 +{
-+    char list[200], *p, *next;
++    char *list, *p, *next;
 +    const char *hint = SDL_GetHint("SDL_RISCOS_MENU_OPTIONS");
 +    riscos_options = 0;
-+    if (hint)
-+        SDL_strlcpy(list, hint, sizeof(list));
-+    else if (RISCOS_ReadVar("SDL_RISCOS_MENU_OPTIONS", list, sizeof(list)))
++    list = hint ? SDL_strdup(hint) : RISCOS_ReadVarAlloc("SDL_RISCOS_MENU_OPTIONS");
++    if (!list)
 +        return;
 +    for (p = list; p && *p && riscos_options < RISCOS_MENU_OPTIONS_MAX; p = next) {
 +        char *eq;
@@ -831,6 +859,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        SDL_strlcpy(riscos_option_var[riscos_options], eq + 1, sizeof(riscos_option_var[0]));
 +        riscos_options++;
 +    }
++    SDL_free(list);
 +}
 +
 +static SDL_bool
@@ -883,14 +912,17 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +}
 +
 +/* "About this program", laid out as Edit's progInfo template: labels on
-+   the left, the values in sunken fields beside them. */
++   the left, the values in sunken fields beside them. Made again when the
++   menu opens if a value has changed (a hint set after the first time). */
++#define RISCOS_INFO_VALUE 256
 +static int
 +RISCOS_InfoWindow(int task)
 +{
 +    static const char *labels[5] = { "Name", "Purpose", "Author", "Ported by", "Version" };
 +    static const char *hints[5] = { NULL, "SDL_RISCOS_APP_PURPOSE", "SDL_RISCOS_APP_AUTHOR",
 +                                    "SDL_RISCOS_APP_PORTED_BY", "SDL_RISCOS_APP_VERSION" };
-+    static char values[5][64];
++    static char values[5][RISCOS_INFO_VALUE];
++    char now[5][RISCOS_INFO_VALUE];
 +    static const char title[] = "About this program";
 +    static const char field_valid[] = "R2";
 +    static struct {
@@ -914,23 +946,29 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    _kernel_swi_regs regs;
 +    int i, rows = 0, h, w = 476;
 +
-+    if (riscos_info_window != -1 && riscos_info_task == task)
-+        return riscos_info_window;
++    SDL_memset(now, 0, sizeof(now));    /* compared whole with values */
++    for (i = 0; i < 5; i++) {
++        const char *v = i == 0 ? RISCOS_AppName() : SDL_GetHint(hints[i]);
++        SDL_strlcpy(now[i], v ? v : "", sizeof(now[i]));
++    }
++    if (riscos_info_window != -1 && riscos_info_task == task) {
++        if (SDL_memcmp(now, values, sizeof(values)) == 0)
++            return riscos_info_window;
++        regs.r[1] = (int)&riscos_info_window;   /* a value changed: make it again */
++        _kernel_swi(Wimp_DeleteWindow, &regs, &regs);
++        riscos_info_window = -1;
++    }
++    SDL_memcpy(values, now, sizeof(values));
 +
 +    SDL_memset(&block, 0, sizeof(block));
-+    /* the fields are as wide as the longest value (16 OS units a character
-+       in the desktop font, and a margin) */
++    /* the fields are as wide as the longest value, as held (16 OS units a
++       character in the desktop font, and a margin) */
++    for (i = 0; i < 5; i++)
++        w = SDL_max(w, 16 * (int)SDL_strlen(values[i]) + 48);
 +    for (i = 0; i < 5; i++) {
-+        const char *v = i == 0 ? RISCOS_AppName() : SDL_GetHint(hints[i]);
-+        if (v)
-+            w = SDL_max(w, 16 * (int)SDL_strlen(v) + 48);
-+    }
-+    for (i = 0; i < 5; i++) {
-+        const char *v = i == 0 ? RISCOS_AppName() : SDL_GetHint(hints[i]);
 +        int top = -4 - 60 * rows;
-+        if (!v || !*v)
++        if (!values[i][0])
 +            continue;
-+        SDL_strlcpy(values[i], v, sizeof(values[i]));
 +        block.icons[2 * rows].x0 = 184; block.icons[2 * rows].y0 = top - 52;
 +        block.icons[2 * rows].x1 = 184 + w; block.icons[2 * rows].y1 = top;
 +        block.icons[2 * rows].flags = 0x1700613D;  /* text, border, filled, indirected, centred */
@@ -976,7 +1014,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    /* Title: the program's name (indirected, so it may be longer than 11
 +       characters; flag bit 8 of the first item says so). */
 +    static char title[64];
-+    int i, n = 0;
++    int i, n = 0, height;
 +
 +    SDL_strlcpy(title, RISCOS_AppName(), sizeof(title));
 +    SDL_memset(riscos_iconbar_menu, 0, sizeof(riscos_iconbar_menu));
@@ -1013,9 +1051,14 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    RISCOS_MenuTicks();
 +    riscos_iconbar_menu[7] |= 0x100;                    /* title indirected */
 +    riscos_iconbar_menu[7 + 6 * (n - 1)] |= 0x80;       /* last item */
++    /* its height: 44 OS units an item, and 24 for each dotted line */
++    height = 44 * n;
++    for (i = 0; i < n; i++)
++        if (riscos_iconbar_menu[7 + 6 * i] & 2)
++            height += 24;
 +    regs.r[1] = (int)riscos_iconbar_menu;
 +    regs.r[2] = x - 64;
-+    regs.r[3] = 96 + 44 * n;                /* just above the icon bar */
++    regs.r[3] = 96 + height;                /* just above the icon bar */
 +    _kernel_swi(Wimp_CreateMenu, &regs, &regs);
 +}
 +
@@ -1076,7 +1119,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +/* 2026: handle one Wimp event. Returns 0 for a null event, 1 otherwise. */
 +static int
 +RISCOS_WimpHandleEvent(_THIS, int reason, RISCOS_PollBlock *event)
- {
++{
 +    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
 +    _kernel_swi_regs regs;
 +
@@ -1205,7 +1248,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +   in a window and in full screen. */
 +static void
 +RISCOS_PollWheel(_THIS)
-+{
+ {
 +    SDL_VideoData *driverdata = (SDL_VideoData *) _this->driverdata;
 +    _kernel_swi_regs regs;
 +    SDL_Window *window;

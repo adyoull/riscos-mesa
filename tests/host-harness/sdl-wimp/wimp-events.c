@@ -3,7 +3,8 @@
 /*
  * wimp-events.c - host test of the SDL RISC OS driver's Wimp event
  * handling (SDL_riscosevents.c): quitting from the desktop
- * (Message_PreQuit, Message_Quit), the close icon, the icon bar menu, the
+ * (Message_PreQuit, Message_Quit), the close icon, the icon bar menu (its
+ * place, options and Info box), the
  * keys handed to the Wimp, and key presses and auto-repeat read from the
  * keyboard (OS_Byte 121/129, delay and rate from OS_Byte 196), the mouse,
  * the pointer kept off the screen's bottom over a full window (so the
@@ -77,6 +78,39 @@ static int fake_ptr_on, fake_ptr[2], fake_ptr_icon = -1;     /* -1: the work are
 static int fake_vis_x0 = 100, fake_vis_y1 = 900;            /* the window's visible area */
 static unsigned char fake_box[9];                           /* the last OS_Word 21,1 block */
 static int n_pointer_set;                                   /* OS_Word 21,3 calls */
+/* System variables (OS_ReadVarVal, OS_SetVarVal) and hints (SDL_GetHint) */
+#define FAKE_VARS 8
+typedef struct { char name[64]; char value[512]; } FakeVar;
+static FakeVar fake_vars[FAKE_VARS], fake_hints[FAKE_VARS];
+static _kernel_oserror err_not_found = { 0x124, "System variable not found" };
+static _kernel_oserror err_overflow = { 0x1E4, "Buffer overflow" };
+static const char *fake_lookup(FakeVar *t, const char *name)
+{
+    int i;
+    for (i = 0; i < FAKE_VARS; i++)
+        if (t[i].name[0] && strcmp(t[i].name, name) == 0)
+            return t[i].value;
+    return NULL;
+}
+static void fake_set(FakeVar *t, const char *name, const char *value)
+{
+    int i, free_slot = -1;
+    for (i = 0; i < FAKE_VARS; i++) {
+        if (t[i].name[0] && strcmp(t[i].name, name) == 0)
+            break;
+        if (!t[i].name[0] && free_slot < 0)
+            free_slot = i;
+    }
+    if (i == FAKE_VARS)
+        i = free_slot;
+    if (i < 0)
+        return;
+    if (value) {
+        snprintf(t[i].name, sizeof t[i].name, "%s", name);
+        snprintf(t[i].value, sizeof t[i].value, "%s", value);
+    } else
+        t[i].name[0] = 0;
+}
 
 _kernel_oserror *_kernel_swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out)
 {
@@ -127,6 +161,22 @@ _kernel_oserror *_kernel_swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out
         break;
     case OS_ReadMonotonicTime:
         out->r[0] = (int)(ticks / 10);
+        break;
+    case OS_ReadVarVal: {       /* as RISC OS: an error if unset or if it doesn't fit */
+        const char *v = fake_lookup(fake_vars, (const char *)(intptr_t)in->r[0]);
+        if (!v)
+            return &err_not_found;
+        if ((int)strlen(v) > in->r[2])
+            return &err_overflow;
+        memcpy((void *)(intptr_t)in->r[1], v, strlen(v));
+        out->r[2] = (int)strlen(v);
+        break;
+    }
+    case Wimp_CreateWindow:
+        out->r[0] = 0x7700 + ncalls;        /* a new handle each time */
+        break;
+    case OS_SetVarVal:
+        fake_set(fake_vars, (const char *)(intptr_t)in->r[0], (const char *)(intptr_t)in->r[1]);
         break;
     default:
         break;
@@ -202,7 +252,22 @@ size_t SDL_strlen_REAL(const char *s) { return strlen(s); }
 char *SDL_getenv_REAL(const char *n) { return getenv(n); }
 int SDL_atoi_REAL(const char *s) { return atoi(s); }
 /* (David Sharp's icon bar menu, 20.3.5-27; and the threads' wait) */
-const char *SDL_GetHint_REAL(const char *n) { (void) n; return NULL; }
+const char *SDL_GetHint_REAL(const char *n) { return fake_lookup(fake_hints, n); }
+/* blocks the driver hands to SWIs must be below 4 GB, as the statics are
+   (-no-pie): a small heap of its own, never given back */
+static char low_heap[1 << 20];
+static size_t low_used;
+void *SDL_malloc_REAL(size_t n)
+{
+    void *p;
+    if (low_used + n > sizeof low_heap) return NULL;
+    p = low_heap + low_used;
+    low_used += (n + 15) & ~(size_t)15;
+    return p;
+}
+void SDL_free_REAL(void *p) { (void) p; }
+char *SDL_strdup_REAL(const char *s) { char *d = SDL_malloc_REAL(strlen(s) + 1); if (d) strcpy(d, s); return d; }
+int SDL_memcmp_REAL(const void *a, const void *b, size_t n) { return memcmp(a, b, n); }
 Uint32 SDL_WasInit_REAL(Uint32 f) { (void) f; return 0; }
 char *SDL_strchr_REAL(const char *s, int c) { return strchr(s, c); }
 int SDL_strcasecmp_REAL(const char *a, const char *b) { return strcasecmp(a, b); }
@@ -373,6 +438,104 @@ static void test_close_and_menu(void)
     reset();
     menu_quit();
     CHECK(n_sdl_quit == 1 && n_close_events == 0, "icon bar menu Quit: SDL_QUIT");
+}
+
+/* The icon bar menu's place and options, and its Info box (after 20.3.5-27) */
+static void open_menu(void)
+{
+    RISCOS_PollBlock event;
+    SDL_zero(event);
+    event.click.window = -2;
+    event.click.icon = vdata.iconbar_icon;
+    event.click.buttons = 2;
+    wimp_event(6, &event);
+}
+
+/* Wimp_CreateWindow's block for the Info box, as RISCOS_InfoWindow makes it */
+typedef struct {
+    int visible[4];
+    int scroll[2];
+    int behind;
+    unsigned int flags;
+    unsigned char colours[8];
+    int extent[4];
+    unsigned int title_flags;
+    unsigned int button_type;
+    int sprite_area;
+    short min_w, min_h;
+    const char *title_buffer;
+    const char *title_validation;
+    int title_length;
+    int icon_count;
+    RISCOS_InfoIcon icons[10];
+} InfoBlock;
+
+static void test_menu_and_info(void)
+{
+    _kernel_swi_regs r;
+    char longvalue[101], list[300];
+    const InfoBlock *b;
+    int i;
+
+    SDL_zero(r);
+    /* Info, two options, Quit (no !Help): 4 items and two dotted lines */
+    reset();
+    fake_set(fake_hints, "SDL_RISCOS_MENU_OPTIONS", "Shadows=Test$Shadows;Full screen=Test$Full");
+    open_menu();
+    CHECK(riscos_menu_count == 4, "Info, two options and Quit (%d items)", riscos_menu_count);
+    CHECK(calls_to(Wimp_CreateMenu, &r, NULL) == 1, "the menu opened");
+    CHECK(r.r[3] == 96 + 4 * 44 + 2 * 24, "its top allows for the two dotted lines (y %d)", r.r[3]);
+    fake_set(fake_hints, "SDL_RISCOS_MENU_OPTIONS", NULL);
+
+    reset();
+    open_menu();
+    calls_to(Wimp_CreateMenu, &r, NULL);
+    CHECK(riscos_menu_count == 2 && r.r[3] == 96 + 2 * 44, "no options, no dotted lines (y %d)", r.r[3]);
+
+    /* a list longer than any fixed buffer, from the variable */
+    reset();
+    list[0] = 0;
+    for (i = 1; i <= 4; i++) {
+        char item[80];
+        snprintf(item, sizeof item, "Option %d=Test$AVeryLongVariableNameForTheOptionNumber%d__________;", i, i);
+        strcat(list, item);
+    }
+    CHECK(strlen(list) > 250, "a long option list (%d characters)", (int)strlen(list));
+    fake_set(fake_vars, "SDL_RISCOS_MENU_OPTIONS", list);
+    open_menu();
+    CHECK(riscos_options == 4, "all four options from a long variable (%d)", riscos_options);
+    CHECK(strcmp(riscos_option_label[3], "Option 4") == 0, "the last one's label (%s)", riscos_option_label[3]);
+    fake_set(fake_vars, "SDL_RISCOS_MENU_OPTIONS", NULL);
+
+    /* a long Info value is shown whole, in a box sized for it */
+    reset();
+    memset(longvalue, 'x', 100);
+    longvalue[100] = 0;
+    fake_set(fake_hints, "SDL_RISCOS_APP_PURPOSE", longvalue);
+    open_menu();
+    CHECK(calls_to(Wimp_CreateWindow, &r, NULL) == 1, "the Info box made again for the new hint");
+    CHECK(calls_to(Wimp_DeleteWindow, NULL, NULL) == 1, "and the old one deleted");
+    b = calls_to(Wimp_CreateWindow, NULL, NULL) ? (const InfoBlock *)(intptr_t)r.r[1] : NULL;
+    CHECK(b && b->icon_count == 4, "two rows, Name and Purpose (%d icons)", b ? b->icon_count : -1);
+    CHECK(b && strcmp(b->icons[2].buffer, longvalue) == 0, "the 100 character value whole (%d)",
+          b ? (int)strlen(b->icons[2].buffer) : -1);
+    CHECK(b && b->icons[2].x1 - b->icons[2].x0 == 16 * 100 + 48, "its field sized for it (%d)",
+          b ? b->icons[2].x1 - b->icons[2].x0 : -1);
+
+    /* unchanged: the same box; a hint set later: made again */
+    reset();
+    open_menu();
+    CHECK(calls_to(Wimp_CreateWindow, NULL, NULL) == 0, "unchanged hints: the same Info box");
+    reset();
+    fake_set(fake_hints, "SDL_RISCOS_APP_VERSION", "1.2");
+    open_menu();
+    CHECK(calls_to(Wimp_CreateWindow, &r, NULL) == 1 && calls_to(Wimp_DeleteWindow, NULL, NULL) == 1,
+          "a hint set after the first menu: the Info box made again");
+    b = calls_to(Wimp_CreateWindow, NULL, NULL) ? (const InfoBlock *)(intptr_t)r.r[1] : NULL;
+    CHECK(b && b->icon_count == 6 && strcmp(b->icons[4].buffer, "1.2") == 0, "with the version (%d icons)",
+          b ? b->icon_count : -1);
+    fake_set(fake_hints, "SDL_RISCOS_APP_PURPOSE", NULL);
+    fake_set(fake_hints, "SDL_RISCOS_APP_VERSION", NULL);
 }
 
 static void test_quit(void)
@@ -916,6 +1079,7 @@ static void *run(void *arg)
     test_prequit_task_only();
     test_prequit_answered_no();
     test_close_and_menu();
+    test_menu_and_info();
     test_mode_change();
     test_full_window_click();
     test_quit();
