@@ -2760,11 +2760,12 @@ diff -ruN a/src/util/os_file.c b/src/util/os_file.c
 diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
 --- a/src/mesa/main/glthread.c
 +++ b/src/mesa/main/glthread.c
-@@ -44,6 +44,12 @@
+@@ -44,6 +44,13 @@
  
  #include "state_tracker/st_context.h"
  
 +#ifdef __riscos__
++#include <stdlib.h>
 +/* riscos-mesa (V3DM$GLThread): where the time goes (drm_riscos.h) */
 +#include "drm_riscos.h"
 +#define RISCOS_GT_NOW() drm_riscos_now_ns()
@@ -2773,7 +2774,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
  static void
  glthread_update_global_locking(struct gl_context *ctx)
  {
-@@ -103,8 +109,36 @@
+@@ -103,8 +110,36 @@
  }
  
  static void
@@ -2810,7 +2811,54 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
     struct glthread_batch *batch = (struct glthread_batch*)job;
     struct gl_context *ctx = batch->ctx;
     unsigned pos = 0;
-@@ -373,12 +407,67 @@
+@@ -218,10 +253,35 @@
+        !screen->caps.allow_mapped_buffers_during_execution)
+       return;
+ 
++#ifdef __riscos__
++   /* riscos-mesa: V3DM$GLQueue batches may wait (glthread.h) */
++   unsigned max_jobs = MARSHAL_MAX_BATCHES - 2;
++   {
++      const char *v = getenv("V3DM$GLQueue");
++      if (v && atoi(v) > 0)
++         max_jobs = atoi(v);
++      if (max_jobs < 2)
++         max_jobs = 2;
++      if (max_jobs > MARSHAL_MAX_BATCHES - 2)
++         max_jobs = MARSHAL_MAX_BATCHES - 2;
++   }
++   uint64_t *buffers = malloc((size_t)MARSHAL_MAX_BATCHES * MARSHAL_MAX_CMD_BUFFER_SIZE);
++   if (!buffers)
++      return;
++   for (unsigned i = 0; i < MARSHAL_MAX_BATCHES; i++)
++      glthread->batches[i].buffer = buffers + (size_t)i * (MARSHAL_MAX_CMD_BUFFER_SIZE / 8);
++   if (!util_queue_init(&glthread->queue, "gl", max_jobs,
++                        1, 0, NULL)) {
++      free(buffers);
++      glthread->batches[0].buffer = NULL;
++      return;
++   }
++#else
+    if (!util_queue_init(&glthread->queue, "gl", MARSHAL_MAX_BATCHES - 2,
+                         1, 0, NULL)) {
+       return;
+    }
++#endif
+ 
+    _mesa_InitHashTable(&glthread->VAOs);
+    _mesa_glthread_reset_vao(&glthread->DefaultVAO);
+@@ -282,6 +342,10 @@
+ 
+       for (unsigned i = 0; i < MARSHAL_MAX_BATCHES; i++)
+          util_queue_fence_destroy(&glthread->batches[i].fence);
++#ifdef __riscos__
++      free(glthread->batches[0].buffer);        /* (all of them: one block) */
++      glthread->batches[0].buffer = NULL;
++#endif
+ 
+       _mesa_DeinitHashTable(&glthread->VAOs, free_vao, NULL);
+       _mesa_glthread_release_upload_buffer(ctx, false);
+@@ -373,12 +437,67 @@
  
     struct glthread_batch *next = glthread->next_batch;
  
@@ -2878,7 +2926,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
  
  /**
   * Waits for all pending batches have been unmarshaled.
-@@ -406,7 +495,14 @@
+@@ -406,7 +525,14 @@
     bool synced = false;
  
     if (!util_queue_fence_is_signalled(&last->fence)) {
@@ -2893,7 +2941,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
        synced = true;
     }
  
-@@ -419,7 +515,7 @@
+@@ -419,7 +545,7 @@
         * restore it after it's done.
         */
        struct _glapi_table *dispatch = GET_DISPATCH();
@@ -2931,7 +2979,36 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tf
 diff -ruN a/src/mesa/main/glthread.h b/src/mesa/main/glthread.h
 --- a/src/mesa/main/glthread.h
 +++ b/src/mesa/main/glthread.h
-@@ -329,6 +329,9 @@
+@@ -46,7 +46,16 @@
+  * waiting batches. There must be at least 1 slot for a waiting batch,
+  * so the minimum number of batches is 3.
+  */
++#ifdef __riscos__
++/* riscos-mesa: up to V3DM$GLQueue batches may wait for the GL thread
++   (254 at most, the default), so the program's thread can record a whole
++   frame without waiting: 0 A.D.'s fight is 190-240 batches. The batches'
++   buffers are allocated when glthread starts (2 MB), not in every
++   context. */
++#define MARSHAL_MAX_BATCHES 256
++#else
+ #define MARSHAL_MAX_BATCHES 8
++#endif
+ 
+ /* Special value for glEnableClientState(GL_PRIMITIVE_RESTART_NV). */
+ #define VERT_ATTRIB_PRIMITIVE_RESTART_NV -1
+@@ -157,7 +166,11 @@
+    unsigned used;
+ 
+    /** Data contained in the command buffer. */
++#ifdef __riscos__
++   uint64_t *buffer;    /* (MARSHAL_MAX_CMD_BUFFER_SIZE bytes, from _mesa_glthread_init) */
++#else
+    uint64_t buffer[MARSHAL_MAX_CMD_BUFFER_SIZE / 8];
++#endif
+ };
+ 
+ struct glthread_client_attrib {
+@@ -329,6 +342,9 @@
  void _mesa_glthread_disable(struct gl_context *ctx);
  void _mesa_glthread_flush_batch(struct gl_context *ctx);
  void _mesa_glthread_finish(struct gl_context *ctx);

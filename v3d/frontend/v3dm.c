@@ -796,7 +796,8 @@ static void glthread_start(v3dm_context *c)
         drm_riscos_poll_waits(c->gl_thread, 1);
     }
     if (!said++)
-        fprintf(stderr, "riscos-mesa: V3DM$GLThread %d: %s\n", glthread_mode,
+        fprintf(stderr, "riscos-mesa: V3DM$GLThread %d (up to %u batches queued, V3DM$GLQueue): %s\n", glthread_mode,
+                ctx->GLThread.enabled ? (unsigned) ctx->GLThread.queue.max_jobs : 0u,
                 !ctx->GLThread.enabled ? "Mesa's GL thread isn't available" :
                 riscos_mesa_thread_on_worker < 0 ? "GL calls on their own thread, asked for an MWC worker core" :
                 glthread_mode == 1 ? "GL calls on their own thread, on core 0 (UnixLib has no MWC)" :
