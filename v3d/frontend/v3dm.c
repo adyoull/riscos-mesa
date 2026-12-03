@@ -791,6 +791,46 @@ static void glthread_start(v3dm_context *c)
     riscos_mesa_thread_on_worker = 0;
 }
 
+/* V3DM$GLThread: a line every 5 s on where the time went, from the
+   frames' ends (drm_riscos_gt: the GL thread's batches and GPU
+   requests, the program's thread's waits for it) */
+static void gt_report(v3dm_context *c)
+{
+    static unsigned long long since;
+    static unsigned frames;
+    unsigned long long now;
+    struct drm_riscos_gt_stats g;
+    double f, ms = 1e-6;
+    if (!c->st->ctx->GLThread.enabled)
+        return;
+    now = drm_riscos_now_ns();
+    if (!since) {
+        since = now;
+        memset(&drm_riscos_gt, 0, sizeof drm_riscos_gt);
+        return;
+    }
+    frames++;
+    if (now - since < 5000000000ull)
+        return;
+    g = drm_riscos_gt;
+    memset(&drm_riscos_gt, 0, sizeof drm_riscos_gt);
+    f = frames;
+    fprintf(stderr, "V3DM$GLThread: %.1f s, %u frames (%.1f a second), a frame:\n", (now - since) / 1e9, frames,
+            frames / ((now - since) / 1e9));
+    fprintf(stderr, "V3DM$GLThread:   GL thread ran %.1f batches in %.2f ms; of that, GPU requests %.2f ms:"
+            " busy checks %.1f (%.2f ms), waits %.1f (%.2f ms, %.1f checks), submits %.1f (%.2f ms), others %.1f (%.2f ms)\n",
+            g.gt_batches / f, g.gt_batch_ns * ms / f,
+            (g.req_ns[0] + g.req_ns[1] + g.req_ns[2] + g.req_ns[3]) * ms / f,
+            g.req_n[0] / f, g.req_ns[0] * ms / f, g.req_n[1] / f, g.req_ns[1] * ms / f, g.polls / f,
+            g.req_n[2] / f, g.req_ns[2] * ms / f, g.req_n[3] / f, g.req_ns[3] * ms / f);
+    fprintf(stderr, "V3DM$GLThread:   program's thread waited %.2f ms with the queue full (%.1f times) and %.2f ms at syncs"
+            " (%.1f), then ran %.1f batches itself in %.2f ms\n",
+            g.app_full_ns * ms / f, g.app_fulls / f, g.app_sync_ns * ms / f, g.app_syncs / f,
+            g.app_batches / f, g.app_batch_ns * ms / f);
+    since = now;
+    frames = 0;
+}
+
 /* the GL thread (if any) has done everything recorded for c */
 static void gt_finish(v3dm_context *c)
 {
@@ -1233,6 +1273,7 @@ void v3dm_end_frame(v3dm_context *c)
     if (!c || !c->fb)
         return;
     gt_finish(c);
+    gt_report(c);
     flush_kept_drawing(c);
     pipe = c->st->pipe;
     if (!dev.keep_depth && pipe->invalidate_resource && c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL])
@@ -1259,6 +1300,7 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
     if (!c || !c->fb)
         return;
     gt_finish(c);
+    gt_report(c);
     b = c->fb;
     pipe = c->st->pipe;
     flush_kept_drawing(c);

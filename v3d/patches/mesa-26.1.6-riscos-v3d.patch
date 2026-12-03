@@ -2714,3 +2714,103 @@ diff -ruN a/src/util/os_file.c b/src/util/os_file.c
  #else
  int
  os_dupfd_cloexec(int fd)
+diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
+--- a/src/mesa/main/glthread.c
++++ b/src/mesa/main/glthread.c
+@@ -44,6 +44,12 @@
+ 
+ #include "state_tracker/st_context.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa (V3DM$GLThread): where the time goes (drm_riscos.h) */
++#include "drm_riscos.h"
++#define RISCOS_GT_NOW() drm_riscos_now_ns()
++#endif
++
+ static void
+ glthread_update_global_locking(struct gl_context *ctx)
+ {
+@@ -103,8 +109,36 @@
+ }
+ 
+ static void
++glthread_unmarshal_batch_(void *job, void *gdata, int thread_index);
++
++#ifdef __riscos__
++/* the GL thread's batches (from the queue) */
++static void
+ glthread_unmarshal_batch(void *job, void *gdata, int thread_index)
+ {
++   unsigned long long t0 = RISCOS_GT_NOW();
++   glthread_unmarshal_batch_(job, gdata, thread_index);
++   drm_riscos_gt.gt_batch_ns += RISCOS_GT_NOW() - t0;
++   drm_riscos_gt.gt_batches++;
++}
++
++/* the program's thread's (at a sync) */
++static void
++glthread_unmarshal_batch_here(void *job)
++{
++   unsigned long long t0 = RISCOS_GT_NOW();
++   glthread_unmarshal_batch_(job, NULL, 0);
++   drm_riscos_gt.app_batch_ns += RISCOS_GT_NOW() - t0;
++   drm_riscos_gt.app_batches++;
++}
++#else
++#define glthread_unmarshal_batch glthread_unmarshal_batch_
++#define glthread_unmarshal_batch_here(job) glthread_unmarshal_batch_(job, NULL, 0)
++#endif
++
++static void
++glthread_unmarshal_batch_(void *job, void *gdata, int thread_index)
++{
+    struct glthread_batch *batch = (struct glthread_batch*)job;
+    struct gl_context *ctx = batch->ctx;
+    unsigned pos = 0;
+@@ -373,8 +407,22 @@
+ 
+    struct glthread_batch *next = glthread->next_batch;
+ 
++#ifdef __riscos__
++   /* (util_queue_add_job waits while the queue is full: the GL thread is
++      that many batches behind) */
++   unsigned long long t0 = RISCOS_GT_NOW();
++#endif
+    util_queue_add_job(&glthread->queue, next, &next->fence,
+                       glthread_unmarshal_batch, NULL, 0);
++#ifdef __riscos__
++   {
++      unsigned long long t = RISCOS_GT_NOW() - t0;
++      if (t > 20000) {                  /* (more than adding a job: it waited) */
++         drm_riscos_gt.app_full_ns += t;
++         drm_riscos_gt.app_fulls++;
++      }
++   }
++#endif
+    glthread->last = glthread->next;
+    glthread->next = (glthread->next + 1) % MARSHAL_MAX_BATCHES;
+    glthread->next_batch = &glthread->batches[glthread->next];
+@@ -406,7 +454,14 @@
+    bool synced = false;
+ 
+    if (!util_queue_fence_is_signalled(&last->fence)) {
++#ifdef __riscos__
++      unsigned long long t0 = RISCOS_GT_NOW();
++#endif
+       util_queue_fence_wait(&last->fence);
++#ifdef __riscos__
++      drm_riscos_gt.app_sync_ns += RISCOS_GT_NOW() - t0;
++      drm_riscos_gt.app_syncs++;
++#endif
+       synced = true;
+    }
+ 
+@@ -419,7 +474,7 @@
+        * restore it after it's done.
+        */
+       struct _glapi_table *dispatch = GET_DISPATCH();
+-      glthread_unmarshal_batch(next, NULL, 0);
++      glthread_unmarshal_batch_here(next);
+       _mesa_glapi_set_dispatch(dispatch);
+ 
+       /* It's not a sync because we don't enqueue partial batches, but

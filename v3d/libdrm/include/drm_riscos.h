@@ -144,6 +144,21 @@ void drm_riscos_deadline_after(uint64_t ns, int64_t *sec, int64_t *nsec);
    worker core: a wait forwarded to core 0 would stop the program's own
    thread there until the GPU finished. on = 0 forgets t. */
 void drm_riscos_poll_waits(unsigned long t, int on);
+/* (V3DM$GLThread) where the GL thread's time goes, and the program
+   thread's waits for it; filled by libdrm and glthread.c, read and reset
+   by v3dm every 5 s. Times in ns (drm_riscos_now_ns). */
+struct drm_riscos_gt_stats {
+    unsigned long long gt_batch_ns, gt_batches;       /* batches run by the GL thread */
+    unsigned long long app_batch_ns, app_batches;     /* batches run by the program's thread (at a sync) */
+    unsigned long long app_full_ns, app_fulls;        /* program's thread waiting: the queue was full */
+    unsigned long long app_sync_ns, app_syncs;        /* waiting at a sync (swap, read-back...) */
+    unsigned long long req_ns[4], req_n[4];           /* the GL thread's GPU requests: busy checks, waits, submits, others */
+    unsigned long long polls;                         /* checks made by its waits */
+};
+extern struct drm_riscos_gt_stats drm_riscos_gt;
+/* a clock for timing short stretches in one thread: the generic timer
+   on an MWC worker (no SWI), clock_gettime elsewhere */
+unsigned long long drm_riscos_now_ns(void);
 
 #ifdef __cplusplus
 }

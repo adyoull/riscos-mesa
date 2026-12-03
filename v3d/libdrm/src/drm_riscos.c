@@ -410,9 +410,13 @@ static int hal_counter(int entry, unsigned *out)
 }
 
 /* seconds, to the HAL counter's precision where it has one */
+static int on_worker(void);
+static int polls_waits(void);
 static double stats_now(void)
 {
     unsigned cs1 = 0, cs2 = 0, cnt = 0;
+    if (polls_waits())                  /* (the GL thread on a worker: no SWIs, they'd go to core 0) */
+        return drm_riscos_now_ns() / 1e9;
     if (!hal_rate && !(hal_counter(HAL_CounterRate, &hal_rate) && hal_counter(HAL_CounterPeriod, &hal_period) &&
                        hal_rate >= 10000 && hal_period))
         hal_rate = 1;                       /* centiseconds only */
@@ -701,7 +705,9 @@ static _kernel_oserror *wait_relative(int fd, unsigned long request, void *arg, 
    finished. Instead each wait is made with no time to wait (a busy
    check), and repeated every V3DM$WorkerPoll microseconds (100 by
    default; each check costs core 0 about 3 us) until it ends or its time
-   is up. The pause is spun on the worker, timed by the generic timer,
+   is up. The first checks come sooner (10 us, then 20, 40...): most of
+   these waits are short, and a whole pause each made a 10 us wait cost
+   over 100 (0 A.D., 28test3). The pause is spun on the worker, timed by the generic timer,
    which MWC lets workers read (a UnixLib clock call might be a SWI). Only
    the threads v3dm names (drm_riscos_poll_waits) wait this way, and only
    while TPIDRURO says they're on a worker (it's 0 on core 0). */
@@ -758,12 +764,21 @@ static uint64_t worker_ticks_per_s(void)
     return f ? f : 54000000;
 }
 
+struct drm_riscos_gt_stats drm_riscos_gt;
+
+unsigned long long drm_riscos_now_ns(void)
+{
+    if (poll_threads && on_worker())
+        return worker_ticks() * 1000 / (worker_ticks_per_s() / 1000000);
+    return (unsigned long long) clock_ns();
+}
+
 /* the wait at arg, its timeout either relative (ns, *rel) or absolute
    (ns on the modules' clock, *abs) */
 static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int *r,
                                   uint64_t *rel, int64_t *abs)
 {
-    uint64_t hz = worker_ticks_per_s(), start = worker_ticks(), end, pause, left;
+    uint64_t hz = worker_ticks_per_s(), start = worker_ticks(), end, pause, step, left;
     _kernel_oserror *e;
     if (poll_us < 0) {
         const char *v = getenv("V3DM$WorkerPoll");
@@ -772,6 +787,9 @@ static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int 
             poll_us = 1;
     }
     pause = hz * (uint64_t) poll_us / 1000000;
+    step = hz * 10 / 1000000;           /* the first check again after 10 us, then 20, 40... up to the pause */
+    if (step > pause)
+        step = pause;
     if (rel)
         left = *rel;
     else
@@ -785,6 +803,7 @@ static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int 
         else
             *abs = 0;                   /* (in the past: a busy check) */
         e = module_ioctl(fd, request, arg, r);
+        drm_riscos_gt.polls++;
         if (rel)
             *rel = keep_rel;
         else
@@ -794,9 +813,11 @@ static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int 
         now = worker_ticks();
         if (now >= end)
             break;
-        next = end - now < pause ? end : now + pause;
+        next = end - now < step ? end : now + step;
         while (worker_ticks() < next)
             ;
+        if (step < pause)
+            step = step * 2 < pause ? step * 2 : pause;
     }
     if (rel) {
         uint64_t used = (worker_ticks() - start) * 1000000 / hz * 1000;
@@ -898,9 +919,24 @@ int drmIoctl(int fd, unsigned long request, void *arg)
            threads (planned: UnixLib after rc10); absolute deadlines are
            unchanged and relative timeouts already counted down, so the
            request carries on where it stopped. V3DM$Stats counts it once. */
+        int gt = polls_waits();
+        unsigned long long g0 = gt ? drm_riscos_now_ns() : 0;
+        int kind = 3;
+        if (gt) {
+            if (request == DRM_IOCTL_V3D_WAIT_BO && !strcmp(device.name, "v3d"))
+                kind = ((struct drm_v3d_wait_bo *) arg)->timeout_ns ? 1 : 0;
+            else if (request == DRM_IOCTL_SYNCOBJ_WAIT)
+                kind = 1;
+            else if (request == DRM_IOCTL_V3D_SUBMIT_CL && !strcmp(device.name, "v3d"))
+                kind = 2;
+        }
         do
             e = ioctl_maybe_sliced(fd, request, arg, &r);
         while (!e && (r == -4 || r == -11));    /* EINTR, EAGAIN (Linux's) */
+        if (gt) {
+            drm_riscos_gt.req_ns[kind] += drm_riscos_now_ns() - g0;
+            drm_riscos_gt.req_n[kind]++;
+        }
     }
     if (!e)
         drm_riscos_dump_after(request, arg, r);

@@ -4,4 +4,5 @@
 int es_cube_init(int es2, int w, int h);    /* current context; 0 = shaders failed */
 void es_cube_resize(int w, int h);
 void es_cube_draw(float angle);
+extern int es_cube_draws;     /* ES 2: draws a frame, each with its own matrix (1) */
 #endif
