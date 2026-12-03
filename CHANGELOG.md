@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-28 (in development)
+
+- **`*Set V3DM$CallTime 1` measures how much of a program's time goes inside Mesa's GL functions** (on the GPU): the busiest ones (draws, uniforms, binds, state changes, uploads, and those that give a value back) are counted, one call in 16 of each is timed, and every 5 s a line per function and the totals go to stderr. For deciding whether moving Mesa's work onto another core (Mesa's glthread, with MWC) can pay for a program such as 0 A.D.
+
 ## 20.3.5-27: other threads run during GPU waits, EGL fences on the GPU, and Mesa's vc4 and etnaviv drivers
 
 Natively on a Pi 4, a threaded program's other threads now get the processor while one waits for the GPU, and the waiting thread gets it back as soon as the GPU is done (with V3DRender 0.52's `sleep on` and a program linked with UnixLib 5.0.3.13-rc12). EGL fences made in a GPU context are the GPU's own rather than a `glFinish`; `eglGetProcAddress` finds the GL functions only Mesa 26 has; a GL view placed in a window's work area is shown by the GPU; and programs that draw with `glBegin`/`glEnd` show their drawing in a window again. SDL windows with vsync lose less to their sound threads, and SDL's icon bar menu grows Info, Help and options (David Sharp). The GPU library also carries Mesa's vc4 and etnaviv drivers, for VC4Render and EtnaRender, and can have a program's GPU memory claimed when it starts (`V3DM_RESERVE`).
