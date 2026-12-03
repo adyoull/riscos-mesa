@@ -48,6 +48,7 @@
 #include "frontend/winsys_handle.h"
 #include "main/errors.h"
 #include "main/context.h"
+#include "main/glthread.h"
 #include "state_tracker/st_cb_bitmap.h"
 #include "drm_riscos.h"
 #include "v3dm.h"
@@ -90,6 +91,7 @@ struct v3dm_context {
        panel), and the serial it was last updated for */
     struct pipe_resource *overlay;
     unsigned overlay_serial;
+    unsigned long gl_thread;            /* V3DM$GLThread: its thread, its waits polled; 0: none */
 };
 
 /* Mesa's driver for RISC3D's GPU module (the table in v3dm_init): only
@@ -481,6 +483,14 @@ static bool validate_egl_image(struct pipe_frontend_screen *fscreen, void *image
 
 /* ---- the device ---- */
 
+/* (V3DM$GLThread) called on Mesa's GL thread as it starts; nothing to
+   do (dri's adds the thread to its HUD) */
+static void set_background_context(struct st_context *st, struct util_queue_monitoring *queue_info)
+{
+    (void) st;
+    (void) queue_info;
+}
+
 static int get_param(struct pipe_frontend_screen *fscreen, enum st_manager_param param)
 {
     (void) fscreen;
@@ -671,6 +681,7 @@ int v3dm_init(void)
     dev.fscreen->get_param = get_param;
     dev.fscreen->get_egl_image = get_egl_image;
     dev.fscreen->validate_egl_image = validate_egl_image;
+    dev.fscreen->set_background_context = set_background_context;
     return 1;
 }
 
@@ -741,6 +752,60 @@ static const enum pipe_format depth_formats[] = {
 
 /* ---- contexts ---- */
 
+/* V3DM$GLThread (a test, off by default): Mesa's glthread. The
+   program's GL calls are recorded and carried out by a thread of Mesa's
+   own, so drawing (validation, state, the GPU's command lists) overlaps
+   the program's next work. 1: that thread asks for a Multicore (MWC)
+   worker core, where UnixLib 5.0.3.13 and MWC are there (with no MWC it
+   shares core 0); 2: it stays on core 0. Its GPU waits are polled while
+   it's on a worker (drm_riscos_poll_waits). Everything here that uses
+   the context itself first waits for the thread to catch up
+   (gt_finish). */
+extern int riscos_mesa_thread_on_worker;        /* (c11/impl/threads_posix.c) */
+static int glthread_mode = -1;
+
+static void glthread_start(v3dm_context *c)
+{
+    struct gl_context *ctx = c->st->ctx;
+    static int said;
+    if (glthread_mode < 0) {
+        const char *v = getenv("V3DM$GLThread");
+        glthread_mode = v && *v ? atoi(v) : 0;
+        if (glthread_mode < 0 || glthread_mode > 2)
+            glthread_mode = 0;
+    }
+    if (!glthread_mode)
+        return;
+    riscos_mesa_thread_on_worker = glthread_mode == 1;
+    _mesa_glthread_init(ctx);
+    if (ctx->GLThread.enabled && riscos_mesa_thread_on_worker < 0) {
+        c->gl_thread = (unsigned long) ctx->GLThread.queue.threads[0];
+        drm_riscos_poll_waits(c->gl_thread, 1);
+    }
+    if (!said++)
+        fprintf(stderr, "riscos-mesa: V3DM$GLThread %d: %s\n", glthread_mode,
+                !ctx->GLThread.enabled ? "Mesa's GL thread isn't available" :
+                riscos_mesa_thread_on_worker < 0 ? "GL calls on their own thread, asked for an MWC worker core" :
+                glthread_mode == 1 ? "GL calls on their own thread, on core 0 (UnixLib has no MWC)" :
+                "GL calls on their own thread, on core 0");
+    riscos_mesa_thread_on_worker = 0;
+}
+
+/* the GL thread (if any) has done everything recorded for c */
+static void gt_finish(v3dm_context *c)
+{
+    if (c && c->st && c->st->ctx->GLThread.enabled)
+        _mesa_glthread_finish(c->st->ctx);
+}
+
+/* and for the context current in this thread */
+static void gt_finish_current(void)
+{
+    struct st_context *st;
+    if (glthread_mode > 0 && (st = st_api_get_current()) != NULL && st->ctx->GLThread.enabled)
+        _mesa_glthread_finish(st->ctx);
+}
+
 v3dm_context *v3dm_create(int api, int major, int minor, int depth, v3dm_context *share)
 {
     return v3dm_create_format(api, major, minor, depth, share, 32);
@@ -785,6 +850,7 @@ v3dm_context *v3dm_create_format(int api, int major, int minor, int depth, v3dm_
         return NULL;
     }
     c->st->frontend_context = c;
+    glthread_start(c);
     return c;
 }
 
@@ -831,8 +897,10 @@ int v3dm_make_current(v3dm_context *c, unsigned width, unsigned height)
     struct v3dm_buffer *gone = NULL;
     unsigned i;
     int ok;
+    gt_finish_current();
     if (!c)
         return st_api_make_current(NULL, NULL, NULL);
+    gt_finish(c);
     if (!fb_fits(c->fb, width, height, c->target, c->target_row_bytes, c->tiled)) {
         struct v3dm_buffer *b = NULL;
         for (i = 0; i < V3DM_SPARE_FBS && !b; i++)
@@ -888,6 +956,7 @@ int v3dm_draw_into(v3dm_context *c, void *pixels, int row_bytes, unsigned width,
 {
     if (!c)
         return 0;
+    gt_finish(c);
     if (!pixels)
         drop_targets(c);
     c->target = pixels;
@@ -902,6 +971,7 @@ int v3dm_draw_tiled(v3dm_context *c, int on, unsigned width, unsigned height)
 {
     if (!c || (on && dev.kind != KIND_V3D))
         return 0;                       /* (only V3DRender shows the GPU's tiles) */
+    gt_finish(c);
     if (on && c->target)
         drop_targets(c);
     if (on)
@@ -1028,6 +1098,7 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
         return -ENODEV;
     if (dev.kind != KIND_V3D)
         return -ENOTTY;                 /* no present: plotted */
+    gt_finish(c);
     /* Overlapped (v3dm_end_frame_shown): in a swap, the frame before this
        one (show), finished while the program drew this one, presented
        before this one's jobs are submitted, so the GPU draws this one
@@ -1161,6 +1232,7 @@ void v3dm_end_frame(v3dm_context *c)
     struct pipe_context *pipe;
     if (!c || !c->fb)
         return;
+    gt_finish(c);
     flush_kept_drawing(c);
     pipe = c->st->pipe;
     if (!dev.keep_depth && pipe->invalidate_resource && c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL])
@@ -1186,6 +1258,7 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
     struct pipe_context *pipe;
     if (!c || !c->fb)
         return;
+    gt_finish(c);
     b = c->fb;
     pipe = c->st->pipe;
     flush_kept_drawing(c);
@@ -1265,6 +1338,7 @@ void v3dm_swap_end(v3dm_context *c)
 {
     if (!c || !c->fb)
         return;
+    gt_finish(c);
     pipe_resource_reference(&c->fb->show, NULL);
     if (c->unflushed) {
         st_context_flush(c->st, 0, NULL, NULL, NULL);
@@ -1288,6 +1362,7 @@ int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int s
     int w = width, h = height;
     if (!c || !c->fb || !rgba || width <= 0 || height <= 0 || x < 0 || y < 0)
         return -1;
+    gt_finish(c);
     dst = c->fb->textures[c->fb->main];
     if (!dst)
         return -1;
@@ -1345,6 +1420,8 @@ int v3dm_report_oom(void)
     if (dev.kind != KIND_V3D)
         return 0;                       /* (v3d's stand-in buffers only) */
     n = p_atomic_xchg(&v3d_screen(dev.screen)->riscos_oom, 0);
+    if (n > 0)
+        gt_finish_current();
     if (n > 0 && (st = st_api_get_current()) != NULL)
         _mesa_error(st->ctx, GL_OUT_OF_MEMORY, "the GPU's memory is full (%d buffers refused)", n);
     return n;
@@ -1355,6 +1432,7 @@ void *v3dm_fence_create(v3dm_context *c)
     struct pipe_fence_handle *f = NULL;
     if (!c || !dev.screen || !dev.screen->fence_finish || !dev.screen->fence_reference)
         return NULL;
+    gt_finish(c);
     st_context_flush(c->st, 0, &f, NULL, NULL);
     if (c->fb)
         c->unflushed = 0;               /* (an overlapped frame's jobs went too) */
@@ -1377,6 +1455,7 @@ void v3dm_fence_destroy(void *fence)
 
 int v3dm_finish(v3dm_context *c)
 {
+    gt_finish(c);
     return c ? fb_finish(c, c->fb) : -1;
 }
 
@@ -1384,6 +1463,7 @@ void v3dm_destroy(v3dm_context *c)
 {
     if (!c)
         return;
+    gt_finish(c);
     drop_targets(c);                    /* the caller may free its memory after this */
     /* (st_destroy_context binds c while it works and then binds again
        whatever this thread had current, so c mustn't be that) */
@@ -1391,6 +1471,8 @@ void v3dm_destroy(v3dm_context *c)
         st_api_make_current(NULL, NULL, NULL);
     st_context_flush(c->st, 0, NULL, NULL, NULL);
     st_destroy_context(c->st);
+    if (c->gl_thread)
+        drm_riscos_poll_waits(c->gl_thread, 0);
     fb_destroy(c->fb);
     pipe_resource_reference(&c->scaled, NULL);
     pipe_resource_reference(&c->overlay, NULL);
@@ -1454,6 +1536,7 @@ int v3dm_read(v3dm_context *c, void *pixels, int row_bytes, int top_first)
     int bgra;
     if (!c || !c->fb)
         return -1;
+    gt_finish(c);
     res = c->fb->textures[ST_ATTACHMENT_BACK_LEFT] ? c->fb->textures[ST_ATTACHMENT_BACK_LEFT]
                                                    : c->fb->textures[ST_ATTACHMENT_FRONT_LEFT];
     if (c->fb->rotated && c->fb->other)

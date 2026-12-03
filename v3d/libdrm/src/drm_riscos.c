@@ -34,6 +34,7 @@
 #include <string.h>
 #include <time.h>
 #include <kernel.h>
+#include <pthread.h>
 #include <swis.h>
 
 #include <stdio.h>
@@ -694,8 +695,129 @@ static _kernel_oserror *wait_relative(int fd, unsigned long request, void *arg, 
     }
 }
 
+/* (V3DM$GLThread) Waits by the GL thread on an MWC worker core. A SWI
+   from a worker runs on core 0 (MWC forwards it), so a blocking wait
+   there would hold core 0, and the program's own thread, until the GPU
+   finished. Instead each wait is made with no time to wait (a busy
+   check), and repeated every V3DM$WorkerPoll microseconds (100 by
+   default; each check costs core 0 about 3 us) until it ends or its time
+   is up. The pause is spun on the worker, timed by the generic timer,
+   which MWC lets workers read (a UnixLib clock call might be a SWI). Only
+   the threads v3dm names (drm_riscos_poll_waits) wait this way, and only
+   while TPIDRURO says they're on a worker (it's 0 on core 0). */
+#define POLL_THREADS 8
+static pthread_t poll_thread[POLL_THREADS];
+static int poll_threads;                /* entries in use */
+static int poll_us = -1;
+
+void drm_riscos_poll_waits(unsigned long t, int on)
+{
+    pthread_t th = (pthread_t) t;
+    int i;
+    for (i = 0; i < poll_threads; i++)
+        if (pthread_equal(poll_thread[i], th)) {
+            if (!on)
+                poll_thread[i] = poll_thread[--poll_threads];
+            return;
+        }
+    if (on && poll_threads < POLL_THREADS)
+        poll_thread[poll_threads++] = th;
+}
+
+static int on_worker(void)
+{
+    unsigned v;
+    __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));   /* TPIDRURO */
+    return v != 0;
+}
+
+static int polls_waits(void)
+{
+    pthread_t self;
+    int i;
+    if (!poll_threads)
+        return 0;
+    self = pthread_self();
+    for (i = 0; i < poll_threads; i++)
+        if (pthread_equal(poll_thread[i], self))
+            return on_worker();
+    return 0;
+}
+
+static uint64_t worker_ticks(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("isb\n\tmrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));   /* CNTVCT */
+    return (uint64_t) hi << 32 | lo;
+}
+
+static uint64_t worker_ticks_per_s(void)
+{
+    uint32_t f;
+    __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(f));   /* CNTFRQ */
+    return f ? f : 54000000;
+}
+
+/* the wait at arg, its timeout either relative (ns, *rel) or absolute
+   (ns on the modules' clock, *abs) */
+static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int *r,
+                                  uint64_t *rel, int64_t *abs)
+{
+    uint64_t hz = worker_ticks_per_s(), start = worker_ticks(), end, pause, left;
+    _kernel_oserror *e;
+    if (poll_us < 0) {
+        const char *v = getenv("V3DM$WorkerPoll");
+        poll_us = v ? atoi(v) : 100;
+        if (poll_us < 1)
+            poll_us = 1;
+    }
+    pause = hz * (uint64_t) poll_us / 1000000;
+    if (rel)
+        left = *rel;
+    else
+        left = *abs > module_cs_ns() ? (uint64_t) (*abs - module_cs_ns()) : 0;
+    end = left >= UINT64_MAX / hz ? UINT64_MAX : start + left / 1000 * hz / 1000000;
+    for (;;) {
+        uint64_t keep_rel = rel ? *rel : 0, now, next;
+        int64_t keep_abs = abs ? *abs : 0;
+        if (rel)
+            *rel = 0;
+        else
+            *abs = 0;                   /* (in the past: a busy check) */
+        e = module_ioctl(fd, request, arg, r);
+        if (rel)
+            *rel = keep_rel;
+        else
+            *abs = keep_abs;
+        if (e || !is_timeout(*r))
+            break;
+        now = worker_ticks();
+        if (now >= end)
+            break;
+        next = end - now < pause ? end : now + pause;
+        while (worker_ticks() < next)
+            ;
+    }
+    if (rel) {
+        uint64_t used = (worker_ticks() - start) * 1000000 / hz * 1000;
+        *rel = used < *rel ? *rel - used : 0;
+    }
+    return e;
+}
+
 static _kernel_oserror *ioctl_maybe_sliced(int fd, unsigned long request, void *arg, int *r)
 {
+    if (polls_waits()) {
+        const char *n = device.name;
+        if (request == DRM_IOCTL_SYNCOBJ_WAIT)
+            return poll_wait(fd, request, arg, r, NULL, (int64_t *) &((struct drm_syncobj_wait *) arg)->timeout_nsec);
+        if (!strcmp(n, "v3d") && request == DRM_IOCTL_V3D_WAIT_BO)
+            return poll_wait(fd, request, arg, r, (uint64_t *) &((struct drm_v3d_wait_bo *) arg)->timeout_ns, NULL);
+        if (!strcmp(n, "vc4") && request == DRM_IOCTL_VC4_WAIT_SEQNO)
+            return poll_wait(fd, request, arg, r, (uint64_t *) &((struct drm_vc4_wait_seqno *) arg)->timeout_ns, NULL);
+        if (!strcmp(n, "vc4") && request == DRM_IOCTL_VC4_WAIT_BO)
+            return poll_wait(fd, request, arg, r, (uint64_t *) &((struct drm_vc4_wait_bo *) arg)->timeout_ns, NULL);
+    }
     if (wait_slice_ms < 0) {
         const char *v = getenv("V3DM$WaitSlice");
         wait_slice_ms = v ? atoi(v) : 2;

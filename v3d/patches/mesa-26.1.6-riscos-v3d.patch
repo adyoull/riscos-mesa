@@ -47,7 +47,25 @@ diff -ruN a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
 diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
 --- a/src/c11/impl/threads_posix.c
 +++ b/src/c11/impl/threads_posix.c
-@@ -19,7 +19,7 @@
+@@ -12,6 +12,17 @@
+ 
+ #include "c11/threads.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: set to 1 by v3dm (V3DM$GLThread) just before Mesa makes
++   its GL thread; thrd_create then asks for an MWC worker core, and leaves
++   -1 if it could ask, 0 if not. UnixLib 5.0.3.13 has
++   pthread_attr_setmwc_np; older ones don't. */
++int riscos_mesa_thread_on_worker;
++extern int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) __attribute__((weak));
++#pragma weak pthread_attr_init
++#pragma weak pthread_attr_destroy
++#endif
++
+ /*
+ Configuration macro:
+ 
+@@ -19,7 +30,7 @@
      Use pthread_mutex_timedlock() for `mtx_timedlock()'
      Otherwise use mtx_trylock() + *busy loop* emulation.
  */
@@ -56,6 +74,36 @@ diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
  #define EMULATED_THREADS_USE_NATIVE_TIMEDLOCK
  #endif
  
+@@ -252,6 +263,29 @@
+     if (!pack) return thrd_nomem;
+     pack->func = func;
+     pack->arg = arg;
++#ifdef __riscos__
++    if (riscos_mesa_thread_on_worker > 0) {
++        /* riscos-mesa (V3DM$GLThread): this thread asks UnixLib for a
++           Multicore (MWC) worker core. The three names are weak: a
++           program whose UnixLib has no MWC (or, linked statically, didn't
++           export them) gets a thread like any other. */
++        pthread_attr_t attr;
++        int r;
++        riscos_mesa_thread_on_worker = 0;
++        if (pthread_attr_setmwc_np && pthread_attr_init && pthread_attr_destroy &&
++            pthread_attr_init(&attr) == 0) {
++            pthread_attr_setmwc_np(&attr, 1);
++            r = pthread_create(thr, &attr, impl_thrd_routine, pack);
++            pthread_attr_destroy(&attr);
++            if (r != 0) {
++                free(pack);
++                return thrd_error;
++            }
++            riscos_mesa_thread_on_worker = -1;  /* (asked for: see v3dm.c) */
++            return thrd_success;
++        }
++    }
++#endif
+     if (pthread_create(thr, NULL, impl_thrd_routine, pack) != 0) {
+         free(pack);
+         return thrd_error;
 diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_bufmgr.c
 --- a/src/gallium/drivers/v3d/v3d_bufmgr.c
 +++ b/src/gallium/drivers/v3d/v3d_bufmgr.c
@@ -650,7 +698,37 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 diff -ruN a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
 --- a/src/gallium/drivers/v3d/v3d_resource.c
 +++ b/src/gallium/drivers/v3d/v3d_resource.c
-@@ -966,6 +966,17 @@
+@@ -155,6 +155,12 @@
+         }
+ 
+         pipe_resource_reference(&ptrans->resource, NULL);
++#ifdef __riscos__
++        if (ptrans->usage & PIPE_MAP_THREAD_SAFE) {
++                free(trans);            /* (riscos-mesa: see transfer_map) */
++                return;
++        }
++#endif
+         slab_free(&v3d->transfer_pool, ptrans);
+ }
+ 
+@@ -290,6 +296,16 @@
+ 
+         v3d_map_usage_prep(pctx, prsc, usage);
+ 
++#ifdef __riscos__
++        /* riscos-mesa (V3DM$GLThread): glthread maps its upload buffers
++           (unsynchronized, so v3d_map_usage_prep did nothing) on the
++           program's thread while the GL thread uses the context: the
++           transfer comes from the heap, not the context's pool, as iris
++           does. */
++        if (usage & PIPE_MAP_THREAD_SAFE)
++                trans = calloc(1, sizeof(*trans));
++        else
++#endif
+         trans = slab_zalloc(&v3d->transfer_pool);
+         if (!trans)
+                 return NULL;
+@@ -966,6 +982,17 @@
          case WINSYS_HANDLE_TYPE_FD:
                  rsc->bo = v3d_bo_open_dmabuf(screen, whandle->handle);
                  break;
@@ -713,12 +791,19 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_s
  
          caps->max_compute_units = 1;
          caps->subgroup_sizes = 16;
-@@ -369,6 +384,9 @@
+@@ -369,6 +384,16 @@
          caps->image_store_formatted = false;
  
          caps->native_fence_fd = true;
 +#ifdef __riscos__
 +        caps->native_fence_fd = false;  /* riscos-mesa: sync files can't be merged or shared */
++        /* riscos-mesa (V3DM$GLThread): glthread's upload buffers are mapped
++           on the program's thread while the GL thread draws. Buffers are
++           linear and mapped once (bo->map), and a thread-safe map takes
++           its transfer from the heap, not the context's pool
++           (v3d_resource.c), so such maps are safe. Only glthread reads
++           this, and only v3dm starts glthread. */
++        caps->map_unsynchronized_thread_safe = true;
 +#endif
  
          caps->clip_planes = 0;

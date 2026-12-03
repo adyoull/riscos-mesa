@@ -139,6 +139,11 @@ int drm_riscos_munmap(void *addr, size_t size);
    sec/nsec): the absolute deadlines etnaviv's requests carry (WAIT_FENCE,
    GEM_CPU_PREP, GEM_WAIT) */
 void drm_riscos_deadline_after(uint64_t ns, int64_t *sec, int64_t *nsec);
+/* (V3DM$GLThread) the GPU waits of thread t (a pthread_t, as an
+   unsigned long) are made by polling while it runs on a Multicore (MWC)
+   worker core: a wait forwarded to core 0 would stop the program's own
+   thread there until the GPU finished. on = 0 forgets t. */
+void drm_riscos_poll_waits(unsigned long t, int on);
 
 #ifdef __cplusplus
 }
