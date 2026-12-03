@@ -25,6 +25,7 @@ struct ct_fn {
     const char *name;
     void (**real)(void);
     void (*wrap)(void);
+    int readback;                       /* gives a value back (glthread would wait) */
     unsigned long calls, sampled;
     unsigned long long ns;              /* in the sampled calls */
 };
@@ -53,7 +54,7 @@ static long long ct_now(void)
 typedef unsigned GLe;                   /* GLenum, GLbitfield, GLuint */
 typedef unsigned char GLb;              /* GLboolean */
 
-#define CT_COUNT 57
+#define CT_COUNT 70
 static struct ct_fn ct_table[CT_COUNT];
 
 #define V0(i, n, P, A) static void (*real_##n) P; static void wrap_##n P CT_BODY(i, real_##n A)
@@ -163,7 +164,21 @@ static GLb wrap_glUnmapBuffer(GLe t)
     return r;
 }
 
-#define E(n, unused) { #n, (void (**)(void)) &real_##n, (void (*)(void)) wrap_##n, 0, 0, 0 }
+V0(57, glDrawElementsInstanced, (GLe m, int c, GLe t, const void *p, int n), (m, c, t, p, n))
+V0(58, glDrawArraysInstanced, (GLe m, int f, int c, int n), (m, f, c, n))
+V0(59, glVertexAttribDivisor, (GLe i, GLe d), (i, d))
+V0(60, glNormalPointer, (GLe t, int st, const void *p), (t, st, p))
+V0(61, glClientActiveTexture, (GLe t), (t))
+V0(62, glBlendFuncSeparate, (GLe a, GLe b, GLe c, GLe d), (a, b, c, d))
+V0(63, glBlendEquationSeparate, (GLe a, GLe b), (a, b))
+V0(64, glBlendColor, (float r, float g, float b, float a), (r, g, b, a))
+V0(65, glStencilFuncSeparate, (GLe fc, GLe f, int r, GLe m), (fc, f, r, m))
+V0(66, glStencilOpSeparate, (GLe fc, GLe a, GLe b, GLe c), (fc, a, b, c))
+V0(67, glStencilMask, (GLe m), (m))
+V0(68, glFrontFace, (GLe m), (m))
+V0(69, glPolygonMode, (GLe f, GLe m), (f, m))
+
+#define E(n, rb) { #n, (void (**)(void)) &real_##n, (void (*)(void)) wrap_##n, rb, 0, 0, 0 }
 static struct ct_fn ct_table[CT_COUNT] = {
     E(glDrawElements, 0), E(glDrawArrays, 0), E(glDrawRangeElements, 0),
     E(glUniform1f, 0), E(glUniform2f, 0), E(glUniform3f, 0), E(glUniform4f, 0), E(glUniform1i, 0),
@@ -179,13 +194,16 @@ static struct ct_fn ct_table[CT_COUNT] = {
     E(glVertexPointer, 0), E(glTexCoordPointer, 0), E(glColorPointer, 0),
     E(glEnableClientState, 0), E(glDisableClientState, 0),
     E(glStencilFunc, 0), E(glStencilOp, 0), E(glPolygonOffset, 0), E(glFlush, 0),
-    E(glGetError, 0), E(glGetIntegerv, 0), E(glGetFloatv, 0), E(glGetBooleanv, 0),
-    E(glGetUniformLocation, 0), E(glGetAttribLocation, 0), E(glCheckFramebufferStatus, 0),
-    E(glIsEnabled, 0), E(glMapBuffer, 0), E(glUnmapBuffer, 0),
+    E(glGetError, 1), E(glGetIntegerv, 1), E(glGetFloatv, 1), E(glGetBooleanv, 1),
+    E(glGetUniformLocation, 1), E(glGetAttribLocation, 1), E(glCheckFramebufferStatus, 1),
+    E(glIsEnabled, 1), E(glMapBuffer, 1), E(glUnmapBuffer, 1),
+    E(glDrawElementsInstanced, 0), E(glDrawArraysInstanced, 0), E(glVertexAttribDivisor, 0),
+    E(glNormalPointer, 0), E(glClientActiveTexture, 0), E(glBlendFuncSeparate, 0),
+    E(glBlendEquationSeparate, 0), E(glBlendColor, 0), E(glStencilFuncSeparate, 0),
+    E(glStencilOpSeparate, 0), E(glStencilMask, 0), E(glFrontFace, 0), E(glPolygonMode, 0),
 };
 #undef E
 #define CT_N ((int) (sizeof ct_table / sizeof ct_table[0]))
-#define CT_FIRST_READBACK 47            /* ct_table[47..]: give a value back */
 
 static unsigned long ct_frames;
 static long long ct_since;
@@ -202,16 +220,34 @@ calltime_functions(const struct riscos_mesa_gpu_function *list)
     if (!copy)
         return NULL;
     memcpy(copy, list, (size_t) (n + 1) * sizeof *copy);
-    for (i = 0; i < n; i++)
-        for (k = 0; k < CT_N; k++)
-            if (!strcmp(copy[i].name, ct_table[k].name) && copy[i].fn) {
-                *ct_table[k].real = copy[i].fn;
-                copy[i].fn = ct_table[k].wrap;
-                wrapped++;
-                break;
-            }
-    fprintf(stderr, "V3DM$CallTime: timing %d GL functions (one call in 16 timed), a line each every 5 s\n",
-            wrapped);
+    /* by name, and by the ARB/EXT/OES/KHR names of the same function:
+       libOSMesa's dispatch has one slot for a function and its aliases,
+       filled from this list in name order, so an alias left unwrapped
+       (glBindTextureEXT after glBindTexture) would replace the wrapper
+       (28test1 missed glDrawRangeElements, glBindTexture, the uniforms) */
+    for (i = 0; i < n; i++) {
+        int found = -1;
+        if (!copy[i].fn)
+            continue;
+        for (k = 0; k < CT_N && found < 0; k++)
+            if (!strcmp(copy[i].name, ct_table[k].name))
+                found = k;
+        for (k = 0; k < CT_N && found < 0; k++) {
+            size_t l = strlen(ct_table[k].name);
+            const char *rest = copy[i].name + l;
+            if (!strncmp(copy[i].name, ct_table[k].name, l) &&
+                (!strcmp(rest, "ARB") || !strcmp(rest, "EXT") || !strcmp(rest, "OES") || !strcmp(rest, "KHR")))
+                found = k;
+        }
+        if (found < 0)
+            continue;
+        if (!*ct_table[found].real || !strcmp(copy[i].name, ct_table[found].name))
+            *ct_table[found].real = copy[i].fn;     /* (the function itself, else an alias) */
+        copy[i].fn = ct_table[found].wrap;
+        wrapped++;
+    }
+    fprintf(stderr, "V3DM$CallTime: timing %d GL entry points (%d functions, with their ARB/EXT names; one call in 16 timed), a line each every 5 s\n",
+            wrapped, CT_N);
     ct_since = ct_now();
     return copy;
 }
@@ -236,7 +272,7 @@ static void calltime_frame(void)
         per_frame = each * f->calls / frames / 1000.0;                     /* ms */
         fprintf(stderr, "V3DM$CallTime: %s %lu calls (%.0f a frame), %.1f us each, %.2f ms a frame\n",
                 f->name, f->calls, f->calls / frames, each, per_frame);
-        if (k >= CT_FIRST_READBACK) {
+        if (f->readback) {
             total_rb += per_frame;
             calls_rb += f->calls;
         } else {
