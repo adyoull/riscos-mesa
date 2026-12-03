@@ -2810,7 +2810,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
     struct glthread_batch *batch = (struct glthread_batch*)job;
     struct gl_context *ctx = batch->ctx;
     unsigned pos = 0;
-@@ -373,8 +407,22 @@
+@@ -373,12 +407,67 @@
  
     struct glthread_batch *next = glthread->next_batch;
  
@@ -2830,10 +2830,55 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
 +      }
 +   }
 +#endif
++   glthread->last = glthread->next;
++   glthread->next = (glthread->next + 1) % MARSHAL_MAX_BATCHES;
++   glthread->next_batch = &glthread->batches[glthread->next];
++}
++
++#ifdef __riscos__
++/* riscos-mesa (V3DM$GLThread): run fn(data) on the GL thread after
++   everything recorded so far, in a batch slot of its own (so that
++   _mesa_glthread_finish waits for it too). The frontend uses it to end a
++   frame (flush, swap colour buffers) without the program's thread
++   waiting for the GL thread. */
++struct riscos_call {
++   void (*fn)(void *);
++   void *data;
++};
++static struct riscos_call riscos_calls[MARSHAL_MAX_BATCHES];   /* (one context with calls at a time) */
++
++static void
++glthread_riscos_call(void *job, void *gdata, int thread_index)
++{
++   struct riscos_call *c = (struct riscos_call *)job;
++   c->fn(c->data);
++}
++
++void
++_mesa_glthread_riscos_call(struct gl_context *ctx, void (*fn)(void *), void *data)
++{
++   struct glthread_state *glthread = &ctx->GLThread;
++
++   _mesa_glthread_flush_batch(ctx);
++   if (!glthread->enabled) {
++      fn(data);
++      return;
++   }
++   struct glthread_batch *next = glthread->next_batch;
++   struct riscos_call *c = &riscos_calls[glthread->next];
++   c->fn = fn;
++   c->data = data;
++   util_queue_add_job(&glthread->queue, c, &next->fence,
++                      glthread_riscos_call, NULL, 0);
     glthread->last = glthread->next;
     glthread->next = (glthread->next + 1) % MARSHAL_MAX_BATCHES;
     glthread->next_batch = &glthread->batches[glthread->next];
-@@ -406,7 +454,14 @@
+ }
++#endif
+ 
+ /**
+  * Waits for all pending batches have been unmarshaled.
+@@ -406,7 +495,14 @@
     bool synced = false;
  
     if (!util_queue_fence_is_signalled(&last->fence)) {
@@ -2848,7 +2893,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
        synced = true;
     }
  
-@@ -419,7 +474,7 @@
+@@ -419,7 +515,7 @@
         * restore it after it's done.
         */
        struct _glapi_table *dispatch = GET_DISPATCH();
@@ -2883,3 +2928,16 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tf
          struct drm_v3d_submit_tfu tfu = {
                  .ios = (height << 16) | width,
                  .bo_handles = {
+diff -ruN a/src/mesa/main/glthread.h b/src/mesa/main/glthread.h
+--- a/src/mesa/main/glthread.h
++++ b/src/mesa/main/glthread.h
+@@ -329,6 +329,9 @@
+ void _mesa_glthread_disable(struct gl_context *ctx);
+ void _mesa_glthread_flush_batch(struct gl_context *ctx);
+ void _mesa_glthread_finish(struct gl_context *ctx);
++#ifdef __riscos__
++void _mesa_glthread_riscos_call(struct gl_context *ctx, void (*fn)(void *), void *data);
++#endif
+ void _mesa_glthread_finish_before(struct gl_context *ctx, const char *func);
+ bool _mesa_glthread_invalidate_zsbuf(struct gl_context *ctx);
+ void _mesa_glthread_release_upload_buffer(struct gl_context *ctx, bool async_release);
