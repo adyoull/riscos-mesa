@@ -121,6 +121,7 @@ static struct {
     int late_flush;             /* V3DM$LateFlush: v3dm_end_frame doesn't submit the frame (to compare) */
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
     int gl_swap;                /* with V3DM$GLThread, swaps don't wait for the GL thread (V3DM$GLSwap 0: they do) */
+    int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 100) */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
     int kind;                   /* KIND_V3D, KIND_VC4 or KIND_ETNAVIV: Mesa's driver for the module */
@@ -630,6 +631,8 @@ int v3dm_init(void)
     {
         const char *v = getenv("V3DM$GLSwap");
         dev.gl_swap = !(v && v[0] == '0');
+        v = getenv("V3DM$GLSpin");
+        dev.gl_spin_ms = v ? atoi(v) : 100;
     }
     dev.keep_colour = getenv("V3DM$KeepColour") != NULL;
     {
@@ -841,6 +844,9 @@ static void gt_report(v3dm_context *c)
             " (%.1f), then ran %.1f batches itself in %.2f ms\n",
             g.app_full_ns * ms / f, g.app_fulls / f, g.app_sync_ns * ms / f, g.app_syncs / f,
             g.app_batches / f, g.app_batch_ns * ms / f);
+    if (g.app_swaps)
+        fprintf(stderr, "V3DM$GLThread:   at the swaps it waited %.2f ms for the frame before (%.1f swaps; V3DM$GLSpin %d)\n",
+                g.app_swap_ns * ms / f, g.app_swaps / f, dev.gl_spin_ms);
     {
         char line[256];
         int i, k = 0;
@@ -1191,6 +1197,29 @@ static void gs_end_frame(void *cv)
     util_queue_fence_signal(&c->gs_ended);
 }
 
+/* on the program's thread: the frame before has ended. Waited for in
+   user mode, reading the fence, rather than asleep in UnixLib's
+   pthread_cond_wait: that sleeps core 0 in a SWI (MWC_Core0Wait), and
+   a SWI the GL thread forwards from its worker meanwhile (a GPU busy
+   check, as it ends that very frame) isn't served until the sleep ends,
+   so each held the other up: 2 a frame waited 1-10 ms in 0 A.D.'s fight
+   (MWC 0.16's counts). In user mode the forwarded SWI's callback runs at
+   once. Up to V3DM$GLSpin ms (100; 0: asleep as before), then asleep. */
+static void gs_wait_ended(v3dm_context *c)
+{
+    unsigned long long t0 = drm_riscos_now_ns();
+    if (dev.gl_spin_ms > 0) {
+        unsigned long long end = t0 + (unsigned long long) dev.gl_spin_ms * 1000000;
+        unsigned n = 0;
+        while (!*(volatile int *) &c->gs_ended.signalled)
+            if (!(++n & 255) && drm_riscos_now_ns() > end)
+                break;
+    }
+    util_queue_fence_wait(&c->gs_ended);        /* (and its lock: the GL thread's writes are seen) */
+    drm_riscos_gt.app_swap_ns += drm_riscos_now_ns() - t0;
+    drm_riscos_gt.app_swaps++;
+}
+
 /* on the program's thread, at the swap */
 static void gs_end_frame_shown(v3dm_context *c)
 {
@@ -1218,7 +1247,7 @@ static void gs_end_frame_shown(v3dm_context *c)
             }
         }
     }
-    util_queue_fence_wait(&c->gs_ended);        /* the frame before has ended */
+    gs_wait_ended(c);                           /* the frame before has ended */
     pipe_resource_reference(&c->gs_show, c->gs_ready);  /* (NULL at the first: shown when ended) */
     util_queue_fence_reset(&c->gs_ended);
     _mesa_glthread_riscos_call(c->st->ctx, gs_end_frame, c);
@@ -1240,7 +1269,7 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
     int scaled;
     if (c->gs_async) {
         if (!c->gs_show) {              /* the first: wait for it to end */
-            util_queue_fence_wait(&c->gs_ended);
+            gs_wait_ended(c);
             pipe_resource_reference(&c->gs_show, c->gs_ready);
         }
         res = c->gs_show;
