@@ -69,6 +69,7 @@ struct v3dm_buffer {
        GPU draws the one just finished (other, once rotated), and the
        program draws the next into textures[main]. */
     struct pipe_resource *other;        /* the other colour buffer */
+    struct pipe_resource *third;        /* V3DM$GLFrames 3: a third */
     struct pipe_resource *show;         /* shown by this swap's present (until v3dm_swap_end) */
     int rotated;                        /* other holds the newest finished frame */
 };
@@ -100,6 +101,8 @@ struct v3dm_context {
     struct util_queue_fence gs_ended;   /* the last gs_end_frame has run */
     struct pipe_resource *gs_ready;     /* the frame it ended (set on the GL thread) */
     struct pipe_resource *gs_show;      /* the frame this swap shows */
+    struct pipe_resource *gs_q[2];      /* V3DM$GLFrames 3: frames ended, not yet shown, oldest first */
+    int gs_nq;
 };
 
 /* Mesa's driver for RISC3D's GPU module (the table in v3dm_init): only
@@ -122,6 +125,7 @@ static struct {
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
     int gl_swap;                /* with V3DM$GLThread, swaps don't wait for the GL thread (V3DM$GLSwap 0: they do) */
     int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 100) */
+    int gl_frames;              /* ...and show a frame 1 (2, the default) or 2 (3) behind (V3DM$GLFrames) */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
     int kind;                   /* KIND_V3D, KIND_VC4 or KIND_ETNAVIV: Mesa's driver for the module */
@@ -339,6 +343,7 @@ static void fb_destroy(struct v3dm_buffer *b)
     for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
         pipe_resource_reference(&b->textures[i], NULL);
     pipe_resource_reference(&b->other, NULL);
+    pipe_resource_reference(&b->third, NULL);
     pipe_resource_reference(&b->show, NULL);
     FREE(b);
 }
@@ -633,6 +638,8 @@ int v3dm_init(void)
         dev.gl_swap = !(v && v[0] == '0');
         v = getenv("V3DM$GLSpin");
         dev.gl_spin_ms = v ? atoi(v) : 100;
+        v = getenv("V3DM$GLFrames");
+        dev.gl_frames = v && atoi(v) >= 3 ? 3 : 2;
     }
     dev.keep_colour = getenv("V3DM$KeepColour") != NULL;
     {
@@ -1185,12 +1192,29 @@ static void gs_end_frame(void *cv)
         pipe->invalidate_resource(pipe, b->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
     st_context_flush(c->st, 0, NULL, NULL, NULL);       /* (its jobs to the GPU) */
     pipe_resource_reference(&c->gs_ready, b->textures[b->main]);
-    /* the next frame into the other buffer (shown at the last swap: the
-       program's thread had presented it before it recorded any of the
-       next frame's calls); its old contents are undefined to the program */
     t = b->textures[b->main];
-    b->textures[b->main] = b->other;
-    b->other = t;
+    if (b->third) {
+        /* V3DM$GLFrames 3: this frame joins the ones waiting to be shown,
+           and the next goes into the buffer of the three that's neither
+           waiting nor being drawn into (shown at a swap, and presented
+           before the program recorded any of the next frame's calls) */
+        struct pipe_resource *f, *rest;
+        if (c->gs_nq < 2)
+            pipe_resource_reference(&c->gs_q[c->gs_nq++], t);
+        if (b->other != c->gs_q[0] && b->other != c->gs_q[1])
+            f = b->other, rest = b->third;
+        else
+            f = b->third, rest = b->other;
+        b->textures[b->main] = f;
+        b->other = t;
+        b->third = rest;
+    } else {
+        /* the next frame into the other buffer (shown at the last swap: the
+           program's thread had presented it before it recorded any of the
+           next frame's calls); its old contents are undefined to the program */
+        b->textures[b->main] = b->other;
+        b->other = t;
+    }
     if (pipe->invalidate_resource && !dev.keep_colour)
         pipe->invalidate_resource(pipe, b->textures[b->main]);
     p_atomic_inc(&b->base.stamp);
@@ -1226,7 +1250,7 @@ static void gs_end_frame_shown(v3dm_context *c)
 {
     struct v3dm_buffer *b = c->fb;
     gt_report(c);
-    if (b->rotated || c->unflushed || !b->other) {
+    if (b->rotated || c->unflushed || !b->other || (dev.gl_frames >= 3 && !b->third)) {
         /* from frames overlapped without the GL thread (or the first):
            with the GL thread idle, as those did */
         gt_finish(c);
@@ -1236,6 +1260,9 @@ static void gs_end_frame_shown(v3dm_context *c)
         }
         b->rotated = 0;
         pipe_resource_reference(&b->show, NULL);
+        pipe_resource_reference(&c->gs_q[0], NULL);
+        pipe_resource_reference(&c->gs_q[1], NULL);
+        c->gs_nq = 0;
         if (!b->other) {
             struct pipe_resource t = *b->textures[b->main];
             pipe_reference_init(&t.reference, 1);
@@ -1247,9 +1274,28 @@ static void gs_end_frame_shown(v3dm_context *c)
                 return;
             }
         }
+        if (dev.gl_frames >= 3 && !b->third) {
+            struct pipe_resource t = *b->textures[b->main];
+            pipe_reference_init(&t.reference, 1);
+            t.screen = dev.screen;
+            t.next = NULL;
+            b->third = dev.screen->resource_create(dev.screen, &t);    /* (NULL: two, as by default) */
+        }
     }
     gs_wait_ended(c);                           /* the frame before has ended */
-    pipe_resource_reference(&c->gs_show, c->gs_ready);  /* (NULL at the first: shown when ended) */
+    if (b->third) {
+        /* V3DM$GLFrames 3: the older of the two ended frames waiting (the
+           only one at the start), so its GPU work had a whole frame more
+           to finish and the present rarely waits for it */
+        pipe_resource_reference(&c->gs_show, c->gs_nq ? c->gs_q[0] : NULL);
+        if (c->gs_nq >= 2) {
+            pipe_resource_reference(&c->gs_q[0], NULL);
+            c->gs_q[0] = c->gs_q[1];
+            c->gs_q[1] = NULL;
+            c->gs_nq = 1;
+        }
+    } else
+        pipe_resource_reference(&c->gs_show, c->gs_ready);  /* (NULL at the first: shown when ended) */
     util_queue_fence_reset(&c->gs_ended);
     _mesa_glthread_riscos_call(c->st->ctx, gs_end_frame, c);
     c->gs_started = 1;
@@ -1510,6 +1556,9 @@ void v3dm_end_frame(v3dm_context *c)
         return;
     gt_finish(c);
     c->gs_started = 0;
+    pipe_resource_reference(&c->gs_q[0], NULL);
+    pipe_resource_reference(&c->gs_q[1], NULL);
+    c->gs_nq = 0;
     gt_report(c);
     flush_kept_drawing(c);
     pipe = c->st->pipe;
@@ -1545,6 +1594,9 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
     }
     gt_finish(c);
     c->gs_started = 0;                  /* (the newest frame is this one again) */
+    pipe_resource_reference(&c->gs_q[0], NULL);
+    pipe_resource_reference(&c->gs_q[1], NULL);
+    c->gs_nq = 0;
     gt_report(c);
     pipe = c->st->pipe;
     flush_kept_drawing(c);
@@ -1766,6 +1818,8 @@ void v3dm_destroy(v3dm_context *c)
         drm_riscos_poll_waits(c->gl_thread, 0);
     pipe_resource_reference(&c->gs_ready, NULL);
     pipe_resource_reference(&c->gs_show, NULL);
+    pipe_resource_reference(&c->gs_q[0], NULL);
+    pipe_resource_reference(&c->gs_q[1], NULL);
     util_queue_fence_destroy(&c->gs_ended);
     fb_destroy(c->fb);
     pipe_resource_reference(&c->scaled, NULL);
