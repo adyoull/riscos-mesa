@@ -154,7 +154,11 @@ struct drm_riscos_gt_stats {
     unsigned long long app_sync_ns, app_syncs;        /* waiting at a sync (swap, read-back...) */
     unsigned long long req_ns[4], req_n[4];           /* the GL thread's GPU requests: busy checks, waits, submits, others */
     unsigned long long polls;                         /* checks made by its waits */
+    struct { const char *what; unsigned long long n, ns; } why[8];  /* its waits, by what was waited for */
 };
+/* what the next GPU wait is for (v3d: the BO's name and the reason),
+   for drm_riscos_gt.why; a string that lives as long as the library */
+void drm_riscos_wait_for(const char *what);
 extern struct drm_riscos_gt_stats drm_riscos_gt;
 /* a clock for timing short stretches in one thread: the generic timer
    on an MWC worker (no SWI), clock_gettime elsewhere */

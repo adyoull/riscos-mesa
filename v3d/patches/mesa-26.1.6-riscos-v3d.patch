@@ -174,7 +174,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          list_del(&bo->time_list);
          list_del(&bo->size_list);
  }
-@@ -93,6 +134,33 @@
+@@ -93,6 +134,34 @@
  
          struct v3d_bo *bo = NULL;
          mtx_lock(&cache->lock);
@@ -193,6 +193,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
 +                                                            struct v3d_bo, size_list);
 +                        if (v3d_bo_wait(c, 0, NULL)) {
 +                                bo = c;
++                                bo->riscos_gpu_used = false;    /* (idle) */
 +                                break;
 +                        }
 +                }
@@ -208,7 +209,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (!list_is_empty(&cache->size_list[page_index])) {
                  bo = list_first_entry(&cache->size_list[page_index],
                                        struct v3d_bo, size_list);
-@@ -128,6 +196,9 @@
+@@ -128,6 +197,9 @@
          size = align(size, 4096);
  
          bo = v3d_bo_from_cache(screen, size, name);
@@ -218,7 +219,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo) {
                  if (dump_stats) {
                          mesa_logd("Allocated %s %dkb from cache:", name, size / 1024);
-@@ -149,6 +220,9 @@
+@@ -149,6 +221,9 @@
          struct drm_v3d_create_bo create = {
                  .size = size
          };
@@ -228,7 +229,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
   retry:
          ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_CREATE_BO, &create);
-@@ -159,6 +233,42 @@
+@@ -159,6 +234,42 @@
                          v3d_bo_cache_free_all(&screen->bo_cache);
                          goto retry;
                  }
@@ -271,7 +272,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
                  mesa_loge("Failed to allocate device memory for BO");
                  free(bo);
-@@ -195,6 +305,14 @@
+@@ -195,6 +306,14 @@
  {
          struct v3d_screen *screen = bo->screen;
  
@@ -286,7 +287,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo->map) {
  #if USE_V3D_SIMULATOR
                  if (bo->name &&
-@@ -203,7 +321,11 @@
+@@ -203,7 +322,11 @@
                  } else
  #endif
                  {
@@ -298,7 +299,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
                  }
          }
-@@ -238,7 +360,12 @@
+@@ -238,7 +361,12 @@
          list_for_each_entry_safe(struct v3d_bo, bo, &cache->time_list,
                                   time_list) {
                  /* If it's more than a second old, free it. */
@@ -311,7 +312,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          if (dump_stats && !freed_any) {
                                  mesa_logd("Freeing stale BOs:");
                                  v3d_bo_dump_stats(screen);
-@@ -310,6 +437,9 @@
+@@ -310,6 +438,9 @@
          bo->free_time = time;
          list_addtail(&bo->size_list, &cache->size_list[page_index]);
          list_addtail(&bo->time_list, &cache->time_list);
@@ -321,7 +322,17 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (dump_stats) {
                  mesa_logd("Freed %s %dkb to cache:", bo->name, bo->size / 1024);
                  v3d_bo_dump_stats(screen);
-@@ -374,6 +504,19 @@
+@@ -344,6 +475,9 @@
+         bo->size = size;
+         bo->name = "winsys";
+         bo->private = false;
++#ifdef __riscos__
++        bo->riscos_gpu_used = true;     /* (another may be drawing with it) */
++#endif
+ 
+ #if USE_V3D_SIMULATOR
+         v3d_simulator_open_from_handle(screen->fd, bo->handle, bo->size);
+@@ -374,6 +508,19 @@
          return bo;
  }
  
@@ -341,18 +352,25 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  struct v3d_bo *
  v3d_bo_open_name(struct v3d_screen *screen, uint32_t name)
  {
-@@ -476,6 +619,10 @@
+@@ -476,6 +623,17 @@
          struct v3d_screen *screen = bo->screen;
  
          MESA_TRACE_SCOPE("%s reason=\"%s\"", __func__, reason);
 +#ifdef __riscos__
 +        if (bo->riscos_stand_in)
 +                return true;    /* nothing on the GPU uses it */
++        if (!bo->riscos_gpu_used)
++                return true;    /* nothing has given it to the GPU yet */
++        if (timeout_ns) {
++                /* (V3DM$GLThread's lines: what the GL thread waits for,
++                   by the BO's name: buffer, texture, CL, query...) */
++                drm_riscos_wait_for(bo->name ? bo->name : "?");
++        }
 +#endif
  
          if (V3D_DBG(PERF) && timeout_ns && reason) {
                  if (v3d_wait_bo_ioctl(screen->fd, bo->handle, 0) == -ETIME) {
-@@ -515,8 +662,14 @@
+@@ -515,8 +673,14 @@
                  abort();
          }
  
@@ -370,11 +388,17 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
 diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.h b/src/gallium/drivers/v3d/v3d_bufmgr.h
 --- a/src/gallium/drivers/v3d/v3d_bufmgr.h
 +++ b/src/gallium/drivers/v3d/v3d_bufmgr.h
-@@ -54,6 +54,13 @@
+@@ -54,6 +54,19 @@
           * it's safe to reuse it in the BO cache).
           */
          bool private;
 +#ifdef __riscos__
++        /* riscos-mesa: the GPU may have used it (named by a job, a TFU or
++         * CPU-queue submit, or opened from a handle) since it was made or
++         * last found idle; while false, v3d_bo_wait needn't ask the GPU
++         * module (a request each costs a trip to core 0 from an MWC
++         * worker: V3DM$GLThread) */
++        bool riscos_gpu_used;
 +        /* riscos-mesa: the GPU module refused the memory, so this stands
 +         * in for it in ordinary memory (no handle): nothing crashes, a job
 +         * naming it isn't submitted, and glGetError says
@@ -384,7 +408,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.h b/src/gallium/drivers/v3d/v3d_b
  };
  
  struct v3d_bo *v3d_bo_alloc(struct v3d_screen *screen, uint32_t size,
-@@ -61,6 +68,9 @@
+@@ -61,6 +74,9 @@
  void v3d_bo_last_unreference(struct v3d_bo *bo);
  void v3d_bo_last_unreference_locked_timed(struct v3d_bo *bo, time_t time);
  struct v3d_bo *v3d_bo_open_name(struct v3d_screen *screen, uint32_t name);
@@ -542,7 +566,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  #include "broadcom/clif/clif_dump.h"
  
  void
-@@ -120,9 +123,19 @@
+@@ -120,10 +123,23 @@
          if (!bo)
                  return;
  
@@ -560,9 +584,13 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 +                job->riscos_dropped = true;
 +#endif
          v3d_bo_reference(bo);
++#ifdef __riscos__
++        bo->riscos_gpu_used = true;     /* (v3d_bufmgr.h) */
++#endif
          _mesa_set_add(job->bos, bo);
          job->referenced_size += bo->size;
-@@ -157,6 +170,7 @@
+ 
+@@ -157,6 +173,7 @@
  v3d_flush_jobs_using_bo(struct v3d_context *v3d, struct v3d_bo *bo)
  {
          MESA_TRACE_FUNC();
@@ -570,7 +598,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          hash_table_foreach(v3d->jobs, entry) {
                  struct v3d_job *job = entry->data;
-@@ -196,6 +210,7 @@
+@@ -196,6 +213,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -578,7 +606,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct hash_entry *entry = _mesa_hash_table_search(v3d->write_jobs,
                                                             prsc);
          if (!entry)
-@@ -250,6 +265,7 @@
+@@ -250,6 +268,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -586,7 +614,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct v3d_resource *rsc = v3d_resource(prsc);
  
          /* We only need to force the flush on TF writes, which is the only
-@@ -622,6 +638,74 @@
+@@ -622,6 +641,74 @@
  /**
   * Submits the job to the kernel and then reinitializes it.
   */
@@ -661,7 +689,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  void
  v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
  {
-@@ -632,6 +716,9 @@
+@@ -632,6 +719,9 @@
  
          if (!job->needs_flush)
                  goto done;
@@ -671,7 +699,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          /* The GL_PRIMITIVES_GENERATED query is included with
           * OES_geometry_shader.
-@@ -660,7 +747,11 @@
+@@ -660,7 +750,11 @@
                  } else {
                     job->submit.in_sync_bcl = v3d->in_syncobj;
                  }
@@ -683,7 +711,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
                  v3d->in_fence_fd = -1;
          } else {
                  /* While the RCL will implicitly depend on the last RCL to have
-@@ -708,6 +799,11 @@
+@@ -708,6 +802,11 @@
  
          v3d_clif_dump(v3d, job);
  
@@ -698,7 +726,22 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 diff -ruN a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
 --- a/src/gallium/drivers/v3d/v3d_resource.c
 +++ b/src/gallium/drivers/v3d/v3d_resource.c
-@@ -155,6 +155,12 @@
+@@ -110,8 +110,14 @@
+          */
+         uint32_t padding =
+                 rsc->base.target == PIPE_BUFFER ? 4 : V3D_TFU_READAHEAD_SIZE;
++#ifdef __riscos__
++        /* (the name says what a wait was for: V3DM$GLThread's lines) */
++        bo = v3d_bo_alloc(v3d_screen(pscreen), rsc->size + padding,
++                          rsc->base.target == PIPE_BUFFER ? "buffer" : "texture");
++#else
+         bo = v3d_bo_alloc(v3d_screen(pscreen), rsc->size + padding,
+                           "resource");
++#endif
+         if (bo) {
+                 v3d_bo_unreference(&rsc->bo);
+                 rsc->bo = bo;
+@@ -155,6 +161,12 @@
          }
  
          pipe_resource_reference(&ptrans->resource, NULL);
@@ -711,7 +754,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d
          slab_free(&v3d->transfer_pool, ptrans);
  }
  
-@@ -290,6 +296,16 @@
+@@ -290,6 +302,16 @@
  
          v3d_map_usage_prep(pctx, prsc, usage);
  
@@ -728,7 +771,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d
          trans = slab_zalloc(&v3d->transfer_pool);
          if (!trans)
                  return NULL;
-@@ -966,6 +982,17 @@
+@@ -966,6 +988,17 @@
          case WINSYS_HANDLE_TYPE_FD:
                  rsc->bo = v3d_bo_open_dmabuf(screen, whandle->handle);
                  break;
@@ -2814,3 +2857,29 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
        _mesa_glapi_set_dispatch(dispatch);
  
        /* It's not a sync because we don't enqueue partial batches, but
+diff -ruN a/src/gallium/drivers/v3d/v3d_query.c b/src/gallium/drivers/v3d/v3d_query.c
+--- a/src/gallium/drivers/v3d/v3d_query.c
++++ b/src/gallium/drivers/v3d/v3d_query.c
+@@ -286,6 +286,9 @@
+ 
+         submit.bo_handle_count = 1;
+         submit.bo_handles = (uintptr_t)(void *)&bo->handle;
++#ifdef __riscos__
++        bo->riscos_gpu_used = true;     /* (v3d_bufmgr.h) */
++#endif
+         submit.flags |= DRM_V3D_SUBMIT_EXTENSION;
+         submit.extensions = (uintptr_t)(void *)&ms;
+ 
+diff -ruN a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tfu.c
+--- a/src/gallium/drivers/v3d/v3dx_tfu.c
++++ b/src/gallium/drivers/v3d/v3dx_tfu.c
+@@ -91,6 +91,9 @@
+         v3d_flush_jobs_writing_resource(v3d, psrc, V3D_FLUSH_DEFAULT, false);
+         v3d_flush_jobs_reading_resource(v3d, pdst, V3D_FLUSH_DEFAULT, false);
+ 
++#ifdef __riscos__
++        dst->bo->riscos_gpu_used = src->bo->riscos_gpu_used = true;     /* (v3d_bufmgr.h) */
++#endif
+         struct drm_v3d_submit_tfu tfu = {
+                 .ios = (height << 16) | width,
+                 .bo_handles = {

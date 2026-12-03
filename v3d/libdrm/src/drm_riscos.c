@@ -765,6 +765,12 @@ static uint64_t worker_ticks_per_s(void)
 }
 
 struct drm_riscos_gt_stats drm_riscos_gt;
+static const char *wait_what;
+
+void drm_riscos_wait_for(const char *what)
+{
+    wait_what = what;
+}
 
 unsigned long long drm_riscos_now_ns(void)
 {
@@ -934,9 +940,23 @@ int drmIoctl(int fd, unsigned long request, void *arg)
             e = ioctl_maybe_sliced(fd, request, arg, &r);
         while (!e && (r == -4 || r == -11));    /* EINTR, EAGAIN (Linux's) */
         if (gt) {
-            drm_riscos_gt.req_ns[kind] += drm_riscos_now_ns() - g0;
+            unsigned long long t = drm_riscos_now_ns() - g0;
+            drm_riscos_gt.req_ns[kind] += t;
             drm_riscos_gt.req_n[kind]++;
+            if (kind == 1) {
+                const char *w = wait_what ? wait_what : "?";
+                int i;
+                for (i = 0; i < 8; i++)
+                    if (drm_riscos_gt.why[i].what == w || !drm_riscos_gt.why[i].what || i == 7) {
+                        if (!drm_riscos_gt.why[i].what)
+                            drm_riscos_gt.why[i].what = w;
+                        drm_riscos_gt.why[i].n++;
+                        drm_riscos_gt.why[i].ns += t;
+                        break;
+                    }
+            }
         }
+        wait_what = NULL;
     }
     if (!e)
         drm_riscos_dump_after(request, arg, r);

@@ -827,6 +827,16 @@ static void gt_report(v3dm_context *c)
             " (%.1f), then ran %.1f batches itself in %.2f ms\n",
             g.app_full_ns * ms / f, g.app_fulls / f, g.app_sync_ns * ms / f, g.app_syncs / f,
             g.app_batches / f, g.app_batch_ns * ms / f);
+    {
+        char line[256];
+        int i, k = 0;
+        line[0] = 0;
+        for (i = 0; i < 8 && g.why[i].what && k < (int) sizeof line; i++)
+            k += snprintf(line + k, k < (int) sizeof line ? sizeof line - k : 0, "%s %s %.1f (%.2f ms)",
+                          i ? "," : "", g.why[i].what, g.why[i].n / f, g.why[i].ns * ms / f);
+        if (i)
+            fprintf(stderr, "V3DM$GLThread:   its waits were for:%s\n", line);
+    }
     since = now;
     frames = 0;
 }
