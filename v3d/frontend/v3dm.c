@@ -845,8 +845,9 @@ static void gt_report(v3dm_context *c)
             g.app_full_ns * ms / f, g.app_fulls / f, g.app_sync_ns * ms / f, g.app_syncs / f,
             g.app_batches / f, g.app_batch_ns * ms / f);
     if (g.app_swaps)
-        fprintf(stderr, "V3DM$GLThread:   at the swaps it waited %.2f ms for the frame before (%.1f swaps; V3DM$GLSpin %d)\n",
-                g.app_swap_ns * ms / f, g.app_swaps / f, dev.gl_spin_ms);
+        fprintf(stderr, "V3DM$GLThread:   at the swaps it waited %.2f ms for the frame before (%.1f swaps), and %.2f ms for its"
+                " presents (%.1f; V3DM$GLSpin %d)\n",
+                g.app_swap_ns * ms / f, g.app_swaps / f, g.app_present_ns * ms / f, g.app_presents / f, dev.gl_spin_ms);
     {
         char line[256];
         int i, k = 0;
@@ -1258,6 +1259,32 @@ static void gs_end_frame_shown(v3dm_context *c)
                 (void *) c->gs_show);
 }
 
+/* the present's wait for its copy (and so for the frame's own GPU jobs,
+   which it follows), on the program's thread. Polled from user mode, as
+   gs_wait_ended: the GPU module waits for the GPU in a SWI (V3DRender's
+   WFI), and while core 0 is in a SWI no request the GL thread forwards
+   from its worker is served; the GL thread, held up so, ended the next
+   frame late, so its jobs reached the GPU late, so the next present
+   waited longer (0 A.D.'s swap 17 ms with the GL thread, 1.5 without;
+   MWC 0.18 found core 0 in V3DRender's wait). Each poll asks with no
+   time to wait and returns to user mode, where forwarded requests are
+   served. Up to V3DM$GLSpin ms (0: waits in the module as before). */
+static int gs_wait_presented(void)
+{
+    unsigned long long t0 = drm_riscos_now_ns();
+    int r;
+    if (dev.gl_spin_ms > 0) {
+        unsigned long long end = t0 + (unsigned long long) dev.gl_spin_ms * 1000000;
+        while ((r = drmSyncobjWait(dev.fd, &dev.present_sync, 1, 0, 0, NULL)) == -ETIME)
+            if (drm_riscos_now_ns() > end)
+                break;
+    }
+    r = drmSyncobjWait(dev.fd, &dev.present_sync, 1, INT64_MAX, 0, NULL);
+    drm_riscos_gt.app_present_ns += drm_riscos_now_ns() - t0;
+    drm_riscos_gt.app_presents++;
+    return r;
+}
+
 /* the present for those: the frame before (this swap), or the newest
    ended (a redraw) */
 static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned width, unsigned height)
@@ -1328,7 +1355,7 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
         }
         done += k;
     }
-    if (drmSyncobjWait(dev.fd, &dev.present_sync, 1, INT64_MAX, 0, NULL))
+    if (gs_wait_presented())
         return -EIO;
     return 0;
 }

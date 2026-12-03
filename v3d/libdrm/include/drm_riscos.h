@@ -153,6 +153,7 @@ struct drm_riscos_gt_stats {
     unsigned long long app_full_ns, app_fulls;        /* program's thread waiting: the queue was full */
     unsigned long long app_sync_ns, app_syncs;        /* waiting at a sync (swap, read-back...) */
     unsigned long long app_swap_ns, app_swaps;        /* waiting at a swap for the frame before (V3DM$GLSwap) */
+    unsigned long long app_present_ns, app_presents;  /* ...and for its present (the GPU finishing it, then the copy) */
     unsigned long long req_ns[4], req_n[4];           /* the GL thread's GPU requests: busy checks, waits, submits, others */
     unsigned long long polls;                         /* checks made by its waits */
     struct { const char *what; unsigned long long n, ns; } why[8];  /* its waits, by what was waited for */
