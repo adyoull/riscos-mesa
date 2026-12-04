@@ -637,7 +637,7 @@ int v3dm_init(void)
         const char *v = getenv("V3DM$GLSwap");
         dev.gl_swap = !(v && v[0] == '0');
         v = getenv("V3DM$GLSpin");
-        dev.gl_spin_ms = v ? atoi(v) : 100;
+        dev.gl_spin_ms = v ? atoi(v) : 0;   /* (MWC 0.19 serves the GL thread's requests inside the module's wait) */
         v = getenv("V3DM$GLFrames");
         dev.gl_frames = v && atoi(v) >= 3 ? 3 : 2;
     }
@@ -806,8 +806,11 @@ static void glthread_start(v3dm_context *c)
         drm_riscos_poll_waits(c->gl_thread, 1);
     }
     if (!said++)
-        fprintf(stderr, "riscos-mesa: V3DM$GLThread %d (up to %u batches queued, V3DM$GLQueue): %s\n", glthread_mode,
+        fprintf(stderr, "riscos-mesa: V3DM$GLThread %d (up to %u batches queued, V3DM$GLQueue; swaps %s, %d colour buffers,"
+                " V3DM$GLFrames; waits %s, V3DM$GLSpin): %s\n", glthread_mode,
                 ctx->GLThread.enabled ? (unsigned) ctx->GLThread.queue.max_jobs : 0u,
+                dev.gl_swap ? "don't wait for the GL thread" : "wait for the GL thread (V3DM$GLSwap 0)", dev.gl_frames,
+                dev.gl_spin_ms > 0 ? "polled from user mode" : "in the GPU module (MWC 0.19 serves inside them)",
                 !ctx->GLThread.enabled ? "Mesa's GL thread isn't available" :
                 riscos_mesa_thread_on_worker < 0 ? "GL calls on their own thread, asked for an MWC worker core" :
                 glthread_mode == 1 ? "GL calls on their own thread, on core 0 (UnixLib has no MWC)" :
