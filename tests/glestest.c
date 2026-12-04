@@ -89,6 +89,8 @@ static EGLContext es_context(int es2)
 }
 
 /* A desktop window: the usual Wimp_Poll loop; EGL does the plotting. */
+static int no_finish;    /* -n: no glFinish before the swap (windowed) */
+
 static int run_window(int es2, double limit)
 {
     static char title[96] = "glestest";
@@ -146,7 +148,8 @@ static int run_window(int es2, double limit)
             if (w != lw || h != lh) { es_cube_resize(w, h); lw = w; lh = h; }
             t0 = hr_seconds();
             es_cube_draw(a);
-            glFinish();
+            if (!no_finish)
+                glFinish();     /* (-n: frames queue up, as a game's) */
             render += hr_seconds() - t0;
             eglSwapBuffers(dpy, ws);
             frames++; title_frames++;
@@ -283,8 +286,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-t") && i + 1 < argc) limit = atof(argv[++i]);
         else if (!strcmp(argv[i], "-d") && i + 1 < argc) es_cube_draws = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-U")) es_cube_one_matrix = 1;
+        else if (!strcmp(argv[i], "-n")) no_finish = 1;
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) outf = fopen(argv[++i], "w");
-        else { printf("usage: glestest [-2 [-d draws [-U]]] [-f | -p] [-t secs] [-o file]\n"); return 1; }
+        else { printf("usage: glestest [-2 [-d draws [-U]]] [-n] [-f | -p] [-t secs] [-o file]\n"); return 1; }
     }
     if (mode == 'f') rc = run_fullscreen(es2, limit > 0 ? limit : 5);
     else if (mode == 'p') rc = run_pixmap(es2);

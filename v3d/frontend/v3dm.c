@@ -861,6 +861,12 @@ static void gt_report(v3dm_context *c)
         fprintf(stderr, "V3DM$GLThread:   at the swaps it waited %.2f ms for the frame before (%.1f swaps), and %.2f ms for its"
                 " presents (%.1f; V3DM$GLSpin %d)\n",
                 g.app_swap_ns * ms / f, g.app_swaps / f, g.app_present_ns * ms / f, g.app_presents / f, dev.gl_spin_ms);
+    if (g.swap_checks && g.end_checks)
+        fprintf(stderr, "V3DM$GLThread:   at the swaps the GL thread had %.1f batches still to run (about %.1f ms of"
+                " its work); as it ended frames, the GPU still had our last job %.0f%% of the time\n",
+                (double) g.swap_backlog / g.swap_checks,
+                g.gt_batches ? (double) g.swap_backlog / g.swap_checks * g.gt_batch_ns / g.gt_batches / 1e6 : 0.0,
+                100.0 * g.end_busy / g.end_checks);
     {
         char line[256];
         int i, k = 0;
@@ -1229,6 +1235,18 @@ static void gs_end_frame(void *cv)
     flush_kept_drawing(c);
     if (!dev.keep_depth && pipe->invalidate_resource && b->textures[ST_ATTACHMENT_DEPTH_STENCIL])
         pipe->invalidate_resource(pipe, b->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
+    {
+        /* (V3DM$GLThread's lines) does the GPU still have our last job as
+           this frame's go to it? If so, its bin can run beside that job's
+           render; if not, the GPU has been waiting for this frame */
+        struct v3d_context *v3d = v3d_context(pipe);
+        if (v3d->out_sync) {
+            drm_riscos_wait_for("frame-end check");
+            drm_riscos_gt.end_checks++;
+            if (drmSyncobjWait(dev.fd, &v3d->out_sync, 1, 0, 0, NULL))
+                drm_riscos_gt.end_busy++;
+        }
+    }
     st_context_flush(c->st, 0, NULL, NULL, NULL);       /* (its jobs to the GPU) */
     pipe_resource_reference(&c->gs_ready, b->textures[b->main]);
     t = b->textures[b->main];
@@ -1336,6 +1354,8 @@ static void gs_end_frame_shown(v3dm_context *c)
     } else
         pipe_resource_reference(&c->gs_show, c->gs_ready);  /* (NULL at the first: shown when ended) */
     util_queue_fence_reset(&c->gs_ended);
+    drm_riscos_gt.swap_backlog += (unsigned) p_atomic_read(&c->st->ctx->GLThread.queue.num_queued);
+    drm_riscos_gt.swap_checks++;
     _mesa_glthread_riscos_call(c->st->ctx, gs_end_frame, c);
     c->gs_started = 1;
     c->gs_async = 1;
