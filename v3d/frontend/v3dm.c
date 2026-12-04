@@ -867,6 +867,11 @@ static void gt_report(v3dm_context *c)
                 (double) g.swap_backlog / g.swap_checks,
                 g.gt_batches ? (double) g.swap_backlog / g.swap_checks * g.gt_batch_ns / g.gt_batches / 1e6 : 0.0,
                 100.0 * g.end_busy / g.end_checks);
+    if (g.jobs)
+        fprintf(stderr, "V3DM$GLThread:   jobs %.1f; their binning waited for the last job in %.1f (vertex textures"
+                " the GPU wrote, or indirect draws), and was let run beside it in %.1f (vertex textures the GPU never"
+                " wrote; V3DM$BinWait 1: Mesa's rule, waits)\n",
+                g.jobs / f, g.bin_wait_jobs / f, g.bin_free_jobs / f);
     {
         char line[256];
         int i, k = 0;

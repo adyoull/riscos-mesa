@@ -460,7 +460,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
          struct v3d_bo *spill_bo;
          int spill_size_per_thread;
  };
-@@ -360,6 +373,23 @@
+@@ -360,6 +373,27 @@
   */
  struct v3d_job {
          struct v3d_context *v3d;
@@ -468,6 +468,10 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
 +        /* riscos-mesa: it names a stand-in for a refused buffer: not
 +         * submitted (v3d_bo_alloc) */
 +        bool riscos_dropped;
++        /* riscos-mesa: a draw with vertex textures whose binning was let
++         * run beside the last render (none of them written by the GPU),
++         * or made to wait for it (V3DM$GLThread's lines) */
++        bool riscos_bin_free, riscos_bin_waits;
 +        /* riscos-mesa: BOs added lately (v3d_job_add_bo), by address: most
 +         * draws add the same few, and the set's hash lookup cost more */
 +        struct v3d_bo *riscos_recent_bos[16];
@@ -484,7 +488,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
          struct v3d_cl bcl;
          struct v3d_cl rcl;
          struct v3d_cl indirect;
-@@ -830,6 +860,20 @@
+@@ -830,6 +864,20 @@
  void v3d_job_add_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_add_tf_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job);
@@ -549,16 +553,19 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fe
 diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
 --- a/src/gallium/drivers/v3d/v3d_job.c
 +++ b/src/gallium/drivers/v3d/v3d_job.c
-@@ -28,6 +28,8 @@
+@@ -28,6 +28,11 @@
  
  #include <xf86drm.h>
  #include <libsync.h>
++#ifdef __riscos__
++#include <drm_riscos.h>
++#endif
 +#include <stdio.h>
 +#include <stdlib.h>
  #include "v3d_context.h"
  /* The OQ/semaphore packets are the same across V3D versions. */
  #define V3D_VERSION 42
-@@ -37,6 +39,7 @@
+@@ -37,6 +42,7 @@
  #include "util/perf/cpu_trace.h"
  #include "util/ralloc.h"
  #include "util/set.h"
@@ -566,7 +573,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  #include "broadcom/clif/clif_dump.h"
  
  void
-@@ -120,10 +123,23 @@
+@@ -120,10 +126,23 @@
          if (!bo)
                  return;
  
@@ -590,7 +597,16 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          _mesa_set_add(job->bos, bo);
          job->referenced_size += bo->size;
  
-@@ -157,6 +173,7 @@
+@@ -151,12 +170,16 @@
+ 
+         _mesa_set_add(job->write_prscs, prsc);
+         _mesa_hash_table_insert(v3d->write_jobs, prsc, job);
++#ifdef __riscos__
++        v3d_resource(prsc)->riscos_gpu_written = true;
++#endif
+ }
+ 
+ void
  v3d_flush_jobs_using_bo(struct v3d_context *v3d, struct v3d_bo *bo)
  {
          MESA_TRACE_FUNC();
@@ -598,7 +614,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          hash_table_foreach(v3d->jobs, entry) {
                  struct v3d_job *job = entry->data;
-@@ -196,6 +213,7 @@
+@@ -196,6 +219,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -606,7 +622,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct hash_entry *entry = _mesa_hash_table_search(v3d->write_jobs,
                                                             prsc);
          if (!entry)
-@@ -250,6 +268,7 @@
+@@ -250,6 +274,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -614,7 +630,28 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct v3d_resource *rsc = v3d_resource(prsc);
  
          /* We only need to force the flush on TF writes, which is the only
-@@ -622,6 +641,74 @@
+@@ -374,12 +399,19 @@
+         }
+ 
+         for (int i = 0; i < job->nr_cbufs; i++) {
+-                if (cbufs[i].texture)
++                if (cbufs[i].texture) {
++#ifdef __riscos__
++                        v3d_resource(cbufs[i].texture)->riscos_gpu_written = true;
++#endif
+                         _mesa_hash_table_insert(v3d->write_jobs,
+                                                 cbufs[i].texture, job);
++                }
+         }
+         if (zsbuf && zsbuf->texture) {
+                 _mesa_hash_table_insert(v3d->write_jobs, zsbuf->texture, job);
++#ifdef __riscos__
++                v3d_resource(zsbuf->texture)->riscos_gpu_written = true;
++#endif
+ 
+                 struct v3d_resource *rsc = v3d_resource(zsbuf->texture);
+                 if (rsc->separate_stencil) {
+@@ -622,6 +654,74 @@
  /**
   * Submits the job to the kernel and then reinitializes it.
   */
@@ -689,7 +726,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  void
  v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
  {
-@@ -632,6 +719,9 @@
+@@ -632,6 +732,9 @@
  
          if (!job->needs_flush)
                  goto done;
@@ -699,7 +736,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          /* The GL_PRIMITIVES_GENERATED query is included with
           * OES_geometry_shader.
-@@ -660,7 +750,11 @@
+@@ -660,7 +763,11 @@
                  } else {
                     job->submit.in_sync_bcl = v3d->in_syncobj;
                  }
@@ -711,10 +748,20 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
                  v3d->in_fence_fd = -1;
          } else {
                  /* While the RCL will implicitly depend on the last RCL to have
-@@ -708,6 +802,11 @@
+@@ -708,6 +815,21 @@
  
          v3d_clif_dump(v3d, job);
  
++#ifdef __riscos__
++        /* (V3DM$GLThread's lines) jobs whose binning had to wait for the
++           last job, and jobs with vertex textures let bin beside it */
++        drm_riscos_gt.jobs++;
++        if (job->submit.in_sync_bcl)
++                drm_riscos_gt.bin_wait_jobs++;
++        else if (job->riscos_bin_free)
++                drm_riscos_gt.bin_free_jobs++;
++#endif
++
 +#ifdef __riscos__
 +        if (job->riscos_dropped) {
 +                /* riscos-mesa: a buffer it needs was refused: not drawn */
@@ -1198,7 +1245,62 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.h b/src/gallium/drivers/v3d/v3d_s
 diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
 --- a/src/gallium/drivers/v3d/v3dx_draw.c
 +++ b/src/gallium/drivers/v3d/v3dx_draw.c
-@@ -1388,6 +1388,40 @@
+@@ -1110,6 +1110,31 @@
+         }
+ }
+ 
++#ifdef __riscos__
++/* (riscos-mesa) must this draw's binning wait for the last render? Only
++   if a texture its vertex shader samples has been written by the GPU */
++static bool
++riscos_bin_wait_for_vertex_textures(struct v3d_context *v3d, struct v3d_job *job)
++{
++        static int mesa_rule = -1;
++        struct v3d_texture_stateobj *t = &v3d->tex[MESA_SHADER_VERTEX];
++        if (mesa_rule < 0) {
++                const char *v = getenv("V3DM$BinWait");
++                mesa_rule = v && atoi(v) > 0;
++        }
++        if (mesa_rule)
++                return true;
++        for (unsigned i = 0; i < t->num_textures; i++) {
++                struct pipe_sampler_view *view = t->textures[i];
++                if (view && view->texture &&
++                    v3d_resource(view->texture)->riscos_gpu_written)
++                        return true;
++        }
++        job->riscos_bin_free = true;
++        return false;
++}
++#endif
++
+ static void
+ v3d_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
+              unsigned drawid_offset,
+@@ -1179,8 +1204,22 @@
+          * on the last submitted render, rather than tracking the last
+          * rendering to each texture's BO.
+          */
++#ifdef __riscos__
++        /* riscos-mesa: only when one of the vertex textures has been
++         * written by the GPU. Textures the CPU alone fills (a game's
++         * terrain or line-of-sight data, say) can't depend on rendering,
++         * and the wait put every frame's binning after the frame before's
++         * render (0 A.D.: bin and render never at once, 86% busy).
++         * V3DM$BinWait 1: Mesa's rule, any vertex texture */
++        bool vs_wait = v3d->tex[MESA_SHADER_VERTEX].num_textures &&
++                       riscos_bin_wait_for_vertex_textures(v3d, job);
++        if (vs_wait || (indirect && indirect->buffer)) {
++                static bool warned = false;
++                job->riscos_bin_waits = true;
++#else
+         if (v3d->tex[MESA_SHADER_VERTEX].num_textures || (indirect && indirect->buffer)) {
+                 static bool warned = false;
++#endif
+                 if (!warned) {
+                         perf_debug("Blocking binner on last render due to "
+                                    "vertex texturing or indirect drawing.\n");
+@@ -1388,6 +1427,40 @@
          job->draw_calls_queued++;
          if (v3d->streamout.num_targets)
             job->tf_draw_calls_queued++;
@@ -1239,7 +1341,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_d
  
          /* Increment the TF offsets by how many verts we wrote.
           *
-@@ -1577,6 +1611,11 @@
+@@ -1577,6 +1650,11 @@
  
          v3d->last_perfmon = v3d->active_perfmon;
  
@@ -2966,7 +3068,17 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_query.c b/src/gallium/drivers/v3d/v3d_qu
 diff -ruN a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tfu.c
 --- a/src/gallium/drivers/v3d/v3dx_tfu.c
 +++ b/src/gallium/drivers/v3d/v3dx_tfu.c
-@@ -91,6 +91,9 @@
+@@ -41,6 +41,9 @@
+         struct v3d_screen *screen = v3d->screen;
+         struct v3d_resource *src = v3d_resource(psrc);
+         struct v3d_resource *dst = v3d_resource(pdst);
++#ifdef __riscos__
++        dst->riscos_gpu_written = true;     /* (even if not done after all: harmless) */
++#endif
+         struct v3d_resource_slice *src_base_slice = &src->slices[src_level];
+         struct v3d_resource_slice *dst_base_slice = &dst->slices[base_level];
+         int msaa_scale = pdst->nr_samples > 1 ? 2 : 1;
+@@ -91,6 +94,9 @@
          v3d_flush_jobs_writing_resource(v3d, psrc, V3D_FLUSH_DEFAULT, false);
          v3d_flush_jobs_reading_resource(v3d, pdst, V3D_FLUSH_DEFAULT, false);
  
@@ -3018,3 +3130,20 @@ diff -ruN a/src/mesa/main/glthread.h b/src/mesa/main/glthread.h
  void _mesa_glthread_finish_before(struct gl_context *ctx, const char *func);
  bool _mesa_glthread_invalidate_zsbuf(struct gl_context *ctx);
  void _mesa_glthread_release_upload_buffer(struct gl_context *ctx, bool async_release);
+diff -ruN a/src/gallium/drivers/v3d/v3d_resource.h b/src/gallium/drivers/v3d/v3d_resource.h
+--- a/src/gallium/drivers/v3d/v3d_resource.h
++++ b/src/gallium/drivers/v3d/v3d_resource.h
+@@ -69,6 +69,13 @@
+          */
+         bool graphics_written;
+ 
++#ifdef __riscos__
++        /* riscos-mesa: a GPU job (rendering, TFU, a shader's store) has
++         * written it at some time: binning that samples it in a vertex
++         * shader waits for the last render (v3dx_draw.c) */
++        bool riscos_gpu_written;
++#endif
++
+         /**
+          * Number of times the resource has been written to.
+          *

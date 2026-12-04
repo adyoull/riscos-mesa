@@ -159,6 +159,8 @@ struct drm_riscos_gt_stats {
     struct { const char *what; unsigned long long n, ns; } why[8];  /* its waits, by what was waited for */
     unsigned long long swap_backlog, swap_checks;     /* batches the GL thread had still to run at the swaps */
     unsigned long long end_busy, end_checks;          /* frame ends where the GPU still had our last job */
+    unsigned long long jobs, bin_wait_jobs, bin_free_jobs; /* jobs; whose binning waited for the last job; with
+                                                              vertex textures, let bin beside it (V3DM$BinWait) */
 };
 /* what the next GPU wait is for (v3d: the BO's name and the reason),
    for drm_riscos_gt.why; a string that lives as long as the library */
