@@ -126,6 +126,7 @@ static struct {
     int gl_swap;                /* with V3DM$GLThread, swaps don't wait for the GL thread (V3DM$GLSwap 0: they do) */
     int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 100) */
     int gl_frames;              /* ...and show a frame 1 (2, the default) or 2 (3) behind (V3DM$GLFrames) */
+    int present_compute;        /* V3DM$PresentCompute 1: 1:1 presents as a "scaled" one, on the compute engine */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
     int kind;                   /* KIND_V3D, KIND_VC4 or KIND_ETNAVIV: Mesa's driver for the module */
@@ -640,6 +641,8 @@ int v3dm_init(void)
         dev.gl_spin_ms = v ? atoi(v) : 0;   /* (MWC 0.19 serves the GL thread's requests inside the module's wait) */
         v = getenv("V3DM$GLFrames");
         dev.gl_frames = v && atoi(v) >= 3 ? 3 : 2;
+        v = getenv("V3DM$PresentCompute");
+        dev.present_compute = v && atoi(v) > 0;
     }
     dev.keep_colour = getenv("V3DM$KeepColour") != NULL;
     {
@@ -1171,6 +1174,39 @@ static int present_scales(void)
     return known;
 }
 
+/* V3DM$PresentCompute 1 (a test): an unscaled present of a UIF frame sent
+   as a 1:1 bilinear "scaled" one, which V3DRender (0.38 on) copies on the
+   compute engine. A plain present's copy is a render job, run in order
+   behind whatever render job is queued or running: with the GL thread,
+   the next frame's (0 A.D.: 10 ms of the present's 11-13, with two
+   colour buffers or three). At 1:1 bilinear samples each pixel's own
+   centre: the same pixels. 1: p changed (and *request), 0: as it was */
+static int present_on_compute(struct drm_riscos_present *p, const struct pipe_resource *res,
+                              unsigned long *request)
+{
+    static int said;
+    if (!dev.present_compute || !(p->flags & DRM_RISCOS_PRESENT_SRC_UIF) || !present_scales())
+        return 0;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "riscos-mesa: V3DM$PresentCompute 1: presents copied by the GPU's compute engine, "
+                "not in the render queue\n");
+    }
+    p->flags |= DRM_RISCOS_PRESENT_SCALE | DRM_RISCOS_PRESENT_LINEAR;
+    p->scaled_width = res->width0;
+    p->scaled_height = res->height0;
+    *request = DRM_IOCTL_RISCOS_PRESENT_SCALED;
+    return 1;
+}
+
+/* (and back, when V3DRender refuses it) */
+static void present_on_render(struct drm_riscos_present *p, unsigned long *request)
+{
+    p->flags &= ~(DRM_RISCOS_PRESENT_SCALE | DRM_RISCOS_PRESENT_LINEAR);
+    p->scaled_width = p->scaled_height = 0;
+    *request = DRM_IOCTL_RISCOS_PRESENT;
+}
+
 /* V3DM$GLThread's swaps (V3DM$GLSwap 0: as without the GL thread).
    The program's thread doesn't wait at the swap for the GL thread to
    finish the frame: the frame's end (sending its jobs to the GPU, the two
@@ -1342,7 +1378,7 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
     struct pipe_resource *res;
     unsigned long request = DRM_IOCTL_RISCOS_PRESENT;
     unsigned done = 0;
-    int scaled;
+    int scaled, compute = 0;
     if (c->gs_async) {
         if (!c->gs_show) {              /* the first: wait for it to end */
             gs_wait_ended(c);
@@ -1363,14 +1399,16 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
     if (!n)
         return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p) ? -errno : 0;
     scaled = width && height && (width != res->width0 || height != res->height0);
-    if (scaled && (p.flags & DRM_RISCOS_PRESENT_SRC_UIF) && present_scales()) {
+    if (!scaled)
+        compute = present_on_compute(&p, res, &request);
+    else if ((p.flags & DRM_RISCOS_PRESENT_SRC_UIF) && present_scales()) {
         p.flags |= DRM_RISCOS_PRESENT_SCALE;
         if (width % res->width0 || height % res->height0)
             p.flags |= DRM_RISCOS_PRESENT_LINEAR;
         p.scaled_width = width;
         p.scaled_height = height;
         request = DRM_IOCTL_RISCOS_PRESENT_SCALED;
-    } else if (scaled) {
+    } else {
         gt_finish(c);                   /* (our blit uses the context: the GL thread idle) */
         res = scale_frame(c, res, width, height);
         if (!res)
@@ -1389,6 +1427,11 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
         p.rects = (uintptr_t) (rects + 6 * done);
         if (drmIoctl(dev.fd, request, &p)) {
             int e = errno;
+            if (!done && e == EINVAL && compute) {
+                present_on_render(&p, &request);    /* (V3DM$PresentCompute: refused, so as usual) */
+                compute = 0;
+                continue;
+            }
             if (!done && e == EINVAL && (p.flags & DRM_RISCOS_PRESENT_SCALE)) {
                 gt_finish(c);
                 res = scale_frame(c, res, width, height);
@@ -1416,7 +1459,7 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     struct pipe_resource *res = c && c->fb ? c->fb->textures[c->fb->main] : NULL, *src;
     unsigned long request = DRM_IOCTL_RISCOS_PRESENT;
     unsigned done = 0;
-    int scaled, flush_after = 0;
+    int scaled, flush_after = 0, compute = 0;
     if (!c || !dev.fd)
         return -ENODEV;
     if (dev.kind != KIND_V3D)
@@ -1454,7 +1497,9 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     }
     if (!n)
         return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p) ? -errno : 0;
-    if (scaled && (p.flags & DRM_RISCOS_PRESENT_SRC_UIF) && present_scales()) {
+    if (!scaled)
+        compute = present_on_compute(&p, res, &request);
+    else if ((p.flags & DRM_RISCOS_PRESENT_SRC_UIF) && present_scales()) {
         /* scaled by V3DRender as it copies: nearest for whole multiples,
            else bilinear, as our blit */
         p.flags |= DRM_RISCOS_PRESENT_SCALE;
@@ -1464,7 +1509,7 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
         p.scaled_height = height;
         request = DRM_IOCTL_RISCOS_PRESENT_SCALED;
         pipe_resource_reference(&c->scaled, NULL);      /* (our own blit's buffer: not needed) */
-    } else if (scaled) {
+    } else {
         /* scaled by our blit into a buffer of the size it's shown at */
         res = scale_frame(c, res, width, height);
         if (!res)
@@ -1492,6 +1537,11 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
         p.rects = (uintptr_t) (rects + 6 * done);
         if (drmIoctl(dev.fd, request, &p)) {
             int e = errno;
+            if (!done && e == EINVAL && compute) {
+                present_on_render(&p, &request);    /* (V3DM$PresentCompute: refused, so as usual) */
+                compute = 0;
+                continue;
+            }
             if (!done && e == EINVAL && (p.flags & DRM_RISCOS_PRESENT_SCALE)) {
                 /* this frame not taken scaled (its padding, say): our blit */
                 pipe_resource_reference(&c->scaled, NULL);
@@ -1526,6 +1576,7 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     if (dev.trace)
         fprintf(stderr, "v3dm: presented %p (%s), %u rectangles%s\n", (void *) src,
                 c->fb->show ? "in a swap" : c->fb->rotated ? "newest finished" : "the frame", n,
+                compute ? ", on the compute engine (V3DM$PresentCompute)" :
                 request == DRM_IOCTL_RISCOS_PRESENT_SCALED ? ", scaled by the present" : "");
     return 0;
 }
