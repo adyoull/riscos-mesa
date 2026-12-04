@@ -59,6 +59,7 @@
    request on stderr), read once ---- */
 
 static int fake = -1, trace, stats;
+static int poll_all;            /* V3DM$PollWaits 1: every thread on an MWC worker polls its GPU waits */
 static long refuse_after = -1;  /* V3DM$Refuse <n>: CREATE_BO refused after n more (testing) */
 
 /* (getenv: only whether it is set is kept, never the pointer, which
@@ -76,6 +77,10 @@ static void modes(void)
             drm_riscos_fake_set(getenv("V3DM$Fake"));       /* (used at once: see var_set) */
         trace = var_set("V3DM$Trace");
         stats = var_set("V3DM$Stats");
+        {
+            const char *v = getenv("V3DM$PollWaits");
+            poll_all = v && atoi(v) > 0;
+        }
         {
             const char *v = getenv("V3DM$Refuse");
             refuse_after = v ? strtol(v, NULL, 10) : -1;
@@ -710,7 +715,10 @@ static _kernel_oserror *wait_relative(int fd, unsigned long request, void *arg, 
    over 100 (0 A.D., 28test3). The pause is spun on the worker, timed by the generic timer,
    which MWC lets workers read (a UnixLib clock call might be a SWI). Only
    the threads v3dm names (drm_riscos_poll_waits) wait this way, and only
-   while TPIDRURO says they're on a worker (it's 0 on core 0). */
+   while TPIDRURO says they're on a worker (it's 0 on core 0).
+   V3DM$PollWaits 1: every thread on a worker does, not only the GL
+   thread (a program whose own threads draw from workers, such as a web
+   browser's compositor). */
 #define POLL_THREADS 8
 static pthread_t poll_thread[POLL_THREADS];
 static int poll_threads;                /* entries in use */
@@ -741,6 +749,8 @@ static int polls_waits(void)
 {
     pthread_t self;
     int i;
+    if (poll_all)
+        return on_worker();             /* (V3DM$PollWaits 1: any thread on a worker) */
     if (!poll_threads)
         return 0;
     self = pthread_self();
@@ -774,7 +784,7 @@ void drm_riscos_wait_for(const char *what)
 
 unsigned long long drm_riscos_now_ns(void)
 {
-    if (poll_threads && on_worker())
+    if ((poll_threads || poll_all) && on_worker())
         return worker_ticks() * 1000 / (worker_ticks_per_s() / 1000000);
     return (unsigned long long) clock_ns();
 }
