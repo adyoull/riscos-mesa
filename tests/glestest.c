@@ -282,8 +282,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-p")) mode = 'p';
         else if (!strcmp(argv[i], "-t") && i + 1 < argc) limit = atof(argv[++i]);
         else if (!strcmp(argv[i], "-d") && i + 1 < argc) es_cube_draws = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-U")) es_cube_one_matrix = 1;
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) outf = fopen(argv[++i], "w");
-        else { printf("usage: glestest [-2 [-d draws]] [-f | -p] [-t secs] [-o file]\n"); return 1; }
+        else { printf("usage: glestest [-2 [-d draws [-U]]] [-f | -p] [-t secs] [-o file]\n"); return 1; }
     }
     if (mode == 'f') rc = run_fullscreen(es2, limit > 0 ? limit : 5);
     else if (mode == 'p') rc = run_pixmap(es2);
