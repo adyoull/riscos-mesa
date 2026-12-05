@@ -437,6 +437,16 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_
  
          v3d_flush(pctx);
  
+@@ -76,6 +78,9 @@
+ 
+                 struct pipe_screen *screen = pctx->screen;
+                 struct v3d_fence *f = v3d_fence_create(v3d, fd);
++#ifdef __riscos__
++                v3d_fence_riscos_note(v3d, f);
++#endif
+                 screen->fence_reference(screen, fence, NULL);
+                 *fence = (struct pipe_fence_handle *)f;
+         }
 diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_context.h
 --- a/src/gallium/drivers/v3d/v3d_context.h
 +++ b/src/gallium/drivers/v3d/v3d_context.h
@@ -509,6 +519,16 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
  void v3d_flush_jobs_using_bo(struct v3d_context *v3d, struct v3d_bo *bo);
  void v3d_flush_jobs_writing_resource(struct v3d_context *v3d,
                                       struct pipe_resource *prsc,
+@@ -877,6 +925,9 @@
+ v3d_fence_unreference(struct v3d_fence **fence);
+ 
+ struct v3d_fence *v3d_fence_create(struct v3d_context *v3d, int fd);
++#ifdef __riscos__
++void v3d_fence_riscos_note(struct v3d_context *v3d, struct v3d_fence *f);
++#endif
+ 
+ bool v3d_fence_wait(struct v3d_screen *screen,
+                     struct v3d_fence *fence,
 diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fence.c
 --- a/src/gallium/drivers/v3d/v3d_fence.c
 +++ b/src/gallium/drivers/v3d/v3d_fence.c
@@ -525,7 +545,52 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fe
  
  #include "util/perf/cpu_trace.h"
  #include "util/u_inlines.h"
-@@ -142,7 +148,11 @@
+@@ -46,6 +52,12 @@
+ struct v3d_fence {
+         struct pipe_reference reference;
+         int fd;
++#ifdef __riscos__
++        /* riscos-mesa (V3DM$Fences): out_sync's published fence at the
++           flush, so a wait on a done fence makes no request at all */
++        bool riscos_has;
++        uint32_t riscos_seq, riscos_queue;
++#endif
+ };
+ 
+ static void
+@@ -86,6 +98,12 @@
+ 
+         MESA_TRACE_FUNC();
+ 
++#ifdef __riscos__
++        if (fence->riscos_has &&
++            drm_riscos_fence_wait(screen->fd, fence->riscos_seq, fence->riscos_queue, timeout_ns))
++                return true;
++#endif
++
+         ret = drmSyncobjCreate(screen->fd, 0, &syncobj);
+         if (ret) {
+                 mesa_loge("Failed to create syncobj to wait on: %d", ret);
+@@ -134,6 +152,18 @@
+         return f;
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa (V3DM$Fences): f is a snapshot of the context's out_sync
++   (the flush's fence): keep its published fence */
++void
++v3d_fence_riscos_note(struct v3d_context *v3d, struct v3d_fence *f)
++{
++        if (f)
++                f->riscos_has = drm_riscos_fence_peek(v3d->fd, v3d->out_sync,
++                                                      &f->riscos_seq, &f->riscos_queue);
++}
++#endif
++
+ static void
+ v3d_fence_create_fd(struct pipe_context *pctx, struct pipe_fence_handle **pf,
+                     int fd, enum pipe_fd_type type)
+@@ -142,7 +172,11 @@
          struct v3d_fence **fence = (struct v3d_fence **)pf;
  
          assert(type == PIPE_FD_TYPE_NATIVE_SYNC);
@@ -537,7 +602,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fe
  }
  
  static void
-@@ -166,7 +176,12 @@
+@@ -166,7 +200,12 @@
  
          MESA_TRACE_FUNC();
  

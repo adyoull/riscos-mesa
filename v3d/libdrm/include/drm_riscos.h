@@ -102,6 +102,19 @@ struct drm_riscos_reserve {
 #define DRM_IOCTL_RISCOS_RESERVE \
   _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x05, sizeof (struct drm_riscos_reserve))
 
+/* V3DRender 0.59: published fences, a dynamic area every task can read
+   ("V3DRender fences"): done[q], the last job finished on each queue, and
+   this file's syncobj and BO entries, so a wait can be answered in user
+   mode with no request (V3DM$Fences). Older modules: ENOTTY. */
+struct drm_riscos_fences {
+    uint64_t base;
+    uint32_t done_offset, syncobj_offset, syncobj_count, bo_offset, bo_count, bo_stride, version, pad;
+};
+#define DRM_RISCOS_FENCE_HAS 0x80000000u
+#define DRM_IOCTL_RISCOS_FENCES \
+  _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x06, sizeof (struct drm_riscos_fences))
+
+
 /* 1 if the CPU doesn't cache any of [p, p + n): all in one dynamic area
    whose flags say not cacheable (and, for screen memory, the screen cache
    suspended); 0 if it may */
@@ -166,6 +179,13 @@ struct drm_riscos_gt_stats {
    for drm_riscos_gt.why; a string that lives as long as the library */
 void drm_riscos_wait_for(const char *what);
 extern struct drm_riscos_gt_stats drm_riscos_gt;
+/* V3DM$Fences (V3DRender 0.59): a syncobj's published fence, {seq, queue}
+   (1; 0: none, or not available), and whether it's done, answered in user
+   mode; ..._wait also spins for it (up to V3DM$FenceSpin ms, on an MWC
+   worker only) when the caller would wait that long anyway */
+int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue);
+int drm_riscos_fence_wait(int fd, uint32_t seq, uint32_t queue, uint64_t timeout_ns);
+
 /* a clock for timing short stretches in one thread: the generic timer
    on an MWC worker (no SWI), clock_gettime elsewhere */
 unsigned long long drm_riscos_now_ns(void);
