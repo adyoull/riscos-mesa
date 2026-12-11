@@ -73,6 +73,10 @@ and the waiting thread's frames from 9.8 to 5.2 ms. It also makes EGL
 fences on the GPU, finds Mesa 26's own GL functions through
 `eglGetProcAddress`, shows work area GL views with the GPU, and carries
 Mesa's vc4 and etnaviv drivers for VC4Render and EtnaRender.
+20.3.5-28 lets the GPU bin one frame while it renders the last (0 A.D.'s
+fight about 7% faster), and adds test switches, off by default, for
+Mesa's GL thread on a second core with the Multicore module and for GPU
+waits answered from V3DRender 0.59's published fences.
 
 ## The GPU
 
