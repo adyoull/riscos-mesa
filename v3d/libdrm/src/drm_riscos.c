@@ -873,34 +873,6 @@ static const volatile uint64_t *fences_sync;
 static const volatile uint8_t *fences_bo;
 static uint32_t fences_nsync, fences_nbo, fences_bostride;
 static unsigned long fences_answered, fences_spun, fences_asked;
-/* syncobjs a PRESENT signals: V3DRender 0.59 publishes fences at SUBMIT_*,
-   RESET/SIGNAL, import and destroy, not said for PRESENT, so these are
-   always asked (a stale entry would say a present's copy was done) */
-static uint32_t fences_untrusted[8];
-static unsigned fences_nuntrusted;
-
-static void fences_distrust(uint32_t h)
-{
-    unsigned i;
-    if (!h)
-        return;
-    for (i = 0; i < fences_nuntrusted; i++)
-        if (fences_untrusted[i] == h)
-            return;
-    if (fences_nuntrusted < 8)
-        fences_untrusted[fences_nuntrusted++] = h;
-    else
-        fences_app_import = 1;          /* (more than that: no user-mode answers at all) */
-}
-
-static int fences_trusted(uint32_t h)
-{
-    unsigned i;
-    for (i = 0; i < fences_nuntrusted; i++)
-        if (fences_untrusted[i] == h)
-            return 0;
-    return 1;
-}
 
 static void stats_fences(void)
 {
@@ -953,7 +925,7 @@ static int seq_done(uint32_t seq, uint32_t q)
 int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue)
 {
     uint64_t e;
-    if (!fences_on(fd) || syncobj >= fences_nsync || !fences_trusted(syncobj))
+    if (!fences_on(fd) || syncobj >= fences_nsync)
         return 0;
     e = __atomic_load_n(&fences_sync[syncobj], __ATOMIC_RELAXED);     /* (one LDRD: written with one STRD) */
     if (!((uint32_t) (e >> 32) & DRM_RISCOS_FENCE_HAS))
@@ -1031,7 +1003,7 @@ static int syncobjs_done(const struct sync_set *w)
     uint32_t i, seq, q;
     int all = 1, one = 0;
     for (i = 0; i < w->n; i++) {
-        if (w->h[i] >= fences_nsync || !fences_trusted(w->h[i]))
+        if (w->h[i] >= fences_nsync)
             return -1;
         {
             uint64_t e = __atomic_load_n(&fences_sync[w->h[i]], __ATOMIC_RELAXED);
@@ -1184,9 +1156,6 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         r = drm_riscos_fake_ioctl(request, arg);
     else if (!device.ioctl_swi)
         r = -ENODEV;
-    else if ((request & 0xffff) == (('R' << 8) | 0x04) &&
-             (fences_distrust(((const struct drm_riscos_present *) arg)->out_sync), 0))
-        ;                               /* (not reached: a present is always made) */
     else if (fences_answer(fd, request, arg, &r))
         ;                               /* (V3DM$Fences: done, answered in user mode) */
     else {
