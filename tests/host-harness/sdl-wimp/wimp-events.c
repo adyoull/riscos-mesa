@@ -8,7 +8,8 @@
  * keyboard (OS_Byte 121/129, delay and rate from OS_Byte 196), the mouse,
  * the pointer kept off the screen's bottom over a full window (so the
  * icon bar doesn't come forward over a full screen game), the input focus
- * as SDL's keyboard focus, SDL_WarpMouseInWindow and relative mouse mode.
+ * as SDL's keyboard focus, SDL_WarpMouseInWindow and relative mouse mode,
+ * and files dropped on the program (Message_DataLoad).
  *
  * The driver file is compiled in here (#include), so its static functions
  * can be given Wimp_Poll blocks directly. The SWIs it calls are recorded by
@@ -221,6 +222,13 @@ void *SDL_memset_REAL(void *d, int c, size_t n) { return memset(d, c, n); }
 void *SDL_memcpy_REAL(void *d, const void *s, size_t n) { return memcpy(d, s, n); }
 int SDL_Error_REAL(SDL_errorcode c) { return -1; }
 int SDL_SendQuit(void) { n_sdl_quit++; return 1; }
+static char dropped[256];
+static int n_drop_file, n_drop_complete;
+int SDL_SendDropFile(SDL_Window *w, const char *file)
+{
+    (void)w; n_drop_file++; SDL_strlcpy(dropped, file, sizeof dropped); return 1;
+}
+int SDL_SendDropComplete(SDL_Window *w) { (void)w; n_drop_complete++; return 1; }
 int SDL_SendAppEvent(SDL_EventType t) { if (t == SDL_APP_TERMINATING) n_app_terminating++; return 1; }
 int SDL_SendWindowEvent(SDL_Window *w, Uint8 e, int d1, int d2)
 {
@@ -434,6 +442,47 @@ static void test_mode_change(void)
     CHECK(n_window_mode_changed == 1 && mode_change_order == 12,
           "then the window fitted to the new mode (after the desktop mode: %d)", mode_change_order);
     CHECK(n_sdl_quit == 0 && calls_to(Wimp_SendMessage, NULL, NULL) == 0, "and nothing else");
+}
+
+/* Message_DataLoad: a file dropped on the window or the icon bar icon is
+   acknowledged (Message_DataLoadAck, to the sender, with your_ref set) and
+   sent as SDL_DROPFILE then SDL_DROPCOMPLETE, with its RISC OS name. A
+   directory or application isn't taken: no acknowledgement, no event. */
+static void dataload(int filetype, const char *name)
+{
+    RISCOS_PollBlock event;
+    SDL_zero(event);
+    event.message.size = 64;
+    event.message.sender = 0x1234;
+    event.message.my_ref = 77;
+    event.message.action = 3;               /* Message_DataLoad */
+    event.message.data[0] = -2;             /* the icon bar */
+    event.message.data[5] = filetype;
+    SDL_strlcpy((char *)&event.message.data[6], name, 236);
+    wimp_event(18, &event);                 /* User_Message_Recorded */
+}
+
+static void test_dataload(void)
+{
+    _kernel_swi_regs r;
+    RISCOS_Message sent;
+    reset();
+    n_drop_file = n_drop_complete = 0;
+    dataload(0xFFF, "SDFS::RISCOSpi.$.Games.disc/cue");
+    CHECK(calls_to(Wimp_SendMessage, &r, &sent) == 1, "DataLoad of a file acknowledged once");
+    CHECK(r.r[0] == 17 && r.r[2] == 0x1234, "as User_Message to the sender (%d, %x)", r.r[0], r.r[2]);
+    CHECK(sent.action == 4 && sent.your_ref == 77, "Message_DataLoadAck, your_ref = my_ref (%x, %d)",
+          sent.action, sent.your_ref);
+    CHECK(n_drop_file == 1 && n_drop_complete == 1, "SDL_DROPFILE then SDL_DROPCOMPLETE (%d, %d)",
+          n_drop_file, n_drop_complete);
+    CHECK(!strcmp(dropped, "SDFS::RISCOSpi.$.Games.disc/cue"), "with the RISC OS name (%s)", dropped);
+
+    reset();
+    n_drop_file = n_drop_complete = 0;
+    dataload(0x1000, "SDFS::RISCOSpi.$.Games");
+    dataload(0x2000, "SDFS::RISCOSpi.$.Apps.!Edit");
+    CHECK(calls_to(Wimp_SendMessage, NULL, NULL) == 0 && n_drop_file == 0 && n_drop_complete == 0,
+          "a directory or application isn't taken");
 }
 
 /* A full window (full screen that multitasks) has no title bar: a click on
@@ -917,6 +966,7 @@ static void *run(void *arg)
     test_prequit_answered_no();
     test_close_and_menu();
     test_mode_change();
+    test_dataload();
     test_full_window_click();
     test_quit();
     test_keys();

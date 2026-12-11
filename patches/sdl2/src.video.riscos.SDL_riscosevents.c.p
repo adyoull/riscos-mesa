@@ -9,7 +9,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
    This software is provided 'as-is', without any express or implied
    warranty.  In no event will the authors be held liable for any damages
-@@ -20,19 +20,117 @@
+@@ -20,19 +20,135 @@
  */
  #include "../../SDL_internal.h"
  
@@ -18,6 +18,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
  #include "../../events/SDL_events_c.h"
 +#include "../../events/SDL_windowevents_c.h"
++#include "../../events/SDL_dropevents_c.h"
  
 +#include "SDL.h"
  #include "SDL_log.h"
@@ -113,6 +114,23 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        RISCOS_DesktopModeChanged(_this);        /* SDL's desktop display mode */
 +        RISCOS_WindowModeChanged(_this);         /* the window fits the new mode */
 +        break;
++    case 3:  /* Message_DataLoad: a file dropped on a window or the icon bar icon */
++        /* data: window, icon, x, y, estimated size, file type, then the file's name.
++           Files only: a directory (&1000) or application (&2000) isn't taken, so the
++           Filer leaves it alone. SDL_DROPFILE has the RISC OS name, as given. */
++        if (message->data[5] != 0x1000 && message->data[5] != 0x2000) {
++            char file[236];
++            SDL_strlcpy(file, (const char *)&message->data[6], sizeof(file));
++            message->your_ref = message->my_ref;
++            message->action = 4;                     /* Message_DataLoadAck */
++            regs.r[0] = 17;                          /* User_Message */
++            regs.r[1] = (int)message;
++            regs.r[2] = message->sender;
++            _kernel_swi(Wimp_SendMessage, &regs, &regs);
++            SDL_SendDropFile(NULL, file);
++            SDL_SendDropComplete(NULL);
++        }
++        break;
 +    case 0:  /* Message_Quit */
 +        riscos_quit.shutdown_pending = SDL_FALSE;
 +        riscos_quit.quit_received = SDL_TRUE;
@@ -129,7 +147,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  {
      SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
  
-@@ -49,23 +147,84 @@ static SDL_Scancode SDL_RISCOS_translate_keycode(int keycode)
+@@ -49,23 +165,84 @@ static SDL_Scancode SDL_RISCOS_translate_keycode(int keycode)
      return scancode;
  }
  
@@ -216,7 +234,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
      while (key < 0xff) {
          key = _kernel_osbyte(121, key + 1, 0) & 0xff;
          switch (key) {
-@@ -82,20 +241,48 @@ void RISCOS_PollKeyboard(_THIS)
+@@ -82,20 +259,48 @@ void RISCOS_PollKeyboard(_THIS)
              break;
  
          default:
@@ -268,7 +286,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  }
  
  static const Uint8 mouse_button_map[] = {
-@@ -109,49 +296,465 @@ static const Uint8 mouse_button_map[] = {
+@@ -109,49 +314,465 @@ static const Uint8 mouse_button_map[] = {
      SDL_BUTTON_X2 + 3
  };
  
@@ -365,7 +383,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +void
 +RISCOS_PointerBoxReset(void)
-+{
+ {
 +    riscos_box_raised = 0;
 +}
 +
@@ -549,7 +567,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +void
 +RISCOS_SetCaretFocus(_THIS, SDL_bool has)
- {
++{
 +    SDL_VideoData *vdata = (SDL_VideoData *)_this->driverdata;
 +    vdata->has_caret = has;
 +    SDL_SetKeyboardFocus(has ? vdata->wimp_sdl_window : NULL);
@@ -694,13 +712,13 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    if (y < 0) y = 0;
 +    if (x >= window->w) x = window->w - 1;
 +    if (y >= window->h) y = window->h - 1;
- 
--    if (mouse->x != x || mouse->y != y) {
--        SDL_SendMouseMotion(mouse->focus, mouse->mouseID, 0, x, y);
++
 +    if (mouse->focus != window) {
 +        SDL_SetMouseFocus(window);
 +    }
-+
+ 
+-    if (mouse->x != x || mouse->y != y) {
+-        SDL_SendMouseMotion(mouse->focus, mouse->mouseID, 0, x, y);
 +    if (!relative && (mouse->x != x || mouse->y != y)) {
 +        SDL_SendMouseMotion(window, mouse->mouseID, 0, x, y);
      }
@@ -749,7 +767,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +765,671 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +783,671 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -1076,7 +1094,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +/* 2026: handle one Wimp event. Returns 0 for a null event, 1 otherwise. */
 +static int
 +RISCOS_WimpHandleEvent(_THIS, int reason, RISCOS_PollBlock *event)
- {
++{
 +    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
 +    _kernel_swi_regs regs;
 +
@@ -1388,7 +1406,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +void
 +RISCOS_SendWakeupEvent(_THIS, SDL_Window *window)
-+{
+ {
 +    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
 +    (void)window;
 +    if (driverdata->wakeup_pollword)
