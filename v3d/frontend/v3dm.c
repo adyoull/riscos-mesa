@@ -1073,8 +1073,9 @@ int v3dm_draw_into(v3dm_context *c, void *pixels, int row_bytes, unsigned width,
 
 int v3dm_draw_tiled(v3dm_context *c, int on, unsigned width, unsigned height)
 {
-    if (!c || (on && dev.kind != KIND_V3D))
-        return 0;                       /* (only V3DRender shows the GPU's tiles) */
+    if (!c || (on && dev.kind == KIND_VC4))
+        return 0;                       /* (V3DRender and EtnaRender show the GPU's own
+                                           buffers; VC4Render has no present) */
     gt_finish(c);
     if (on && c->target)
         drop_targets(c);
