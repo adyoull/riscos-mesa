@@ -1895,6 +1895,10 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
         return -ENOTTY;
     if (!n) {                           /* would one be taken? (the screen) */
         memset(&p, 0, sizeof p);
+        /* a format it takes (EtnaRender checks it even with no buffer:
+           29test14's check without one was refused, so nothing was
+           presented) */
+        p.format = fourcc == DRM_FORMAT_XRGB8888 ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_XBGR8888;
         if (dev.kind == KIND_ETNAVIV)
             return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p) ? -errno : 0;
         return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p) ? -errno : 0;
