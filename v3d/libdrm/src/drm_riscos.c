@@ -1029,6 +1029,136 @@ static int bo_done(const void *p)
 }
 
 /* a wait answered here: 1 (r = 0); 0: make the request */
+/* RISC3D 0.16's GPU calls (RISC3D_Present, _Reserve, _Import: client
+   0.14's lib/r3d_gpu.h): the 'R' 4, 5 and 2 requests made through RISC3D
+   with the program's context, so each driver answers them its own way
+   (driver reasons 9-11). -ENOTTY (the driver doesn't offer it, or RISC3D
+   0.15 or older doesn't know the SWI) is remembered for that call, and
+   the request goes to the module's ioctl as before; so does anything the
+   block can't say (a Vivante tiled source whose padded height isn't the
+   one RISC3D's layout implies). V3DM$NoGPUCalls: the ioctls only, to
+   compare. */
+#define RISC3D_Present 0x5AF8A
+#define RISC3D_Reserve 0x5AF8B
+#define RISC3D_Import  0x5AF8C
+struct r3d_present_block {              /* r3d_gpu.h's struct r3d_present */
+    uint32_t size, handle, format, layout, pitch, width, height, flags;
+    uint32_t scaled_width, scaled_height, rect_count;
+    const void *rects;
+    uint32_t in_sync, out_sync, pitch2, fence;
+};
+#define DRM_IOCTL_RISCOS_PRESENT_FENCE \
+  _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x04, sizeof (struct drm_riscos_present))
+static int gpu_calls_off = -1;          /* V3DM$NoGPUCalls */
+static unsigned gpu_calls_missing;      /* 1 present, 2 reserve, 4 import: -ENOTTY */
+
+/* the SWI's answer: 0 or a negative errno; an error (unknown SWI, or not a
+   RISC3D context) as -ENOTTY / -EBADF */
+static int gpu_swi(int swi, int r1, int r2, int r3, int *o1, int *o2)
+{
+    int r0 = program_context, a = 0, b = 0;
+    _kernel_oserror *e = _swix(swi, _INR(0, 3) | _OUT(0) | _OUTR(1, 2), r0, r1, r2, r3, &r0, &a, &b);
+    if (e)
+        return e->errnum == 0x823D02 ? -9 : -25;
+    if (o1) *o1 = a;
+    if (o2) *o2 = b;
+    return r0;
+}
+
+/* 1 if answered through RISC3D (*r its result), 0 for the ioctl */
+static int gpu_call(int fd, unsigned long request, void *arg, int *r)
+{
+    int which = request == DRM_IOCTL_RISCOS_PRESENT || request == DRM_IOCTL_RISCOS_PRESENT_SCALED ||
+                request == DRM_IOCTL_RISCOS_PRESENT_FENCE ? 1 :
+                request == DRM_IOCTL_RISCOS_RESERVE ? 2 :
+                request == DRM_IOCTL_RISCOS_IMPORT_MEMORY ? 4 : 0;
+    int e;
+    if (!which || fd != program_file || !program_context || (gpu_calls_missing & which))
+        return 0;
+    if (gpu_calls_off < 0)
+        gpu_calls_off = getenv("V3DM$NoGPUCalls") != NULL;
+    if (gpu_calls_off)
+        return 0;
+    if (which == 1) {
+        struct drm_riscos_present *p = arg;
+        struct r3d_present_block b;
+        unsigned src = p->flags & (DRM_RISCOS_PRESENT_SRC_UIF | DRM_RISCOS_PRESENT_SRC_UIF_XOR | 0x700u);
+        int fence_back = request == DRM_IOCTL_RISCOS_PRESENT_FENCE;
+        memset(&b, 0, sizeof b);
+        b.size = sizeof b;
+        b.handle = p->handle;
+        b.format = p->format;
+        b.pitch = p->uif_height_or_stride;
+        b.width = p->width;
+        b.height = p->height;
+        switch (src) {
+        case 0: b.layout = 0; break;
+        case DRM_RISCOS_PRESENT_SRC_UIF: b.layout = 1; break;
+        case DRM_RISCOS_PRESENT_SRC_UIF | DRM_RISCOS_PRESENT_SRC_UIF_XOR: b.layout = 2; break;
+        case 0x100u:                    /* Vivante 4x4 tiled: RISC3D implies Mesa's padding */
+            if (p->pad != ((p->height + 3) & ~3u)) return 0;
+            b.layout = 5; break;
+        case 0x200u:                    /* 64x64 supertiled */
+            if (p->pad != ((p->height + 63) & ~63u)) return 0;
+            b.layout = 6; break;
+        case 0x500u: case 0x600u:       /* split between two pixel pipes: pipe 1's half */
+            b.layout = src == 0x500u ? 7 : 8;
+            b.pitch2 = p->uif_height_or_stride * (p->pad / 2);
+            if (!b.pitch2) return 0;
+            break;
+        default:
+            return 0;
+        }
+        if ((p->flags & 0xffu) & ~(DRM_RISCOS_PRESENT_SRC_UIF | DRM_RISCOS_PRESENT_SRC_UIF_XOR |
+                                     DRM_RISCOS_PRESENT_VSYNC | DRM_RISCOS_PRESENT_SCALE | DRM_RISCOS_PRESENT_LINEAR))
+            return 0;
+        b.flags = (p->flags & DRM_RISCOS_PRESENT_VSYNC ? 1u : 0) |
+                  (p->flags & DRM_RISCOS_PRESENT_SCALE ? 2u : 0) |
+                  (p->flags & DRM_RISCOS_PRESENT_LINEAR ? 4u : 0);
+        if (request != DRM_IOCTL_RISCOS_PRESENT) {
+            b.scaled_width = p->scaled_width;
+            b.scaled_height = p->scaled_height;
+        }
+        b.rect_count = p->rect_count;
+        b.rects = (const void *) (uintptr_t) p->rects;
+        b.in_sync = p->in_sync;
+        b.out_sync = fence_back ? 0 : p->out_sync;      /* (etnaviv: no sync objects, the fence) */
+        e = gpu_swi(RISC3D_Present, (int) &b, 0, 0, NULL, NULL);
+        if (e == -25) {
+            gpu_calls_missing |= 1;
+            return 0;
+        }
+        if (fence_back)
+            p->out_sync = b.fence;
+    } else if (which == 2) {
+        struct drm_riscos_reserve *v = arg;
+        int kb = 0;
+        if (v->bytes > 0xffffffffull)
+            return 0;
+        e = gpu_swi(RISC3D_Reserve, (int) (uint32_t) v->bytes, (int) v->flags, 0, &kb, NULL);
+        if (e == -25) {
+            gpu_calls_missing |= 2;
+            return 0;
+        }
+        if (!e)
+            v->ready_kb = (uint32_t) kb;
+    } else {
+        struct drm_riscos_import_memory *im = arg;
+        int h = 0, a = 0;
+        e = gpu_swi(RISC3D_Import, (int) (uintptr_t) im->address, (int) im->size, (int) im->flags, &h, &a);
+        if (e == -25) {
+            gpu_calls_missing |= 4;
+            return 0;
+        }
+        if (!e) {
+            im->handle = (uint32_t) h;
+            im->offset = (uint32_t) a;
+        }
+    }
+    *r = e;
+    return 1;
+}
+
 static int fences_answer(int fd, unsigned long request, void *arg, int *r)
 {
     if (request == DRM_IOCTL_SYNCOBJ_WAIT && fences_on(fd)) {
@@ -1158,6 +1288,8 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         r = -ENODEV;
     else if (fences_answer(fd, request, arg, &r))
         ;                               /* (V3DM$Fences: done, answered in user mode) */
+    else if (gpu_call(fd, request, arg, &r))
+        ;                               /* (RISC3D 0.16's GPU calls) */
     else {
         /* As Linux's libdrm: a request answered EINTR or EAGAIN is made
            again with the same arguments. A GPU module's wait answers EINTR
