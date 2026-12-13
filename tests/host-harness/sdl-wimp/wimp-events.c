@@ -224,11 +224,19 @@ int SDL_Error_REAL(SDL_errorcode c) { return -1; }
 int SDL_SendQuit(void) { n_sdl_quit++; return 1; }
 static char dropped[256];
 static int n_drop_file, n_drop_complete;
+static SDL_Window *drop_window, *drop_complete_window;
+static Uint8 dropfile_state = SDL_ENABLE;   /* SDL_EventState(SDL_DROPFILE, ...) */
 int SDL_SendDropFile(SDL_Window *w, const char *file)
 {
-    (void)w; n_drop_file++; SDL_strlcpy(dropped, file, sizeof dropped); return 1;
+    drop_window = w; n_drop_file++; SDL_strlcpy(dropped, file, sizeof dropped); return 1;
 }
-int SDL_SendDropComplete(SDL_Window *w) { (void)w; n_drop_complete++; return 1; }
+int SDL_SendDropComplete(SDL_Window *w) { drop_complete_window = w; n_drop_complete++; return 1; }
+Uint8 SDL_EventState_REAL(Uint32 type, int state)
+{
+    if (type != SDL_DROPFILE) return SDL_ENABLE;
+    if (state != SDL_QUERY) dropfile_state = (Uint8)state;
+    return dropfile_state;
+}
 int SDL_SendAppEvent(SDL_EventType t) { if (t == SDL_APP_TERMINATING) n_app_terminating++; return 1; }
 int SDL_SendWindowEvent(SDL_Window *w, Uint8 e, int d1, int d2)
 {
@@ -448,7 +456,7 @@ static void test_mode_change(void)
    acknowledged (Message_DataLoadAck, to the sender, with your_ref set) and
    sent as SDL_DROPFILE then SDL_DROPCOMPLETE, with its RISC OS name. A
    directory or application isn't taken: no acknowledgement, no event. */
-static void dataload(int filetype, const char *name)
+static void dataload_on(int window, int filetype, const char *name)
 {
     RISCOS_PollBlock event;
     SDL_zero(event);
@@ -456,11 +464,13 @@ static void dataload(int filetype, const char *name)
     event.message.sender = 0x1234;
     event.message.my_ref = 77;
     event.message.action = 3;               /* Message_DataLoad */
-    event.message.data[0] = -2;             /* the icon bar */
+    event.message.data[0] = window;         /* -2: the icon bar */
     event.message.data[5] = filetype;
     SDL_strlcpy((char *)&event.message.data[6], name, 236);
     wimp_event(18, &event);                 /* User_Message_Recorded */
 }
+
+static void dataload(int filetype, const char *name) { dataload_on(-2, filetype, name); }
 
 static void test_dataload(void)
 {
@@ -476,6 +486,24 @@ static void test_dataload(void)
     CHECK(n_drop_file == 1 && n_drop_complete == 1, "SDL_DROPFILE then SDL_DROPCOMPLETE (%d, %d)",
           n_drop_file, n_drop_complete);
     CHECK(!strcmp(dropped, "SDFS::RISCOSpi.$.Games.disc/cue"), "with the RISC OS name (%s)", dropped);
+    CHECK(drop_window == NULL && drop_complete_window == NULL, "on the icon bar: no window");
+
+    reset();
+    n_drop_file = n_drop_complete = 0;
+    dataload_on(vdata.wimp_window, 0xFFF, "SDFS::RISCOSpi.$.Games.disc2/cue");
+    CHECK(calls_to(Wimp_SendMessage, NULL, NULL) == 1 && n_drop_file == 1 && n_drop_complete == 1,
+          "DataLoad on the window: acknowledged and dropped");
+    CHECK(drop_window == vdata.wimp_sdl_window && drop_complete_window == vdata.wimp_sdl_window,
+          "with the window it landed on (%p, %p)", (void *)drop_window, (void *)drop_complete_window);
+
+    reset();
+    n_drop_file = n_drop_complete = 0;
+    SDL_EventState(SDL_DROPFILE, SDL_DISABLE);
+    dataload_on(vdata.wimp_window, 0xFFF, "SDFS::RISCOSpi.$.Games.disc/cue");
+    dataload(0xFFF, "SDFS::RISCOSpi.$.Games.disc/cue");
+    CHECK(calls_to(Wimp_SendMessage, NULL, NULL) == 0 && n_drop_file == 0 && n_drop_complete == 0,
+          "SDL_DROPFILE turned off: not acknowledged, left for others");
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
 
     reset();
     n_drop_file = n_drop_complete = 0;
