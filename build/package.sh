@@ -107,6 +107,7 @@ if [ -d "$STAGE/shared/lib" ]; then
   mkdir -p "$K/lib/shared"
   cp -P "$STAGE/shared/lib/"* "$K/lib/shared/"
   cp -a "$STAGE/shared/!MesaLibs" "$K/riscos/"
+  cp "$HERE/LICENCES.txt" "$K/riscos/!MesaLibs/Licences,fff"   # (as in the MesaLibs zip: ports copy this one)
 fi
 mkdir -p "$K/docs/porting"
 cp "$HERE/docs/EGL-GUIDE.md" "$K/docs/"
