@@ -1491,6 +1491,50 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
 #define DRM_IOCTL_RISCOS_PRESENT_FENCE \
   _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x04, sizeof (struct drm_riscos_present))
 
+/* EtnaRender's GPU copies a rectangle only when its place on the screen
+   and in the source are in step: dst_x - src_x a multiple of 16 pixels,
+   dst_y - src_y of 4 (the resolve engine's blocks); otherwise its CPU
+   copies it, reading GPU memory (8 fps for a 640x480 window). A window's
+   rectangles all have the window's offset, so the frame is copied by the
+   GPU into a buffer 16 x 4 pixels larger, at (dx, dy) = that offset's
+   remainders, and presented from there with src_x + dx, src_y + dy: then
+   every rectangle is in step. c->scaled holds the buffer (etnaviv doesn't
+   scale). The frame itself, or NULL if it couldn't be made. */
+static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_resource *res,
+                                          unsigned dx, unsigned dy)
+{
+    struct pipe_context *pipe = c->st->pipe;
+    struct pipe_blit_info bi;
+    unsigned w = res->width0 + 16, h = res->height0 + 4;
+    if (!c->scaled || c->scaled->width0 != w || c->scaled->height0 != h ||
+        c->scaled->format != res->format) {
+        struct pipe_resource t;
+        pipe_resource_reference(&c->scaled, NULL);
+        memset(&t, 0, sizeof t);
+        t.target = PIPE_TEXTURE_2D;
+        t.format = res->format;
+        t.width0 = w;
+        t.height0 = h;
+        t.depth0 = 1;
+        t.array_size = 1;
+        t.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+        c->scaled = dev.screen->resource_create(dev.screen, &t);
+        if (!c->scaled)
+            return NULL;
+    }
+    memset(&bi, 0, sizeof bi);
+    bi.src.resource = res;
+    bi.src.format = res->format;
+    u_box_2d(0, 0, res->width0, res->height0, &bi.src.box);
+    bi.dst.resource = c->scaled;
+    bi.dst.format = c->scaled->format;
+    u_box_2d(dx, dy, res->width0, res->height0, &bi.dst.box);
+    bi.mask = PIPE_MASK_RGBA;
+    bi.filter = PIPE_TEX_FILTER_NEAREST;
+    pipe->blit(pipe, &bi);
+    return c->scaled;
+}
+
 static int etna_present(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height)
 {
@@ -1525,6 +1569,26 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     }
     if (!n)                             /* would one be taken? (the screen) */
         return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p) ? -errno : 0;
+    /* out of step with the screen (see etna_in_step): copied in step by
+       the GPU, the rectangles' sources moved with it (V3DM$EtnaInStep 0:
+       as it is, to compare) */
+    {
+        int ox = rects[0] - rects[4], oy = rects[1] - rects[5];
+        unsigned dx = (unsigned) ox & 15u, dy = (unsigned) oy & 3u, i;
+        const char *v = getenv("V3DM$EtnaInStep");
+        if ((dx || dy) && !(v && v[0] == '0') && n <= 256) {
+            struct pipe_resource *in = etna_in_step(c, res, dx, dy);
+            static int moved[256 * 6];
+            if (in) {
+                for (i = 0; i < n * 6; i++)
+                    moved[i] = rects[i] + (i % 6 == 4 ? (int) dx : i % 6 == 5 ? (int) dy : 0);
+                rects = moved;
+                res = in;
+                p.width = res->width0;
+                p.height = res->height0;
+            }
+        }
+    }
     /* the frame resolved (tile status, a separate render buffer) and all
        its jobs submitted: EtnaRender's copy goes after them in the queue */
     v3dm_etna_resolve(c->st->pipe, res);
