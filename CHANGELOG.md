@@ -7,6 +7,7 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 ## 20.3.5-29 (in development)
 
 - **A program that exits while another thread still has a context current no longer crashes at the end** (OpenJDK's JOGL: SIGSEGV at pc 0 after `System.exit`, on a JVM thread). EGL releases a thread's contexts when the thread ends, flushing as `EGL_KHR_context_flush_control` asks; but threads still alive when the program exits are ended by the C library after the shared libraries may have been finalised, so that `glFlush` went through a cleared GOT slot. Once the program has started to exit (an `atexit` handler EGL registers when first used), a thread's end no longer calls into GL.
+- **On vc4 (Pi 1–3) a window whose width isn't a multiple of 16 pixels is no longer drawn skewed** with `V3DM$Fake vc4` or VC4Render. The colour buffer the CPU reads back was made with rows rounded up to 64 bytes, but vc4's hardware takes a raster buffer's row length from the width (a whole micro-tile: 4 pixels at 32 bits a pixel, 8 at 16), so each row after the first started in the wrong place. The rows are now the hardware's length, as Mesa's own linear buffers are (reported by VC4Render).
 
 ## 20.3.5-28: the GPU bins one frame while it renders the last, and tests of Mesa's GL thread on a second core
 

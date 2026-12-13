@@ -236,10 +236,14 @@ static struct pipe_resource *colour_resource(struct v3dm_buffer *b, const struct
             dev.no_cached = 1;          /* before V3DRender 0.11 */
         }
     } else if (!dev.no_cached && dev.kind == KIND_VC4) {
-        /* VC4Render 0.04: the same flag on vc4's CREATE_BO. Rows of 16
-           pixels' bytes (vc4's raster stride) */
+        /* VC4Render 0.04: the same flag on vc4's CREATE_BO. The rows are
+           vc4's raster stride, which the hardware takes from the width (a
+           whole micro-tile: 4 pixels at 32 bpp, 8 at 16 bpp), not from the
+           stride we pass; Mesa's own linear slices are the same */
         struct drm_vc4_create_bo cb;
-        unsigned vstride = (stride + 63) & ~63u;
+        unsigned cpp = util_format_get_blocksize(t->format);
+        unsigned utile_w = cpp <= 2 ? 8 : cpp == 4 ? 4 : 2;
+        unsigned vstride = ((t->width0 + utile_w - 1) & ~(utile_w - 1)) * cpp;
         memset(&cb, 0, sizeof cb);
         cb.size = (vstride * t->height0 + 4095) & ~4095u;
         cb.flags = DRM_RISCOS_BO_CPU_CACHED;
