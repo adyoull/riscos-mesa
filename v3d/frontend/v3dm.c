@@ -1522,7 +1522,19 @@ static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_context *
         t.depth0 = 1;
         t.array_size = 1;
         t.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
-        c->scaled = dev.screen->resource_create(dev.screen, &t);
+        /* plain 4x4 tiles (not the GC2000's split or supertiled layouts):
+           EtnaRender 0.12 resolves those straight to the screen, without
+           its staging copy. Mesa draws into a split buffer of its own and
+           resolves into this one at flush_resource, as the GC2000's pixel
+           engine needs (V3DM$EtnaInStepLayout 0: Mesa's choice, to compare) */
+        {
+            const char *v = getenv("V3DM$EtnaInStepLayout");
+            uint64_t mod = DRM_FORMAT_MOD_VIVANTE_TILED;
+            if (!(v && v[0] == '0') && dev.screen->resource_create_with_modifiers)
+                c->scaled = dev.screen->resource_create_with_modifiers(dev.screen, &t, &mod, 1);
+        }
+        if (!c->scaled)
+            c->scaled = dev.screen->resource_create(dev.screen, &t);
         if (!c->scaled)
             return NULL;
     }
