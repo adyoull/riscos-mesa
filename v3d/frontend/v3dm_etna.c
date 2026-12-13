@@ -31,8 +31,11 @@ int v3dm_etna_source(struct pipe_resource *res, struct v3dm_etna_src *s)
     struct etna_resource *rsc = etna_resource(res);
     struct etna_resource_level *lv = &rsc->levels[0];
     memset(s, 0, sizeof *s);
-    if (!rsc->bo || res->nr_samples > 1 || etna_resource_level_ts_valid(lv))
-        return -EINVAL;                 /* (still compressed: plotted) */
+    /* After flush_resource the memory is up to date. A resolve in place
+       leaves the tile status valid, marked flushed (it still matches the
+       memory), so that's what's checked: not whether there's tile status */
+    if (!rsc->bo || res->nr_samples > 1 || etna_resource_level_needs_flush(lv))
+        return -EINVAL;                 /* (not resolved: plotted) */
     /* the pixel engine stores RGBA formats as B, G, R, A (Mesa's RB_SWAP
        formats; only shared buffers are put back in RGBA order) */
     s->bgra_in_memory = translate_pe_format_rb_swap(res->format) && !rsc->shared;

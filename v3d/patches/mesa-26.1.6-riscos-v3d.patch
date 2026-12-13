@@ -3212,3 +3212,27 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_resource.h b/src/gallium/drivers/v3d/v3d
          /**
           * Number of times the resource has been written to.
           *
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c b/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c
+@@ -1253,6 +1253,20 @@
+     */
+    NIR_PASS(_, s, nir_remove_dead_variables, nir_var_shader_in, NULL);
+ 
++   /*
++    * Each store to an output becomes an output register of its own (see
++    * etna_emit_output), so an output written in parts (Mesa's fixed-function
++    * lighting stores COL0's alpha, then its lit rgb) was given two registers
++    * for one varying, and the one linked held the alpha in every channel:
++    * lit geometry drawn white. Outputs are written to temporaries and stored
++    * once, whole, at the end.
++    */
++   NIR_PASS(_, s, nir_lower_io_vars_to_temporaries, nir_shader_get_entrypoint(s),
++            nir_var_shader_out);
++   NIR_PASS(_, s, nir_lower_global_vars_to_local);
++   NIR_PASS(_, s, nir_split_var_copies);
++   NIR_PASS(_, s, nir_lower_var_copies);
++
+    /* setup input linking */
+    struct etna_shader_io_file *sf = &v->infile;
+    if (s->info.stage == MESA_SHADER_VERTEX) {

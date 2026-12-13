@@ -1513,8 +1513,12 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
         p.format = present_fourcc(res->format);
         p.width = res->width0;
         p.height = res->height0;
-        if (!p.format)
+        if (!p.format) {
+            if (dev.trace)
+                fprintf(stderr, "v3dm: etnaviv frame not presented: format %s has no fourcc\n",
+                        util_format_name(res->format));
             return -EINVAL;
+        }
     } else if (n) {
         return -ENOENT;
     }
@@ -1525,8 +1529,12 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     v3dm_etna_resolve(c->st->pipe, res);
     st_context_flush(c->st, 0, NULL, NULL, NULL);
     c->unflushed = 0;
-    if (v3dm_etna_source(res, &es))
+    if (v3dm_etna_source(res, &es)) {
+        if (dev.trace)
+            fprintf(stderr, "v3dm: etnaviv frame %p not presented: its buffer isn't one EtnaRender reads (tile status not resolved, a layout or an offset)\n",
+                    (void *) res);
         return -EINVAL;
+    }
     p.handle = es.handle;
     p.flags = es.flags;
     if (es.bgra_in_memory)
@@ -1543,8 +1551,13 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
         p.rect_count = k;
         p.rects = (uintptr_t) (rects + 6 * done);
         p.out_sync = 0;
-        if (drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p))
-            return done ? -EIO : -errno;
+        if (drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p)) {
+            int e = errno;
+            if (dev.trace)
+                fprintf(stderr, "v3dm: etnaviv present refused: errno %d (layout flags %#x, format %#x, stride %u, padded height %u)\n",
+                        e, es.flags, p.format, es.stride, es.padded_height);
+            return done ? -EIO : -e;
+        }
         /* stored before the caller lets the Wimp draw anything else there */
         if (v3dm_etna_wait(dev.screen, p.out_sync))
             return -EIO;

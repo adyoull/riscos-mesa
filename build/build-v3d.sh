@@ -15,7 +15,8 @@
 # - v3d/patches/mesa-26.1.6-riscos-v3d.patch: RISC OS in meson.build and
 #   util (UnixLib: no pthread barriers, open_memstream, mkstemps, sysinfo),
 #   the v3d driver's mmap, munmap and close of the GPU module's file and
-#   sync files, BOs opened by handle, and a global GL dispatch.
+#   sync files, BOs opened by handle, and a global GL dispatch; and in
+#   etnaviv's compiler, outputs stored once, whole (lit geometry was white).
 # - v3d/libdrm: the part of libdrm Mesa's v3d driver uses, as GPU module
 #   requests (headers xf86drm.h, xf86drmMode.h, drm.h, drm_mode.h from
 #   libdrm 2.4.124, unchanged; sys/ioccom.h gives Linux's request numbers).
