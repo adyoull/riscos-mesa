@@ -527,8 +527,8 @@ static void r3dw_present_collected(egl_display *d)
         est.gpu_shown++;
         /* (EGL$OverlayStatus said "plotted" for such windows, which was
            out of date: 0 A.D.) */
-        ovl_status(r3dw_pres.shown_w ? "presented by the GPU (V3DRender), scaled to %dx%d"
-                                     : "presented by the GPU (V3DRender)",
+        ovl_status(r3dw_pres.shown_w ? "presented by the GPU (RISC3D's driver), scaled to %dx%d"
+                                     : "presented by the GPU (RISC3D's driver)",
                    r3dw_pres.shown_w, r3dw_pres.shown_h);
         return;
     }

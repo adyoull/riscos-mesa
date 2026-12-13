@@ -482,7 +482,7 @@ static EGLBoolean query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attri
             *value = -1;
         break;
     case EGL_PRESENT_RISCOS:
-        /* shown by the GPU's present (V3DRender), not plotted or overlaid */
+        /* shown by the GPU's present (RISC3D's driver: V3DRender, EtnaRender), not plotted or overlaid */
         *value = s->kind == SURF_WINDOW && s->r3d_pres && !s->ovl_shown ? EGL_TRUE : EGL_FALSE;
         break;
     case EGL_MULTISAMPLE_RESOLVE: *value = EGL_MULTISAMPLE_RESOLVE_DEFAULT; break;

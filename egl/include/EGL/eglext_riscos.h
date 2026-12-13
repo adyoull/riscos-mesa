@@ -113,9 +113,12 @@ extern "C" {
 /* eglQuerySurface only (riscos-mesa 20.3.5-26): EGL_TRUE when a window
    surface's frames are shown by the GPU itself (natively on a Pi 4, the
    GPU library drawing and V3DRender 0.31 or later presenting into the
-   window's visible rectangles), EGL_FALSE when they're plotted by the CPU
-   or shown through an overlay. As EGL_OVERLAY_RISCOS, it says how the
-   last frames were shown, so ask after a swap. */
+   window's visible rectangles; from 20.3.5-29 also EtnaRender on the
+   i.MX6), EGL_FALSE when they're plotted by the CPU or shown through an
+   overlay. As EGL_OVERLAY_RISCOS, it says how the last frames were shown,
+   so ask after a swap. EGL_OVERLAY_RISCOS gives 0 for a presented window
+   as for a plotted one: a program that shows how its window is drawn asks
+   this as well. */
 #define EGL_PRESENT_RISCOS              0x3FFD
 
 /* eglQuerySurface only (riscos-mesa 20.3.5-26): how long, in microseconds,
