@@ -3,9 +3,12 @@
  * dmxtest, but in a Wimp window (a normal multitasking desktop task), full
  * screen, or into a sprite, using the RISC OS native types directly.
  *
- * Usage: glestest [-2] [-f | -p] [-t secs] [-o file]
+ * Usage: glestest [-2] [-v L|C|M] [-f | -p] [-t secs] [-o file]
  *   default  ES 1.1 in a desktop window (resize it, cover it, close it)
  *   -2       ES 2.0 with GLSL ES shaders instead of ES 1.1
+ *   -v L     ES 1.1 without lighting (the colour array alone); -v C lit, one
+ *            colour (orange) instead of the array; -v M lit, no COLOR_MATERIAL
+ *            (grey). -p also prints the frame's most common colours
  *   -f       full screen (EGL_RISCOS_SCREEN_WINDOW) for 5 s or -t
  *   -p       render one frame into a 32bpp sprite, save Sprite file
  *            "glespixmap" (no desktop needed)
@@ -244,6 +247,33 @@ static int run_fullscreen(int es2, double limit)
 }
 
 /* A sprite as the native pixmap: GL ES renders straight into it. */
+/* -p: the frame's colours, most common first (the background, then the
+   cube's faces), so a test can be judged without looking at it */
+static void pixel_summary(void)
+{
+    static unsigned char px[256 * 192 * 4];
+    unsigned col[16], cnt[16];
+    int n = 0, i, j;
+    glReadPixels(0, 0, 256, 192, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    for (i = 0; i < 256 * 192; i++) {
+        unsigned c = px[i * 4] << 16 | px[i * 4 + 1] << 8 | px[i * 4 + 2];
+        for (j = 0; j < n && col[j] != c; j++)
+            ;
+        if (j < n) cnt[j]++;
+        else if (n < 16) { col[n] = c; cnt[n++] = 1; }
+    }
+    for (i = 0; i < n; i++)             /* (most common first) */
+        for (j = i + 1; j < n; j++)
+            if (cnt[j] > cnt[i]) {
+                unsigned t = cnt[i]; cnt[i] = cnt[j]; cnt[j] = t;
+                t = col[i]; col[i] = col[j]; col[j] = t;
+            }
+    say("glestest pixmap colours (RGB, pixels):");
+    for (i = 0; i < n && i < 8; i++)
+        say(" %06x %u", col[i], cnt[i]);
+    say("%s\n", n == 16 ? " (and more)" : "");
+}
+
 static int run_pixmap(int es2)
 {
     int size = 16 + 44 + 256 * 192 * 4 + 64, *area = malloc(size), *spr;
@@ -265,6 +295,7 @@ static int run_pixmap(int es2)
     }
     if (!es_cube_init(es2, 256, 192)) { say("shaders failed\n"); return 1; }
     es_cube_draw(30);
+    pixel_summary();
     eglWaitClient();
     r.r[0] = 256 + 12; r.r[1] = (int) area; r.r[2] = (int) "glespixmap";
     say("glestest pixmap: %s, %s\n", (const char *) glGetString(GL_VERSION),
@@ -288,7 +319,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-U")) es_cube_one_matrix = 1;
         else if (!strcmp(argv[i], "-n")) no_finish = 1;
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) outf = fopen(argv[++i], "w");
-        else { printf("usage: glestest [-2 [-d draws [-U]]] [-n] [-f | -p] [-t secs] [-o file]\n"); return 1; }
+        else if (!strcmp(argv[i], "-v") && i + 1 < argc) es_cube_variant = argv[++i][0];
+        else { printf("usage: glestest [-2 [-d draws [-U]]] [-v L|C|M] [-n] [-f | -p] [-t secs] [-o file]\n"); return 1; }
     }
     if (mode == 'f') rc = run_fullscreen(es2, limit > 0 ? limit : 5);
     else if (mode == 'p') rc = run_pixmap(es2);

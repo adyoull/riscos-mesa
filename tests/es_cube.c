@@ -65,6 +65,11 @@ static void mat_rot(GLfloat *m, float deg, float x, float y, float z)
 }
 
 static int use_es2;
+/* glestest -v: ES 1.1 variants, to find where a driver goes wrong:
+   'L' the colour array without lighting; 'C' lighting with one colour
+   (glColor4f, no colour array); 'M' lighting without COLOR_MATERIAL (the
+   default grey material) */
+int es_cube_variant;
 static GLint u_mvp = -1;
 static float aspect = 1;
 
@@ -88,13 +93,19 @@ int es_cube_init(int es2, int w, int h)
         glLoadIdentity();
         glFrustumf(-aspect, aspect, -1, 1, 2, 20);
         glMatrixMode(GL_MODELVIEW);
-        glEnable(GL_LIGHTING);
-        glEnable(GL_LIGHT0);
-        glEnable(GL_COLOR_MATERIAL);
-        glLightfv(GL_LIGHT0, GL_POSITION, lpos);
+        if (es_cube_variant != 'L') {
+            glEnable(GL_LIGHTING);
+            glEnable(GL_LIGHT0);
+            if (es_cube_variant != 'M')
+                glEnable(GL_COLOR_MATERIAL);
+            glLightfv(GL_LIGHT0, GL_POSITION, lpos);
+        }
         glEnableClientState(GL_VERTEX_ARRAY);
         glEnableClientState(GL_NORMAL_ARRAY);
-        glEnableClientState(GL_COLOR_ARRAY);
+        if (es_cube_variant == 'C')
+            glColor4f(1.0f, 0.5f, 0.0f, 1.0f);  /* orange */
+        else
+            glEnableClientState(GL_COLOR_ARRAY);
         glVertexPointer(3, GL_FLOAT, 0, cube_v);
         glNormalPointer(GL_FLOAT, 0, cube_n);
         glColorPointer(4, GL_FLOAT, 0, cube_c);
