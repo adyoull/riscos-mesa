@@ -34,6 +34,7 @@
 #include <string.h>
 #include <time.h>
 #include <kernel.h>
+#include <pthread.h>
 #include <swis.h>
 
 #include <stdio.h>
@@ -58,6 +59,8 @@
    request on stderr), read once ---- */
 
 static int fake = -1, trace, stats;
+static int poll_all;            /* V3DM$PollWaits 1: every thread on an MWC worker polls its GPU waits */
+static int fences_want, fence_spin_ms;  /* V3DM$Fences, V3DM$FenceSpin (see drm_riscos_fence_wait) */
 static long refuse_after = -1;  /* V3DM$Refuse <n>: CREATE_BO refused after n more (testing) */
 
 /* (getenv: only whether it is set is kept, never the pointer, which
@@ -75,6 +78,18 @@ static void modes(void)
             drm_riscos_fake_set(getenv("V3DM$Fake"));       /* (used at once: see var_set) */
         trace = var_set("V3DM$Trace");
         stats = var_set("V3DM$Stats");
+        {
+            const char *v = getenv("V3DM$PollWaits");
+            poll_all = v && atoi(v) > 0;
+        }
+        {
+            const char *v = getenv("V3DM$Fences");
+            fences_want = v && atoi(v) > 0;
+            v = getenv("V3DM$FenceSpin");
+            fence_spin_ms = v ? atoi(v) : 2;
+            if (fence_spin_ms < 0)
+                fence_spin_ms = 0;
+        }
         {
             const char *v = getenv("V3DM$Refuse");
             refuse_after = v ? strtol(v, NULL, 10) : -1;
@@ -409,9 +424,13 @@ static int hal_counter(int entry, unsigned *out)
 }
 
 /* seconds, to the HAL counter's precision where it has one */
+static int on_worker(void);
+static int polls_waits(void);
 static double stats_now(void)
 {
     unsigned cs1 = 0, cs2 = 0, cnt = 0;
+    if (polls_waits())                  /* (the GL thread on a worker: no SWIs, they'd go to core 0) */
+        return drm_riscos_now_ns() / 1e9;
     if (!hal_rate && !(hal_counter(HAL_CounterRate, &hal_rate) && hal_counter(HAL_CounterPeriod, &hal_period) &&
                        hal_rate >= 10000 && hal_period))
         hal_rate = 1;                       /* centiseconds only */
@@ -481,6 +500,8 @@ static void stats_bos(void)
     bo_cached = bo_cached_kb = bo_new = bo_new_kb = 0;
 }
 
+static void stats_fences(void);
+
 static const char *request_name(unsigned long request)
 {
     switch (request & 0xffff) {
@@ -536,6 +557,7 @@ static void stats_note(int fd, unsigned long request, void *arg, int r, double s
     }
     fputc('\n', stderr);
     stats_bos();
+    stats_fences();
     stats_gpu(fd);
     memset(st, 0, sizeof st);
     st_start = now;
@@ -694,8 +716,373 @@ static _kernel_oserror *wait_relative(int fd, unsigned long request, void *arg, 
     }
 }
 
+/* (V3DM$GLThread) Waits by the GL thread on an MWC worker core. A SWI
+   from a worker runs on core 0 (MWC forwards it), so a blocking wait
+   there would hold core 0, and the program's own thread, until the GPU
+   finished. Instead each wait is made with no time to wait (a busy
+   check), and repeated every V3DM$WorkerPoll microseconds (100 by
+   default; each check costs core 0 about 3 us) until it ends or its time
+   is up. The first checks come sooner (10 us, then 20, 40...): most of
+   these waits are short, and a whole pause each made a 10 us wait cost
+   over 100 (0 A.D., 28test3). The pause is spun on the worker, timed by the generic timer,
+   which MWC lets workers read (a UnixLib clock call might be a SWI). Only
+   the threads v3dm names (drm_riscos_poll_waits) wait this way, and only
+   while TPIDRURO says they're on a worker (it's 0 on core 0).
+   V3DM$PollWaits 1: every thread on a worker does, not only the GL
+   thread (a program whose own threads draw from workers, such as a web
+   browser's compositor). */
+#define POLL_THREADS 8
+static pthread_t poll_thread[POLL_THREADS];
+static int poll_threads;                /* entries in use */
+static int poll_us = -1;
+
+void drm_riscos_poll_waits(unsigned long t, int on)
+{
+    pthread_t th = (pthread_t) t;
+    int i;
+    for (i = 0; i < poll_threads; i++)
+        if (pthread_equal(poll_thread[i], th)) {
+            if (!on)
+                poll_thread[i] = poll_thread[--poll_threads];
+            return;
+        }
+    if (on && poll_threads < POLL_THREADS)
+        poll_thread[poll_threads++] = th;
+}
+
+static int on_worker(void)
+{
+    unsigned v;
+    __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));   /* TPIDRURO */
+    return v != 0;
+}
+
+static int polls_waits(void)
+{
+    pthread_t self;
+    int i;
+    if (poll_all)
+        return on_worker();             /* (V3DM$PollWaits 1: any thread on a worker) */
+    if (!poll_threads)
+        return 0;
+    self = pthread_self();
+    for (i = 0; i < poll_threads; i++)
+        if (pthread_equal(poll_thread[i], self))
+            return on_worker();
+    return 0;
+}
+
+static uint64_t worker_ticks(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("isb\n\tmrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));   /* CNTVCT */
+    return (uint64_t) hi << 32 | lo;
+}
+
+static uint64_t worker_ticks_per_s(void)
+{
+    uint32_t f;
+    __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(f));   /* CNTFRQ */
+    return f ? f : 54000000;
+}
+
+struct drm_riscos_gt_stats drm_riscos_gt;
+static const char *wait_what;
+
+void drm_riscos_wait_for(const char *what)
+{
+    wait_what = what;
+}
+
+unsigned long long drm_riscos_now_ns(void)
+{
+    if ((poll_threads || poll_all) && on_worker())
+        return worker_ticks() * 1000 / (worker_ticks_per_s() / 1000000);
+    return (unsigned long long) clock_ns();
+}
+
+/* the wait at arg, its timeout either relative (ns, *rel) or absolute
+   (ns on the modules' clock, *abs) */
+static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int *r,
+                                  uint64_t *rel, int64_t *abs)
+{
+    uint64_t hz = worker_ticks_per_s(), start = worker_ticks(), end, pause, step, left;
+    _kernel_oserror *e;
+    if (poll_us < 0) {
+        const char *v = getenv("V3DM$WorkerPoll");
+        poll_us = v ? atoi(v) : 100;
+        if (poll_us < 1)
+            poll_us = 1;
+    }
+    pause = hz * (uint64_t) poll_us / 1000000;
+    step = hz * 10 / 1000000;           /* the first check again after 10 us, then 20, 40... up to the pause */
+    if (step > pause)
+        step = pause;
+    if (rel)
+        left = *rel;
+    else
+        left = *abs > module_cs_ns() ? (uint64_t) (*abs - module_cs_ns()) : 0;
+    end = left >= UINT64_MAX / hz ? UINT64_MAX : start + left / 1000 * hz / 1000000;
+    for (;;) {
+        uint64_t keep_rel = rel ? *rel : 0, now, next;
+        int64_t keep_abs = abs ? *abs : 0;
+        if (rel)
+            *rel = 0;
+        else
+            *abs = 0;                   /* (in the past: a busy check) */
+        e = module_ioctl(fd, request, arg, r);
+        drm_riscos_gt.polls++;
+        if (rel)
+            *rel = keep_rel;
+        else
+            *abs = keep_abs;
+        if (e || !is_timeout(*r))
+            break;
+        now = worker_ticks();
+        if (now >= end)
+            break;
+        next = end - now < step ? end : now + step;
+        while (worker_ticks() < next)
+            ;
+        if (step < pause)
+            step = step * 2 < pause ? step * 2 : pause;
+    }
+    if (rel) {
+        uint64_t used = (worker_ticks() - start) * 1000000 / hz * 1000;
+        *rel = used < *rel ? *rel - used : 0;
+    }
+    return e;
+}
+
+
+/* ---- V3DM$Fences: V3DRender 0.59's published fences ----
+   V3DRender keeps, in a dynamic area every task can read, the last job
+   finished on each queue (done[q]) and, for this file, each syncobj's
+   fence {seq, queue} and each BO's last job on each queue. A wait whose
+   work is done is then answered here, in user mode, with no request: from
+   an MWC worker a request goes to core 0 and waits for the task's turn
+   there (Strada's compositor: 150-250 ms a fence wait). Not done: the
+   request is made as before, after a short spin on a worker. A finished
+   job holds done[] until V3DRender has invalidated the caches for CPU-read
+   buffers, except imports in the application slot: a file with one of
+   those makes every request, as before. */
+static int fences_state;                /* 0: not asked; 1: on; -1: off */
+static int fences_fd, fences_app_import;
+static const volatile uint32_t *fences_done;
+static const volatile uint64_t *fences_sync;
+static const volatile uint8_t *fences_bo;
+static uint32_t fences_nsync, fences_nbo, fences_bostride;
+static unsigned long fences_answered, fences_spun, fences_asked;
+
+static void stats_fences(void)
+{
+    if (fences_state <= 0 || !(fences_answered + fences_spun + fences_asked))
+        return;
+    fprintf(stderr, "V3DM$Stats: fences: %lu waits answered in user mode (done), %lu after a spin on a worker, %lu asked"
+            " of V3DRender (not done)\n", fences_answered, fences_spun, fences_asked);
+    fences_answered = fences_spun = fences_asked = 0;
+}
+
+static int fences_on(int fd)
+{
+    if (!fences_state) {
+        struct drm_riscos_fences f;
+        int r = -1;
+        fences_state = -1;
+        memset(&f, 0, sizeof f);
+        if (fences_want && !fake && device.ioctl_swi && !strcmp(device.name, "v3d") &&
+            !module_ioctl(fd, DRM_IOCTL_RISCOS_FENCES, &f, &r) && r == 0 && f.version >= 1 && f.base) {
+            const volatile uint8_t *b = (const volatile uint8_t *) (uintptr_t) f.base;
+            fences_done = (const volatile uint32_t *) (b + f.done_offset);
+            fences_sync = (const volatile uint64_t *) (b + f.syncobj_offset);
+            fences_nsync = f.syncobj_count;
+            fences_bo = b + f.bo_offset;
+            fences_nbo = f.bo_count;
+            fences_bostride = f.bo_stride;
+            fences_fd = fd;
+            fences_state = 1;
+            fprintf(stderr, "riscos-mesa: V3DM$Fences 1: GPU waits answered from V3DRender's published fences"
+                    " when done (%u syncobjs, %u buffers; V3DM$FenceSpin %d ms on MWC workers)%s\n",
+                    (unsigned) fences_nsync, (unsigned) fences_nbo, fence_spin_ms,
+                    fences_app_import ? "; but not for this program: it imported memory in its application slot" : "");
+        } else if (fences_want)
+            fprintf(stderr, "riscos-mesa: V3DM$Fences 1: V3DRender has no published fences (0.59 or later), so"
+                    " not used\n");
+    }
+    return fences_state > 0 && fd == fences_fd && !fences_app_import;
+}
+
+static int seq_done(uint32_t seq, uint32_t q)
+{
+    if (!seq)
+        return 1;
+    if (q > 7)
+        return 0;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* (DMB: the entry, then done[]) */
+    return (int32_t) (fences_done[q] - seq) >= 0;
+}
+
+int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue)
+{
+    uint64_t e;
+    if (!fences_on(fd) || syncobj >= fences_nsync)
+        return 0;
+    e = __atomic_load_n(&fences_sync[syncobj], __ATOMIC_RELAXED);     /* (one LDRD: written with one STRD) */
+    if (!((uint32_t) (e >> 32) & DRM_RISCOS_FENCE_HAS))
+        return 0;
+    *seq = (uint32_t) e;
+    *queue = (uint32_t) (e >> 32) & 7;
+    return 1;
+}
+
+/* a BO idle by its entry: 1 idle, 0 busy, -1 no entry */
+static int bo_idle(uint32_t handle)
+{
+    const volatile uint32_t *last;
+    uint32_t v[5];
+    int q;
+    if (!handle || handle >= fences_nbo)
+        return -1;
+    last = (const volatile uint32_t *) (fences_bo + (size_t) handle * fences_bostride);
+    for (q = 0; q < 5; q++)
+        v[q] = last[q];
+    for (q = 0; q < 5; q++)
+        if (!seq_done(v[q], (uint32_t) q))
+            return 0;
+    return 1;
+}
+
+/* spin on a worker for up to V3DM$FenceSpin ms (and timeout_ns) while
+   done() is false; 1 if it became true */
+static int fence_spin(int (*done)(const void *), const void *what, uint64_t timeout_ns)
+{
+    uint64_t hz, end, limit;
+    if (!fence_spin_ms || !timeout_ns || !on_worker())
+        return 0;
+    hz = worker_ticks_per_s();
+    limit = (uint64_t) fence_spin_ms * 1000000;
+    if (timeout_ns < limit)
+        limit = timeout_ns;
+    end = worker_ticks() + limit / 1000 * hz / 1000000;
+    while (worker_ticks() < end)
+        if (done(what)) {
+            fences_spun++;
+            return 1;
+        }
+    return 0;
+}
+
+struct seq_q { uint32_t seq, q; };
+static int seq_q_done(const void *p)
+{
+    const struct seq_q *s = p;
+    return seq_done(s->seq, s->q);
+}
+
+int drm_riscos_fence_wait(int fd, uint32_t seq, uint32_t queue, uint64_t timeout_ns)
+{
+    struct seq_q s;
+    if (!fences_on(fd))
+        return 0;
+    if (seq_done(seq, queue)) {
+        fences_answered++;
+        return 1;
+    }
+    s.seq = seq;
+    s.q = queue;
+    if (fence_spin(seq_q_done, &s, timeout_ns))
+        return 1;
+    fences_asked++;
+    return 0;
+}
+
+struct sync_set { const uint32_t *h; uint32_t n; int any; };
+/* 1 all (or, wait-any, one) of the syncobjs done; 0 not; -1 one has no entry */
+static int syncobjs_done(const struct sync_set *w)
+{
+    uint32_t i, seq, q;
+    int all = 1, one = 0;
+    for (i = 0; i < w->n; i++) {
+        if (w->h[i] >= fences_nsync)
+            return -1;
+        {
+            uint64_t e = __atomic_load_n(&fences_sync[w->h[i]], __ATOMIC_RELAXED);
+            if (!((uint32_t) (e >> 32) & DRM_RISCOS_FENCE_HAS))
+                return -1;
+            seq = (uint32_t) e;
+            q = (uint32_t) (e >> 32) & 7;
+        }
+        if (seq_done(seq, q))
+            one = 1;
+        else
+            all = 0;
+    }
+    return w->any ? one : all;
+}
+static int sync_set_done(const void *p)
+{
+    return syncobjs_done(p) > 0;
+}
+static int bo_done(const void *p)
+{
+    return bo_idle(*(const uint32_t *) p) > 0;
+}
+
+/* a wait answered here: 1 (r = 0); 0: make the request */
+static int fences_answer(int fd, unsigned long request, void *arg, int *r)
+{
+    if (request == DRM_IOCTL_SYNCOBJ_WAIT && fences_on(fd)) {
+        struct drm_syncobj_wait *w = arg;
+        struct sync_set set;
+        int d;
+        if (!w->count_handles || (w->flags & ~(uint32_t) DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL))
+            return 0;
+        set.h = (const uint32_t *) (uintptr_t) w->handles;
+        set.n = w->count_handles;
+        set.any = !(w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) && w->count_handles > 1;
+        d = syncobjs_done(&set);
+        if (d < 0)
+            return 0;
+        if (!d && !(w->timeout_nsec == INT64_MAX && fence_spin(sync_set_done, &set, UINT64_MAX))) {
+            fences_asked++;
+            return 0;
+        }
+        if (d)
+            fences_answered++;
+        w->first_signaled = 0;
+        *r = 0;
+        return 1;
+    }
+    if (request == DRM_IOCTL_V3D_WAIT_BO && fences_on(fd) && !strcmp(device.name, "v3d")) {
+        struct drm_v3d_wait_bo *w = arg;
+        int d = bo_idle(w->handle);
+        if (d < 0)
+            return 0;
+        if (!d && !fence_spin(bo_done, &w->handle, w->timeout_ns)) {
+            fences_asked++;
+            return 0;
+        }
+        if (d)
+            fences_answered++;
+        *r = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static _kernel_oserror *ioctl_maybe_sliced(int fd, unsigned long request, void *arg, int *r)
 {
+    if (polls_waits()) {
+        const char *n = device.name;
+        if (request == DRM_IOCTL_SYNCOBJ_WAIT)
+            return poll_wait(fd, request, arg, r, NULL, (int64_t *) &((struct drm_syncobj_wait *) arg)->timeout_nsec);
+        if (!strcmp(n, "v3d") && request == DRM_IOCTL_V3D_WAIT_BO)
+            return poll_wait(fd, request, arg, r, (uint64_t *) &((struct drm_v3d_wait_bo *) arg)->timeout_ns, NULL);
+        if (!strcmp(n, "vc4") && request == DRM_IOCTL_VC4_WAIT_SEQNO)
+            return poll_wait(fd, request, arg, r, (uint64_t *) &((struct drm_vc4_wait_seqno *) arg)->timeout_ns, NULL);
+        if (!strcmp(n, "vc4") && request == DRM_IOCTL_VC4_WAIT_BO)
+            return poll_wait(fd, request, arg, r, (uint64_t *) &((struct drm_vc4_wait_bo *) arg)->timeout_ns, NULL);
+    }
     if (wait_slice_ms < 0) {
         const char *v = getenv("V3DM$WaitSlice");
         wait_slice_ms = v ? atoi(v) : 2;
@@ -769,6 +1156,8 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         r = drm_riscos_fake_ioctl(request, arg);
     else if (!device.ioctl_swi)
         r = -ENODEV;
+    else if (fences_answer(fd, request, arg, &r))
+        ;                               /* (V3DM$Fences: done, answered in user mode) */
     else {
         /* As Linux's libdrm: a request answered EINTR or EAGAIN is made
            again with the same arguments. A GPU module's wait answers EINTR
@@ -776,9 +1165,45 @@ int drmIoctl(int fd, unsigned long request, void *arg)
            threads (planned: UnixLib after rc10); absolute deadlines are
            unchanged and relative timeouts already counted down, so the
            request carries on where it stopped. V3DM$Stats counts it once. */
+        int gt = polls_waits();
+        unsigned long long g0 = gt ? drm_riscos_now_ns() : 0;
+        int kind = 3;
+        if (gt) {
+            if (request == DRM_IOCTL_V3D_WAIT_BO && !strcmp(device.name, "v3d"))
+                kind = ((struct drm_v3d_wait_bo *) arg)->timeout_ns ? 1 : 0;
+            else if (request == DRM_IOCTL_SYNCOBJ_WAIT)
+                kind = 1;
+            else if (request == DRM_IOCTL_V3D_SUBMIT_CL && !strcmp(device.name, "v3d"))
+                kind = 2;
+        }
         do
             e = ioctl_maybe_sliced(fd, request, arg, &r);
         while (!e && (r == -4 || r == -11));    /* EINTR, EAGAIN (Linux's) */
+        if (gt) {
+            unsigned long long t = drm_riscos_now_ns() - g0;
+            drm_riscos_gt.req_ns[kind] += t;
+            drm_riscos_gt.req_n[kind]++;
+            if (kind == 1) {
+                const char *w = wait_what ? wait_what : "?";
+                int i;
+                for (i = 0; i < 8; i++)
+                    if (drm_riscos_gt.why[i].what == w || !drm_riscos_gt.why[i].what || i == 7) {
+                        if (!drm_riscos_gt.why[i].what)
+                            drm_riscos_gt.why[i].what = w;
+                        drm_riscos_gt.why[i].n++;
+                        drm_riscos_gt.why[i].ns += t;
+                        break;
+                    }
+            }
+        }
+        wait_what = NULL;
+    }
+    if (!e && !r && request == DRM_IOCTL_RISCOS_IMPORT_MEMORY &&
+        ((const struct drm_riscos_import_memory *) arg)->address < 0x20000000u && !fences_app_import) {
+        fences_app_import = 1;          /* (V3DM$Fences: V3DRender doesn't hold done[] for these) */
+        if (fences_state > 0)
+            fprintf(stderr, "riscos-mesa: V3DM$Fences: memory imported in the application slot, so GPU waits are"
+                    " asked of V3DRender from now on\n");
     }
     if (!e)
         drm_riscos_dump_after(request, arg, r);

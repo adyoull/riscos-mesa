@@ -119,7 +119,9 @@ allowed() {
 for f in "$LIB"/*.so.*; do
   n=$(basename "$f")
   [ -f "$MI/$n.txt" ] || { echo "no build/mixed-imports/$n.txt: a new library needs a list there"; exit 1; }
-  new=$($READELF --dyn-syms -W "$f" | awk '$7=="UND" && $8!="" {print $8}' | sed 's/@.*//' | sort -u |
+  # (weak names are left out: one a program doesn't export is 0, and the
+  # library checks it before use: V3DM$GLThread's pthread_attr_setmwc_np)
+  new=$($READELF --dyn-syms -W "$f" | awk '$7=="UND" && $5!="WEAK" && $8!="" {print $8}' | sed 's/@.*//' | sort -u |
         comm -23 - <(allowed "$n") | comm -23 - <(echo "$defined"))
   [ -z "$new" ] || { echo "$(basename "$f") needs names the 20.3.5-19j test build's didn't (older mixed programs lack them):" $new; exit 1; }
 done

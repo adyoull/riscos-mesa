@@ -48,6 +48,8 @@
 #include "frontend/winsys_handle.h"
 #include "main/errors.h"
 #include "main/context.h"
+#include "main/glthread.h"
+#include "util/u_queue.h"
 #include "state_tracker/st_cb_bitmap.h"
 #include "drm_riscos.h"
 #include "v3dm.h"
@@ -67,6 +69,7 @@ struct v3dm_buffer {
        GPU draws the one just finished (other, once rotated), and the
        program draws the next into textures[main]. */
     struct pipe_resource *other;        /* the other colour buffer */
+    struct pipe_resource *third;        /* V3DM$GLFrames 3: a third */
     struct pipe_resource *show;         /* shown by this swap's present (until v3dm_swap_end) */
     int rotated;                        /* other holds the newest finished frame */
 };
@@ -90,6 +93,16 @@ struct v3dm_context {
        panel), and the serial it was last updated for */
     struct pipe_resource *overlay;
     unsigned overlay_serial;
+    unsigned long gl_thread;            /* V3DM$GLThread: its thread, its waits polled; 0: none */
+    /* V3DM$GLThread's swaps (gs_*): the frame's end runs on the GL thread
+       (gs_end_frame) and the swap presents the frame before it */
+    int gs_started;                     /* a frame has ended that way */
+    int gs_async;                       /* this swap's frame did */
+    struct util_queue_fence gs_ended;   /* the last gs_end_frame has run */
+    struct pipe_resource *gs_ready;     /* the frame it ended (set on the GL thread) */
+    struct pipe_resource *gs_show;      /* the frame this swap shows */
+    struct pipe_resource *gs_q[2];      /* V3DM$GLFrames 3: frames ended, not yet shown, oldest first */
+    int gs_nq;
 };
 
 /* Mesa's driver for RISC3D's GPU module (the table in v3dm_init): only
@@ -110,6 +123,10 @@ static struct {
     int keep_depth;             /* V3DM$KeepDepth: v3dm_end_frame keeps depth/stencil (to compare) */
     int late_flush;             /* V3DM$LateFlush: v3dm_end_frame doesn't submit the frame (to compare) */
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
+    int gl_swap;                /* with V3DM$GLThread, swaps don't wait for the GL thread (V3DM$GLSwap 0: they do) */
+    int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 100) */
+    int gl_frames;              /* ...and show a frame 1 (2, the default) or 2 (3) behind (V3DM$GLFrames) */
+    int present_compute;        /* V3DM$PresentCompute 1: 1:1 presents as a "scaled" one, on the compute engine */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
     int kind;                   /* KIND_V3D, KIND_VC4 or KIND_ETNAVIV: Mesa's driver for the module */
@@ -327,6 +344,7 @@ static void fb_destroy(struct v3dm_buffer *b)
     for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
         pipe_resource_reference(&b->textures[i], NULL);
     pipe_resource_reference(&b->other, NULL);
+    pipe_resource_reference(&b->third, NULL);
     pipe_resource_reference(&b->show, NULL);
     FREE(b);
 }
@@ -481,6 +499,14 @@ static bool validate_egl_image(struct pipe_frontend_screen *fscreen, void *image
 
 /* ---- the device ---- */
 
+/* (V3DM$GLThread) called on Mesa's GL thread as it starts; nothing to
+   do (dri's adds the thread to its HUD) */
+static void set_background_context(struct st_context *st, struct util_queue_monitoring *queue_info)
+{
+    (void) st;
+    (void) queue_info;
+}
+
 static int get_param(struct pipe_frontend_screen *fscreen, enum st_manager_param param)
 {
     (void) fscreen;
@@ -608,6 +634,16 @@ int v3dm_init(void)
     dev.trace = getenv("V3DM$Trace") != NULL;
     dev.keep_depth = getenv("V3DM$KeepDepth") != NULL;
     dev.late_flush = getenv("V3DM$LateFlush") != NULL;
+    {
+        const char *v = getenv("V3DM$GLSwap");
+        dev.gl_swap = !(v && v[0] == '0');
+        v = getenv("V3DM$GLSpin");
+        dev.gl_spin_ms = v ? atoi(v) : 0;   /* (MWC 0.19 serves the GL thread's requests inside the module's wait) */
+        v = getenv("V3DM$GLFrames");
+        dev.gl_frames = v && atoi(v) >= 3 ? 3 : 2;
+        v = getenv("V3DM$PresentCompute");
+        dev.present_compute = v && atoi(v) > 0;
+    }
     dev.keep_colour = getenv("V3DM$KeepColour") != NULL;
     {
         const char *v = getenv("V3DM$Overlap");     /* on unless "0" (20.3.5-25test9) */
@@ -671,6 +707,7 @@ int v3dm_init(void)
     dev.fscreen->get_param = get_param;
     dev.fscreen->get_egl_image = get_egl_image;
     dev.fscreen->validate_egl_image = validate_egl_image;
+    dev.fscreen->set_background_context = set_background_context;
     return 1;
 }
 
@@ -741,6 +778,129 @@ static const enum pipe_format depth_formats[] = {
 
 /* ---- contexts ---- */
 
+/* V3DM$GLThread (a test, off by default): Mesa's glthread. The
+   program's GL calls are recorded and carried out by a thread of Mesa's
+   own, so drawing (validation, state, the GPU's command lists) overlaps
+   the program's next work. 1: that thread asks for a Multicore (MWC)
+   worker core, where UnixLib 5.0.3.13 and MWC are there (with no MWC it
+   shares core 0); 2: it stays on core 0. Its GPU waits are polled while
+   it's on a worker (drm_riscos_poll_waits). Everything here that uses
+   the context itself first waits for the thread to catch up
+   (gt_finish). */
+extern int riscos_mesa_thread_on_worker;        /* (c11/impl/threads_posix.c) */
+static int glthread_mode = -1;
+
+static void glthread_start(v3dm_context *c)
+{
+    struct gl_context *ctx = c->st->ctx;
+    static int said;
+    if (glthread_mode < 0) {
+        const char *v = getenv("V3DM$GLThread");
+        glthread_mode = v && *v ? atoi(v) : 0;
+        if (glthread_mode < 0 || glthread_mode > 2)
+            glthread_mode = 0;
+    }
+    if (!glthread_mode)
+        return;
+    riscos_mesa_thread_on_worker = glthread_mode == 1;
+    _mesa_glthread_init(ctx);
+    if (ctx->GLThread.enabled && riscos_mesa_thread_on_worker < 0) {
+        c->gl_thread = (unsigned long) ctx->GLThread.queue.threads[0];
+        drm_riscos_poll_waits(c->gl_thread, 1);
+    }
+    if (!said++)
+        fprintf(stderr, "riscos-mesa: V3DM$GLThread %d (up to %u batches queued, V3DM$GLQueue; swaps %s, %d colour buffers,"
+                " V3DM$GLFrames; waits %s, V3DM$GLSpin): %s\n", glthread_mode,
+                ctx->GLThread.enabled ? (unsigned) ctx->GLThread.queue.max_jobs : 0u,
+                dev.gl_swap ? "don't wait for the GL thread" : "wait for the GL thread (V3DM$GLSwap 0)", dev.gl_frames,
+                dev.gl_spin_ms > 0 ? "polled from user mode" : "in the GPU module (MWC 0.19 serves inside them)",
+                !ctx->GLThread.enabled ? "Mesa's GL thread isn't available" :
+                riscos_mesa_thread_on_worker < 0 ? "GL calls on their own thread, asked for an MWC worker core" :
+                glthread_mode == 1 ? "GL calls on their own thread, on core 0 (UnixLib has no MWC)" :
+                "GL calls on their own thread, on core 0");
+    riscos_mesa_thread_on_worker = 0;
+}
+
+/* V3DM$GLThread: a line every 5 s on where the time went, from the
+   frames' ends (drm_riscos_gt: the GL thread's batches and GPU
+   requests, the program's thread's waits for it) */
+static void gt_report(v3dm_context *c)
+{
+    static unsigned long long since;
+    static unsigned frames;
+    unsigned long long now;
+    struct drm_riscos_gt_stats g;
+    double f, ms = 1e-6;
+    if (!c->st->ctx->GLThread.enabled)
+        return;
+    now = drm_riscos_now_ns();
+    if (!since) {
+        since = now;
+        memset(&drm_riscos_gt, 0, sizeof drm_riscos_gt);
+        return;
+    }
+    frames++;
+    if (now - since < 5000000000ull)
+        return;
+    g = drm_riscos_gt;
+    memset(&drm_riscos_gt, 0, sizeof drm_riscos_gt);
+    f = frames;
+    fprintf(stderr, "V3DM$GLThread: %.1f s, %u frames (%.1f a second), a frame:\n", (now - since) / 1e9, frames,
+            frames / ((now - since) / 1e9));
+    fprintf(stderr, "V3DM$GLThread:   GL thread ran %.1f batches in %.2f ms; of that, GPU requests %.2f ms:"
+            " busy checks %.1f (%.2f ms), waits %.1f (%.2f ms, %.1f checks), submits %.1f (%.2f ms), others %.1f (%.2f ms)\n",
+            g.gt_batches / f, g.gt_batch_ns * ms / f,
+            (g.req_ns[0] + g.req_ns[1] + g.req_ns[2] + g.req_ns[3]) * ms / f,
+            g.req_n[0] / f, g.req_ns[0] * ms / f, g.req_n[1] / f, g.req_ns[1] * ms / f, g.polls / f,
+            g.req_n[2] / f, g.req_ns[2] * ms / f, g.req_n[3] / f, g.req_ns[3] * ms / f);
+    fprintf(stderr, "V3DM$GLThread:   program's thread waited %.2f ms with the queue full (%.1f times) and %.2f ms at syncs"
+            " (%.1f), then ran %.1f batches itself in %.2f ms\n",
+            g.app_full_ns * ms / f, g.app_fulls / f, g.app_sync_ns * ms / f, g.app_syncs / f,
+            g.app_batches / f, g.app_batch_ns * ms / f);
+    if (g.app_swaps)
+        fprintf(stderr, "V3DM$GLThread:   at the swaps it waited %.2f ms for the frame before (%.1f swaps), and %.2f ms for its"
+                " presents (%.1f; V3DM$GLSpin %d)\n",
+                g.app_swap_ns * ms / f, g.app_swaps / f, g.app_present_ns * ms / f, g.app_presents / f, dev.gl_spin_ms);
+    if (g.swap_checks && g.end_checks)
+        fprintf(stderr, "V3DM$GLThread:   at the swaps the GL thread had %.1f batches still to run (about %.1f ms of"
+                " its work); as it ended frames, the GPU still had our last job %.0f%% of the time\n",
+                (double) g.swap_backlog / g.swap_checks,
+                g.gt_batches ? (double) g.swap_backlog / g.swap_checks * g.gt_batch_ns / g.gt_batches / 1e6 : 0.0,
+                100.0 * g.end_busy / g.end_checks);
+    if (g.jobs)
+        fprintf(stderr, "V3DM$GLThread:   jobs %.1f; their binning waited for the last job in %.1f (vertex textures"
+                " the GPU wrote, or indirect draws), and was let run beside it in %.1f (vertex textures the GPU never"
+                " wrote; V3DM$BinWait 1: Mesa's rule, waits)\n",
+                g.jobs / f, g.bin_wait_jobs / f, g.bin_free_jobs / f);
+    {
+        char line[256];
+        int i, k = 0;
+        line[0] = 0;
+        for (i = 0; i < 8 && g.why[i].what && k < (int) sizeof line; i++)
+            k += snprintf(line + k, k < (int) sizeof line ? sizeof line - k : 0, "%s %s %.1f (%.2f ms)",
+                          i ? "," : "", g.why[i].what, g.why[i].n / f, g.why[i].ns * ms / f);
+        if (i)
+            fprintf(stderr, "V3DM$GLThread:   its waits were for:%s\n", line);
+    }
+    since = now;
+    frames = 0;
+}
+
+/* the GL thread (if any) has done everything recorded for c */
+static void gt_finish(v3dm_context *c)
+{
+    if (c && c->st && c->st->ctx->GLThread.enabled)
+        _mesa_glthread_finish(c->st->ctx);
+}
+
+/* and for the context current in this thread */
+static void gt_finish_current(void)
+{
+    struct st_context *st;
+    if (glthread_mode > 0 && (st = st_api_get_current()) != NULL && st->ctx->GLThread.enabled)
+        _mesa_glthread_finish(st->ctx);
+}
+
 v3dm_context *v3dm_create(int api, int major, int minor, int depth, v3dm_context *share)
 {
     return v3dm_create_format(api, major, minor, depth, share, 32);
@@ -785,6 +945,8 @@ v3dm_context *v3dm_create_format(int api, int major, int minor, int depth, v3dm_
         return NULL;
     }
     c->st->frontend_context = c;
+    util_queue_fence_init(&c->gs_ended);
+    glthread_start(c);
     return c;
 }
 
@@ -831,8 +993,13 @@ int v3dm_make_current(v3dm_context *c, unsigned width, unsigned height)
     struct v3dm_buffer *gone = NULL;
     unsigned i;
     int ok;
+    if (c && c->st->ctx->GLThread.enabled && st_api_get_current() == c->st &&
+        fb_fits(c->fb, width, height, c->target, c->target_row_bytes, c->tiled))
+        return 1;                       /* (V3DM$GLThread: nothing changes, and no wait for the GL thread) */
+    gt_finish_current();
     if (!c)
         return st_api_make_current(NULL, NULL, NULL);
+    gt_finish(c);
     if (!fb_fits(c->fb, width, height, c->target, c->target_row_bytes, c->tiled)) {
         struct v3dm_buffer *b = NULL;
         for (i = 0; i < V3DM_SPARE_FBS && !b; i++)
@@ -888,6 +1055,7 @@ int v3dm_draw_into(v3dm_context *c, void *pixels, int row_bytes, unsigned width,
 {
     if (!c)
         return 0;
+    gt_finish(c);
     if (!pixels)
         drop_targets(c);
     c->target = pixels;
@@ -902,6 +1070,7 @@ int v3dm_draw_tiled(v3dm_context *c, int on, unsigned width, unsigned height)
 {
     if (!c || (on && dev.kind != KIND_V3D))
         return 0;                       /* (only V3DRender shows the GPU's tiles) */
+    gt_finish(c);
     if (on && c->target)
         drop_targets(c);
     if (on)
@@ -1016,6 +1185,298 @@ static int present_scales(void)
     return known;
 }
 
+/* V3DM$PresentCompute 1 (a test): an unscaled present of a UIF frame sent
+   as a 1:1 bilinear "scaled" one, which V3DRender (0.38 on) copies on the
+   compute engine. A plain present's copy is a render job, run in order
+   behind whatever render job is queued or running: with the GL thread,
+   the next frame's (0 A.D.: 10 ms of the present's 11-13, with two
+   colour buffers or three). At 1:1 bilinear samples each pixel's own
+   centre: the same pixels. 1: p changed (and *request), 0: as it was */
+static int present_on_compute(struct drm_riscos_present *p, const struct pipe_resource *res,
+                              unsigned long *request)
+{
+    static int said;
+    if (!dev.present_compute || !(p->flags & DRM_RISCOS_PRESENT_SRC_UIF) || !present_scales())
+        return 0;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "riscos-mesa: V3DM$PresentCompute 1: presents copied by the GPU's compute engine, "
+                "not in the render queue\n");
+    }
+    p->flags |= DRM_RISCOS_PRESENT_SCALE | DRM_RISCOS_PRESENT_LINEAR;
+    p->scaled_width = res->width0;
+    p->scaled_height = res->height0;
+    *request = DRM_IOCTL_RISCOS_PRESENT_SCALED;
+    return 1;
+}
+
+/* (and back, when V3DRender refuses it) */
+static void present_on_render(struct drm_riscos_present *p, unsigned long *request)
+{
+    p->flags &= ~(DRM_RISCOS_PRESENT_SCALE | DRM_RISCOS_PRESENT_LINEAR);
+    p->scaled_width = p->scaled_height = 0;
+    *request = DRM_IOCTL_RISCOS_PRESENT;
+}
+
+/* V3DM$GLThread's swaps (V3DM$GLSwap 0: as without the GL thread).
+   The program's thread doesn't wait at the swap for the GL thread to
+   finish the frame: the frame's end (sending its jobs to the GPU, the two
+   colour buffers changing places) is queued on the GL thread after the
+   frame's calls (gs_end_frame), and the swap shows the frame before,
+   which that thread ended at the last swap. So the program makes the next
+   frame while the GL thread draws this one: a frame later on screen, as
+   overlapped frames are (and in place of them, for these swaps).
+   Only for a frame the GPU presents whole (v3dm_end_frame_shown with
+   overlap); anything else waits for the GL thread as before. */
+static void flush_kept_drawing(v3dm_context *c);
+
+/* on the GL thread: the end of the frame just drawn */
+static void gs_end_frame(void *cv)
+{
+    v3dm_context *c = cv;
+    struct v3dm_buffer *b = c->fb;
+    struct pipe_context *pipe = c->st->pipe;
+    struct pipe_resource *t;
+    flush_kept_drawing(c);
+    if (!dev.keep_depth && pipe->invalidate_resource && b->textures[ST_ATTACHMENT_DEPTH_STENCIL])
+        pipe->invalidate_resource(pipe, b->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
+    {
+        /* (V3DM$GLThread's lines) does the GPU still have our last job as
+           this frame's go to it? If so, its bin can run beside that job's
+           render; if not, the GPU has been waiting for this frame */
+        struct v3d_context *v3d = v3d_context(pipe);
+        if (v3d->out_sync) {
+            drm_riscos_wait_for("frame-end check");
+            drm_riscos_gt.end_checks++;
+            if (drmSyncobjWait(dev.fd, &v3d->out_sync, 1, 0, 0, NULL))
+                drm_riscos_gt.end_busy++;
+        }
+    }
+    st_context_flush(c->st, 0, NULL, NULL, NULL);       /* (its jobs to the GPU) */
+    pipe_resource_reference(&c->gs_ready, b->textures[b->main]);
+    t = b->textures[b->main];
+    if (b->third) {
+        /* V3DM$GLFrames 3: this frame joins the ones waiting to be shown,
+           and the next goes into the buffer of the three that's neither
+           waiting nor being drawn into (shown at a swap, and presented
+           before the program recorded any of the next frame's calls) */
+        struct pipe_resource *f, *rest;
+        if (c->gs_nq < 2)
+            pipe_resource_reference(&c->gs_q[c->gs_nq++], t);
+        if (b->other != c->gs_q[0] && b->other != c->gs_q[1])
+            f = b->other, rest = b->third;
+        else
+            f = b->third, rest = b->other;
+        b->textures[b->main] = f;
+        b->other = t;
+        b->third = rest;
+    } else {
+        /* the next frame into the other buffer (shown at the last swap: the
+           program's thread had presented it before it recorded any of the
+           next frame's calls); its old contents are undefined to the program */
+        b->textures[b->main] = b->other;
+        b->other = t;
+    }
+    if (pipe->invalidate_resource && !dev.keep_colour)
+        pipe->invalidate_resource(pipe, b->textures[b->main]);
+    p_atomic_inc(&b->base.stamp);
+    st_context_invalidate_state(c->st, ST_INVALIDATE_FB_STATE);
+    util_queue_fence_signal(&c->gs_ended);
+}
+
+/* on the program's thread: the frame before has ended. Waited for in
+   user mode, reading the fence, rather than asleep in UnixLib's
+   pthread_cond_wait: that sleeps core 0 in a SWI (MWC_Core0Wait), and
+   a SWI the GL thread forwards from its worker meanwhile (a GPU busy
+   check, as it ends that very frame) isn't served until the sleep ends,
+   so each held the other up: 2 a frame waited 1-10 ms in 0 A.D.'s fight
+   (MWC 0.16's counts). In user mode the forwarded SWI's callback runs at
+   once. Up to V3DM$GLSpin ms (100; 0: asleep as before), then asleep. */
+static void gs_wait_ended(v3dm_context *c)
+{
+    unsigned long long t0 = drm_riscos_now_ns();
+    if (dev.gl_spin_ms > 0) {
+        unsigned long long end = t0 + (unsigned long long) dev.gl_spin_ms * 1000000;
+        unsigned n = 0;
+        while (!*(volatile int *) &c->gs_ended.signalled)
+            if (!(++n & 255) && drm_riscos_now_ns() > end)
+                break;
+    }
+    util_queue_fence_wait(&c->gs_ended);        /* (and its lock: the GL thread's writes are seen) */
+    drm_riscos_gt.app_swap_ns += drm_riscos_now_ns() - t0;
+    drm_riscos_gt.app_swaps++;
+}
+
+/* on the program's thread, at the swap */
+static void gs_end_frame_shown(v3dm_context *c)
+{
+    struct v3dm_buffer *b = c->fb;
+    gt_report(c);
+    if (b->rotated || c->unflushed || !b->other || (dev.gl_frames >= 3 && !b->third)) {
+        /* from frames overlapped without the GL thread (or the first):
+           with the GL thread idle, as those did */
+        gt_finish(c);
+        if (c->unflushed) {
+            st_context_flush(c->st, 0, NULL, NULL, NULL);
+            c->unflushed = 0;
+        }
+        b->rotated = 0;
+        pipe_resource_reference(&b->show, NULL);
+        pipe_resource_reference(&c->gs_q[0], NULL);
+        pipe_resource_reference(&c->gs_q[1], NULL);
+        c->gs_nq = 0;
+        if (!b->other) {
+            struct pipe_resource t = *b->textures[b->main];
+            pipe_reference_init(&t.reference, 1);
+            t.screen = dev.screen;
+            t.next = NULL;
+            b->other = dev.screen->resource_create(dev.screen, &t);
+            if (!b->other) {
+                v3dm_end_frame(c);
+                return;
+            }
+        }
+        if (dev.gl_frames >= 3 && !b->third) {
+            struct pipe_resource t = *b->textures[b->main];
+            pipe_reference_init(&t.reference, 1);
+            t.screen = dev.screen;
+            t.next = NULL;
+            b->third = dev.screen->resource_create(dev.screen, &t);    /* (NULL: two, as by default) */
+        }
+    }
+    gs_wait_ended(c);                           /* the frame before has ended */
+    if (b->third) {
+        /* V3DM$GLFrames 3: the older of the two ended frames waiting (the
+           only one at the start), so its GPU work had a whole frame more
+           to finish and the present rarely waits for it */
+        pipe_resource_reference(&c->gs_show, c->gs_nq ? c->gs_q[0] : NULL);
+        if (c->gs_nq >= 2) {
+            pipe_resource_reference(&c->gs_q[0], NULL);
+            c->gs_q[0] = c->gs_q[1];
+            c->gs_q[1] = NULL;
+            c->gs_nq = 1;
+        }
+    } else
+        pipe_resource_reference(&c->gs_show, c->gs_ready);  /* (NULL at the first: shown when ended) */
+    util_queue_fence_reset(&c->gs_ended);
+    drm_riscos_gt.swap_backlog += (unsigned) p_atomic_read(&c->st->ctx->GLThread.queue.num_queued);
+    drm_riscos_gt.swap_checks++;
+    _mesa_glthread_riscos_call(c->st->ctx, gs_end_frame, c);
+    c->gs_started = 1;
+    c->gs_async = 1;
+    if (dev.trace)
+        fprintf(stderr, "v3dm: GL thread swap: showing %p, the frame just recorded ends on the GL thread\n",
+                (void *) c->gs_show);
+}
+
+/* the present's wait for its copy (and so for the frame's own GPU jobs,
+   which it follows), on the program's thread. Polled from user mode, as
+   gs_wait_ended: the GPU module waits for the GPU in a SWI (V3DRender's
+   WFI), and while core 0 is in a SWI no request the GL thread forwards
+   from its worker is served; the GL thread, held up so, ended the next
+   frame late, so its jobs reached the GPU late, so the next present
+   waited longer (0 A.D.'s swap 17 ms with the GL thread, 1.5 without;
+   MWC 0.18 found core 0 in V3DRender's wait). Each poll asks with no
+   time to wait and returns to user mode, where forwarded requests are
+   served. Up to V3DM$GLSpin ms (0: waits in the module as before). */
+static int gs_wait_presented(void)
+{
+    unsigned long long t0 = drm_riscos_now_ns();
+    int r;
+    if (dev.gl_spin_ms > 0) {
+        unsigned long long end = t0 + (unsigned long long) dev.gl_spin_ms * 1000000;
+        while ((r = drmSyncobjWait(dev.fd, &dev.present_sync, 1, 0, 0, NULL)) == -ETIME)
+            if (drm_riscos_now_ns() > end)
+                break;
+    }
+    r = drmSyncobjWait(dev.fd, &dev.present_sync, 1, INT64_MAX, 0, NULL);
+    drm_riscos_gt.app_present_ns += drm_riscos_now_ns() - t0;
+    drm_riscos_gt.app_presents++;
+    return r;
+}
+
+/* the present for those: the frame before (this swap), or the newest
+   ended (a redraw) */
+static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned width, unsigned height)
+{
+    struct drm_riscos_present p;
+    struct pipe_resource *res;
+    unsigned long request = DRM_IOCTL_RISCOS_PRESENT;
+    unsigned done = 0;
+    int scaled, compute = 0;
+    if (c->gs_async) {
+        if (!c->gs_show) {              /* the first: wait for it to end */
+            gs_wait_ended(c);
+            pipe_resource_reference(&c->gs_show, c->gs_ready);
+        }
+        res = c->gs_show;
+    } else {
+        gt_finish(c);
+        res = c->gs_ready;
+    }
+    if (width > V3D_MAX_IMAGE_DIMENSION || height > V3D_MAX_IMAGE_DIMENSION)
+        return -EINVAL;
+    if (!res)
+        return n ? -ENOENT : 0;
+    memset(&p, 0, sizeof p);
+    if (present_source(&p, res))
+        return -EINVAL;
+    if (!n)
+        return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p) ? -errno : 0;
+    scaled = width && height && (width != res->width0 || height != res->height0);
+    if (!scaled)
+        compute = present_on_compute(&p, res, &request);
+    else if ((p.flags & DRM_RISCOS_PRESENT_SRC_UIF) && present_scales()) {
+        p.flags |= DRM_RISCOS_PRESENT_SCALE;
+        if (width % res->width0 || height % res->height0)
+            p.flags |= DRM_RISCOS_PRESENT_LINEAR;
+        p.scaled_width = width;
+        p.scaled_height = height;
+        request = DRM_IOCTL_RISCOS_PRESENT_SCALED;
+    } else {
+        gt_finish(c);                   /* (our blit uses the context: the GL thread idle) */
+        res = scale_frame(c, res, width, height);
+        if (!res)
+            return -ENOMEM;
+        memset(&p, 0, sizeof p);
+        if (present_source(&p, res))
+            return -EINVAL;
+        st_context_flush(c->st, 0, NULL, NULL, NULL);   /* (the blit's jobs) */
+    }
+    if (!dev.present_sync && drmSyncobjCreate(dev.fd, 0, &dev.present_sync))
+        return -errno;
+    p.out_sync = dev.present_sync;
+    while (done < n) {
+        unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
+        p.rect_count = k;
+        p.rects = (uintptr_t) (rects + 6 * done);
+        if (drmIoctl(dev.fd, request, &p)) {
+            int e = errno;
+            if (!done && e == EINVAL && compute) {
+                present_on_render(&p, &request);    /* (V3DM$PresentCompute: refused, so as usual) */
+                compute = 0;
+                continue;
+            }
+            if (!done && e == EINVAL && (p.flags & DRM_RISCOS_PRESENT_SCALE)) {
+                gt_finish(c);
+                res = scale_frame(c, res, width, height);
+                memset(&p, 0, sizeof p);
+                if (!res || present_source(&p, res))
+                    return -EINVAL;
+                st_context_flush(c->st, 0, NULL, NULL, NULL);
+                p.out_sync = dev.present_sync;
+                request = DRM_IOCTL_RISCOS_PRESENT;
+                continue;
+            }
+            return done ? -EIO : -e;
+        }
+        done += k;
+    }
+    if (gs_wait_presented())
+        return -EIO;
+    return 0;
+}
+
 int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height)
 {
@@ -1023,11 +1484,14 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     struct pipe_resource *res = c && c->fb ? c->fb->textures[c->fb->main] : NULL, *src;
     unsigned long request = DRM_IOCTL_RISCOS_PRESENT;
     unsigned done = 0;
-    int scaled, flush_after = 0;
+    int scaled, flush_after = 0, compute = 0;
     if (!c || !dev.fd)
         return -ENODEV;
     if (dev.kind != KIND_V3D)
         return -ENOTTY;                 /* no present: plotted */
+    if (c->gs_started)
+        return gs_present(c, rects, n, width, height);
+    gt_finish(c);
     /* Overlapped (v3dm_end_frame_shown): in a swap, the frame before this
        one (show), finished while the program drew this one, presented
        before this one's jobs are submitted, so the GPU draws this one
@@ -1058,7 +1522,9 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     }
     if (!n)
         return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p) ? -errno : 0;
-    if (scaled && (p.flags & DRM_RISCOS_PRESENT_SRC_UIF) && present_scales()) {
+    if (!scaled)
+        compute = present_on_compute(&p, res, &request);
+    else if ((p.flags & DRM_RISCOS_PRESENT_SRC_UIF) && present_scales()) {
         /* scaled by V3DRender as it copies: nearest for whole multiples,
            else bilinear, as our blit */
         p.flags |= DRM_RISCOS_PRESENT_SCALE;
@@ -1068,7 +1534,7 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
         p.scaled_height = height;
         request = DRM_IOCTL_RISCOS_PRESENT_SCALED;
         pipe_resource_reference(&c->scaled, NULL);      /* (our own blit's buffer: not needed) */
-    } else if (scaled) {
+    } else {
         /* scaled by our blit into a buffer of the size it's shown at */
         res = scale_frame(c, res, width, height);
         if (!res)
@@ -1096,6 +1562,11 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
         p.rects = (uintptr_t) (rects + 6 * done);
         if (drmIoctl(dev.fd, request, &p)) {
             int e = errno;
+            if (!done && e == EINVAL && compute) {
+                present_on_render(&p, &request);    /* (V3DM$PresentCompute: refused, so as usual) */
+                compute = 0;
+                continue;
+            }
             if (!done && e == EINVAL && (p.flags & DRM_RISCOS_PRESENT_SCALE)) {
                 /* this frame not taken scaled (its padding, say): our blit */
                 pipe_resource_reference(&c->scaled, NULL);
@@ -1130,6 +1601,7 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     if (dev.trace)
         fprintf(stderr, "v3dm: presented %p (%s), %u rectangles%s\n", (void *) src,
                 c->fb->show ? "in a swap" : c->fb->rotated ? "newest finished" : "the frame", n,
+                compute ? ", on the compute engine (V3DM$PresentCompute)" :
                 request == DRM_IOCTL_RISCOS_PRESENT_SCALED ? ", scaled by the present" : "");
     return 0;
 }
@@ -1161,6 +1633,12 @@ void v3dm_end_frame(v3dm_context *c)
     struct pipe_context *pipe;
     if (!c || !c->fb)
         return;
+    gt_finish(c);
+    c->gs_started = 0;
+    pipe_resource_reference(&c->gs_q[0], NULL);
+    pipe_resource_reference(&c->gs_q[1], NULL);
+    c->gs_nq = 0;
+    gt_report(c);
     flush_kept_drawing(c);
     pipe = c->st->pipe;
     if (!dev.keep_depth && pipe->invalidate_resource && c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL])
@@ -1186,7 +1664,19 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
     struct pipe_context *pipe;
     if (!c || !c->fb)
         return;
+    c->gs_async = 0;
     b = c->fb;
+    if (overlap && dev.overlap && dev.gl_swap && b->tiled && !dev.late_flush && b->textures[b->main] &&
+        dev.kind == KIND_V3D && c->st->ctx->GLThread.enabled) {
+        gs_end_frame_shown(c);
+        return;
+    }
+    gt_finish(c);
+    c->gs_started = 0;                  /* (the newest frame is this one again) */
+    pipe_resource_reference(&c->gs_q[0], NULL);
+    pipe_resource_reference(&c->gs_q[1], NULL);
+    c->gs_nq = 0;
+    gt_report(c);
     pipe = c->st->pipe;
     flush_kept_drawing(c);
     if (!(overlap && dev.overlap && b->tiled && !dev.late_flush && b->textures[b->main])) {
@@ -1265,6 +1755,12 @@ void v3dm_swap_end(v3dm_context *c)
 {
     if (!c || !c->fb)
         return;
+    if (c->gs_async) {                  /* (V3DM$GLThread: the frame's end is the GL thread's) */
+        pipe_resource_reference(&c->gs_show, NULL);
+        c->gs_async = 0;
+        return;
+    }
+    gt_finish(c);
     pipe_resource_reference(&c->fb->show, NULL);
     if (c->unflushed) {
         st_context_flush(c->st, 0, NULL, NULL, NULL);
@@ -1288,6 +1784,7 @@ int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int s
     int w = width, h = height;
     if (!c || !c->fb || !rgba || width <= 0 || height <= 0 || x < 0 || y < 0)
         return -1;
+    gt_finish(c);
     dst = c->fb->textures[c->fb->main];
     if (!dst)
         return -1;
@@ -1345,6 +1842,8 @@ int v3dm_report_oom(void)
     if (dev.kind != KIND_V3D)
         return 0;                       /* (v3d's stand-in buffers only) */
     n = p_atomic_xchg(&v3d_screen(dev.screen)->riscos_oom, 0);
+    if (n > 0)
+        gt_finish_current();
     if (n > 0 && (st = st_api_get_current()) != NULL)
         _mesa_error(st->ctx, GL_OUT_OF_MEMORY, "the GPU's memory is full (%d buffers refused)", n);
     return n;
@@ -1355,6 +1854,7 @@ void *v3dm_fence_create(v3dm_context *c)
     struct pipe_fence_handle *f = NULL;
     if (!c || !dev.screen || !dev.screen->fence_finish || !dev.screen->fence_reference)
         return NULL;
+    gt_finish(c);
     st_context_flush(c->st, 0, &f, NULL, NULL);
     if (c->fb)
         c->unflushed = 0;               /* (an overlapped frame's jobs went too) */
@@ -1377,6 +1877,7 @@ void v3dm_fence_destroy(void *fence)
 
 int v3dm_finish(v3dm_context *c)
 {
+    gt_finish(c);
     return c ? fb_finish(c, c->fb) : -1;
 }
 
@@ -1384,6 +1885,7 @@ void v3dm_destroy(v3dm_context *c)
 {
     if (!c)
         return;
+    gt_finish(c);
     drop_targets(c);                    /* the caller may free its memory after this */
     /* (st_destroy_context binds c while it works and then binds again
        whatever this thread had current, so c mustn't be that) */
@@ -1391,6 +1893,13 @@ void v3dm_destroy(v3dm_context *c)
         st_api_make_current(NULL, NULL, NULL);
     st_context_flush(c->st, 0, NULL, NULL, NULL);
     st_destroy_context(c->st);
+    if (c->gl_thread)
+        drm_riscos_poll_waits(c->gl_thread, 0);
+    pipe_resource_reference(&c->gs_ready, NULL);
+    pipe_resource_reference(&c->gs_show, NULL);
+    pipe_resource_reference(&c->gs_q[0], NULL);
+    pipe_resource_reference(&c->gs_q[1], NULL);
+    util_queue_fence_destroy(&c->gs_ended);
     fb_destroy(c->fb);
     pipe_resource_reference(&c->scaled, NULL);
     pipe_resource_reference(&c->overlay, NULL);
@@ -1454,6 +1963,7 @@ int v3dm_read(v3dm_context *c, void *pixels, int row_bytes, int top_first)
     int bgra;
     if (!c || !c->fb)
         return -1;
+    gt_finish(c);
     res = c->fb->textures[ST_ATTACHMENT_BACK_LEFT] ? c->fb->textures[ST_ATTACHMENT_BACK_LEFT]
                                                    : c->fb->textures[ST_ATTACHMENT_FRONT_LEFT];
     if (c->fb->rotated && c->fb->other)

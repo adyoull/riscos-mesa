@@ -10,6 +10,7 @@
 #define OS_ReadVarVal         0x23
 #define OS_SetVarVal          0x24
 #define Wimp_CreateWindow     0x400C1
+#define Wimp_DeleteWindow     0x400C3
 #define Wimp_GetWindowOutline 0x400E0
 #define OS_ReadModeVariable   0x35
 #define OS_ReadMonotonicTime  0x42

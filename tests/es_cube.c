@@ -138,6 +138,9 @@ void es_cube_resize(int w, int h)
     }
 }
 
+int es_cube_draws = 1;
+int es_cube_one_matrix;
+
 void es_cube_draw(float angle)
 {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -149,10 +152,19 @@ void es_cube_draw(float angle)
         GLfloat p[16], rot[16], mvp[16];       /* frustum -a..a, -1..1, 2..20 */
         memset(p, 0, sizeof p);
         p[0] = 2 / aspect; p[5] = 2; p[10] = -22.0f / 18; p[11] = -1; p[14] = -80.0f / 18;
-        mat_rot(rot, angle, 1, 0.7f, 0.3f);
-        rot[14] = -6;                           /* then move back */
-        mat_mul(mvp, p, rot);
-        glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
+        int i;
+        for (i = 0; i < es_cube_draws; i++) {   /* (glestest -d: a game's many draws, a matrix each) */
+            if (es_cube_one_matrix && i) {      /* (-U: the same matrix for all: no state change between draws) */
+                glDrawArrays(GL_TRIANGLES, 0, 36);
+                continue;
+            }
+            mat_rot(rot, angle + i * 0.01f, 1, 0.7f, 0.3f);
+            rot[14] = es_cube_draws > 1 ? -19.5f : -6;   /* then move back (many: small, for the CPU's cost) */
+            mat_mul(mvp, p, rot);
+            glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
+        return;
     }
     glDrawArrays(GL_TRIANGLES, 0, 36);
 }

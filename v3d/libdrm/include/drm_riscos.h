@@ -102,6 +102,19 @@ struct drm_riscos_reserve {
 #define DRM_IOCTL_RISCOS_RESERVE \
   _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x05, sizeof (struct drm_riscos_reserve))
 
+/* V3DRender 0.59: published fences, a dynamic area every task can read
+   ("V3DRender fences"): done[q], the last job finished on each queue, and
+   this file's syncobj and BO entries, so a wait can be answered in user
+   mode with no request (V3DM$Fences). Older modules: ENOTTY. */
+struct drm_riscos_fences {
+    uint64_t base;
+    uint32_t done_offset, syncobj_offset, syncobj_count, bo_offset, bo_count, bo_stride, version, pad;
+};
+#define DRM_RISCOS_FENCE_HAS 0x80000000u
+#define DRM_IOCTL_RISCOS_FENCES \
+  _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x06, sizeof (struct drm_riscos_fences))
+
+
 /* 1 if the CPU doesn't cache any of [p, p + n): all in one dynamic area
    whose flags say not cacheable (and, for screen memory, the screen cache
    suspended); 0 if it may */
@@ -139,6 +152,43 @@ int drm_riscos_munmap(void *addr, size_t size);
    sec/nsec): the absolute deadlines etnaviv's requests carry (WAIT_FENCE,
    GEM_CPU_PREP, GEM_WAIT) */
 void drm_riscos_deadline_after(uint64_t ns, int64_t *sec, int64_t *nsec);
+/* (V3DM$GLThread) the GPU waits of thread t (a pthread_t, as an
+   unsigned long) are made by polling while it runs on a Multicore (MWC)
+   worker core: a wait forwarded to core 0 would stop the program's own
+   thread there until the GPU finished. on = 0 forgets t. */
+void drm_riscos_poll_waits(unsigned long t, int on);
+/* (V3DM$GLThread) where the GL thread's time goes, and the program
+   thread's waits for it; filled by libdrm and glthread.c, read and reset
+   by v3dm every 5 s. Times in ns (drm_riscos_now_ns). */
+struct drm_riscos_gt_stats {
+    unsigned long long gt_batch_ns, gt_batches;       /* batches run by the GL thread */
+    unsigned long long app_batch_ns, app_batches;     /* batches run by the program's thread (at a sync) */
+    unsigned long long app_full_ns, app_fulls;        /* program's thread waiting: the queue was full */
+    unsigned long long app_sync_ns, app_syncs;        /* waiting at a sync (swap, read-back...) */
+    unsigned long long app_swap_ns, app_swaps;        /* waiting at a swap for the frame before (V3DM$GLSwap) */
+    unsigned long long app_present_ns, app_presents;  /* ...and for its present (the GPU finishing it, then the copy) */
+    unsigned long long req_ns[4], req_n[4];           /* the GL thread's GPU requests: busy checks, waits, submits, others */
+    unsigned long long polls;                         /* checks made by its waits */
+    struct { const char *what; unsigned long long n, ns; } why[8];  /* its waits, by what was waited for */
+    unsigned long long swap_backlog, swap_checks;     /* batches the GL thread had still to run at the swaps */
+    unsigned long long end_busy, end_checks;          /* frame ends where the GPU still had our last job */
+    unsigned long long jobs, bin_wait_jobs, bin_free_jobs; /* jobs; whose binning waited for the last job; with
+                                                              vertex textures, let bin beside it (V3DM$BinWait) */
+};
+/* what the next GPU wait is for (v3d: the BO's name and the reason),
+   for drm_riscos_gt.why; a string that lives as long as the library */
+void drm_riscos_wait_for(const char *what);
+extern struct drm_riscos_gt_stats drm_riscos_gt;
+/* V3DM$Fences (V3DRender 0.59): a syncobj's published fence, {seq, queue}
+   (1; 0: none, or not available), and whether it's done, answered in user
+   mode; ..._wait also spins for it (up to V3DM$FenceSpin ms, on an MWC
+   worker only) when the caller would wait that long anyway */
+int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue);
+int drm_riscos_fence_wait(int fd, uint32_t seq, uint32_t queue, uint64_t timeout_ns);
+
+/* a clock for timing short stretches in one thread: the generic timer
+   on an MWC worker (no SWI), clock_gettime elsewhere */
+unsigned long long drm_riscos_now_ns(void);
 
 #ifdef __cplusplus
 }

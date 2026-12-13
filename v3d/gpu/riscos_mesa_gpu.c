@@ -10,6 +10,7 @@
 
 #include "riscos_mesa_gpu.h"
 #include "v3dm.h"
+#include "calltime.c"     /* V3DM$CallTime */
 
 /* gpu_functions.c (made by the build from the library's gl* entry points) */
 extern const struct riscos_mesa_gpu_function riscos_mesa_gpu_functions[];
@@ -117,14 +118,20 @@ static int present_scaled(void *context, const int *rects, int n, int width, int
                                (unsigned) width, (unsigned) height);
 }
 
+static int calltime_on;
+
 static void end_frame(void *context)
 {
     v3dm_end_frame((v3dm_context *) context);
+    if (calltime_on)
+        calltime_frame();
 }
 
 static void end_frame_shown(void *context, int overlap)
 {
     v3dm_end_frame_shown((v3dm_context *) context, overlap);
+    if (calltime_on)
+        calltime_frame();
 }
 
 static void swap_end(void *context)
@@ -179,5 +186,20 @@ static const struct riscos_mesa_gpu gpu = {
 __attribute__((visibility("default")))
 const struct riscos_mesa_gpu *riscos_mesa_gpu(void)
 {
-    return &gpu;
+    /* V3DM$CallTime (calltime.c): the list with the busiest functions
+       timed; read once, when libOSMesa first asks */
+    static int asked;
+    static struct riscos_mesa_gpu timed;
+    if (!asked) {
+        asked = 1;
+        if (getenv("V3DM$CallTime")) {
+            const struct riscos_mesa_gpu_function *list = calltime_functions(riscos_mesa_gpu_functions);
+            if (list) {
+                timed = gpu;
+                timed.functions = list;
+                calltime_on = 1;
+            }
+        }
+    }
+    return calltime_on ? &timed : &gpu;
 }

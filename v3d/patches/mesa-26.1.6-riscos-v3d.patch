@@ -47,7 +47,25 @@ diff -ruN a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
 diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
 --- a/src/c11/impl/threads_posix.c
 +++ b/src/c11/impl/threads_posix.c
-@@ -19,7 +19,7 @@
+@@ -12,6 +12,17 @@
+ 
+ #include "c11/threads.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: set to 1 by v3dm (V3DM$GLThread) just before Mesa makes
++   its GL thread; thrd_create then asks for an MWC worker core, and leaves
++   -1 if it could ask, 0 if not. UnixLib 5.0.3.13 has
++   pthread_attr_setmwc_np; older ones don't. */
++int riscos_mesa_thread_on_worker;
++extern int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) __attribute__((weak));
++#pragma weak pthread_attr_init
++#pragma weak pthread_attr_destroy
++#endif
++
+ /*
+ Configuration macro:
+ 
+@@ -19,7 +30,7 @@
      Use pthread_mutex_timedlock() for `mtx_timedlock()'
      Otherwise use mtx_trylock() + *busy loop* emulation.
  */
@@ -56,6 +74,36 @@ diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
  #define EMULATED_THREADS_USE_NATIVE_TIMEDLOCK
  #endif
  
+@@ -252,6 +263,29 @@
+     if (!pack) return thrd_nomem;
+     pack->func = func;
+     pack->arg = arg;
++#ifdef __riscos__
++    if (riscos_mesa_thread_on_worker > 0) {
++        /* riscos-mesa (V3DM$GLThread): this thread asks UnixLib for a
++           Multicore (MWC) worker core. The three names are weak: a
++           program whose UnixLib has no MWC (or, linked statically, didn't
++           export them) gets a thread like any other. */
++        pthread_attr_t attr;
++        int r;
++        riscos_mesa_thread_on_worker = 0;
++        if (pthread_attr_setmwc_np && pthread_attr_init && pthread_attr_destroy &&
++            pthread_attr_init(&attr) == 0) {
++            pthread_attr_setmwc_np(&attr, 1);
++            r = pthread_create(thr, &attr, impl_thrd_routine, pack);
++            pthread_attr_destroy(&attr);
++            if (r != 0) {
++                free(pack);
++                return thrd_error;
++            }
++            riscos_mesa_thread_on_worker = -1;  /* (asked for: see v3dm.c) */
++            return thrd_success;
++        }
++    }
++#endif
+     if (pthread_create(thr, NULL, impl_thrd_routine, pack) != 0) {
+         free(pack);
+         return thrd_error;
 diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_bufmgr.c
 --- a/src/gallium/drivers/v3d/v3d_bufmgr.c
 +++ b/src/gallium/drivers/v3d/v3d_bufmgr.c
@@ -126,7 +174,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          list_del(&bo->time_list);
          list_del(&bo->size_list);
  }
-@@ -93,6 +134,33 @@
+@@ -93,6 +134,34 @@
  
          struct v3d_bo *bo = NULL;
          mtx_lock(&cache->lock);
@@ -145,6 +193,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
 +                                                            struct v3d_bo, size_list);
 +                        if (v3d_bo_wait(c, 0, NULL)) {
 +                                bo = c;
++                                bo->riscos_gpu_used = false;    /* (idle) */
 +                                break;
 +                        }
 +                }
@@ -160,7 +209,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (!list_is_empty(&cache->size_list[page_index])) {
                  bo = list_first_entry(&cache->size_list[page_index],
                                        struct v3d_bo, size_list);
-@@ -128,6 +196,9 @@
+@@ -128,6 +197,9 @@
          size = align(size, 4096);
  
          bo = v3d_bo_from_cache(screen, size, name);
@@ -170,7 +219,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo) {
                  if (dump_stats) {
                          mesa_logd("Allocated %s %dkb from cache:", name, size / 1024);
-@@ -149,6 +220,9 @@
+@@ -149,6 +221,9 @@
          struct drm_v3d_create_bo create = {
                  .size = size
          };
@@ -180,7 +229,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
   retry:
          ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_CREATE_BO, &create);
-@@ -159,6 +233,42 @@
+@@ -159,6 +234,42 @@
                          v3d_bo_cache_free_all(&screen->bo_cache);
                          goto retry;
                  }
@@ -223,7 +272,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
                  mesa_loge("Failed to allocate device memory for BO");
                  free(bo);
-@@ -195,6 +305,14 @@
+@@ -195,6 +306,14 @@
  {
          struct v3d_screen *screen = bo->screen;
  
@@ -238,7 +287,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo->map) {
  #if USE_V3D_SIMULATOR
                  if (bo->name &&
-@@ -203,7 +321,11 @@
+@@ -203,7 +322,11 @@
                  } else
  #endif
                  {
@@ -250,7 +299,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
                  }
          }
-@@ -238,7 +360,12 @@
+@@ -238,7 +361,12 @@
          list_for_each_entry_safe(struct v3d_bo, bo, &cache->time_list,
                                   time_list) {
                  /* If it's more than a second old, free it. */
@@ -263,7 +312,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          if (dump_stats && !freed_any) {
                                  mesa_logd("Freeing stale BOs:");
                                  v3d_bo_dump_stats(screen);
-@@ -310,6 +437,9 @@
+@@ -310,6 +438,9 @@
          bo->free_time = time;
          list_addtail(&bo->size_list, &cache->size_list[page_index]);
          list_addtail(&bo->time_list, &cache->time_list);
@@ -273,7 +322,17 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (dump_stats) {
                  mesa_logd("Freed %s %dkb to cache:", bo->name, bo->size / 1024);
                  v3d_bo_dump_stats(screen);
-@@ -374,6 +504,19 @@
+@@ -344,6 +475,9 @@
+         bo->size = size;
+         bo->name = "winsys";
+         bo->private = false;
++#ifdef __riscos__
++        bo->riscos_gpu_used = true;     /* (another may be drawing with it) */
++#endif
+ 
+ #if USE_V3D_SIMULATOR
+         v3d_simulator_open_from_handle(screen->fd, bo->handle, bo->size);
+@@ -374,6 +508,19 @@
          return bo;
  }
  
@@ -293,18 +352,25 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  struct v3d_bo *
  v3d_bo_open_name(struct v3d_screen *screen, uint32_t name)
  {
-@@ -476,6 +619,10 @@
+@@ -476,6 +623,17 @@
          struct v3d_screen *screen = bo->screen;
  
          MESA_TRACE_SCOPE("%s reason=\"%s\"", __func__, reason);
 +#ifdef __riscos__
 +        if (bo->riscos_stand_in)
 +                return true;    /* nothing on the GPU uses it */
++        if (!bo->riscos_gpu_used)
++                return true;    /* nothing has given it to the GPU yet */
++        if (timeout_ns) {
++                /* (V3DM$GLThread's lines: what the GL thread waits for,
++                   by the BO's name: buffer, texture, CL, query...) */
++                drm_riscos_wait_for(bo->name ? bo->name : "?");
++        }
 +#endif
  
          if (V3D_DBG(PERF) && timeout_ns && reason) {
                  if (v3d_wait_bo_ioctl(screen->fd, bo->handle, 0) == -ETIME) {
-@@ -515,8 +662,14 @@
+@@ -515,8 +673,14 @@
                  abort();
          }
  
@@ -322,11 +388,17 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
 diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.h b/src/gallium/drivers/v3d/v3d_bufmgr.h
 --- a/src/gallium/drivers/v3d/v3d_bufmgr.h
 +++ b/src/gallium/drivers/v3d/v3d_bufmgr.h
-@@ -54,6 +54,13 @@
+@@ -54,6 +54,19 @@
           * it's safe to reuse it in the BO cache).
           */
          bool private;
 +#ifdef __riscos__
++        /* riscos-mesa: the GPU may have used it (named by a job, a TFU or
++         * CPU-queue submit, or opened from a handle) since it was made or
++         * last found idle; while false, v3d_bo_wait needn't ask the GPU
++         * module (a request each costs a trip to core 0 from an MWC
++         * worker: V3DM$GLThread) */
++        bool riscos_gpu_used;
 +        /* riscos-mesa: the GPU module refused the memory, so this stands
 +         * in for it in ordinary memory (no handle): nothing crashes, a job
 +         * naming it isn't submitted, and glGetError says
@@ -336,7 +408,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.h b/src/gallium/drivers/v3d/v3d_b
  };
  
  struct v3d_bo *v3d_bo_alloc(struct v3d_screen *screen, uint32_t size,
-@@ -61,6 +68,9 @@
+@@ -61,6 +74,9 @@
  void v3d_bo_last_unreference(struct v3d_bo *bo);
  void v3d_bo_last_unreference_locked_timed(struct v3d_bo *bo, time_t time);
  struct v3d_bo *v3d_bo_open_name(struct v3d_screen *screen, uint32_t name);
@@ -365,6 +437,16 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_
  
          v3d_flush(pctx);
  
+@@ -76,6 +78,9 @@
+ 
+                 struct pipe_screen *screen = pctx->screen;
+                 struct v3d_fence *f = v3d_fence_create(v3d, fd);
++#ifdef __riscos__
++                v3d_fence_riscos_note(v3d, f);
++#endif
+                 screen->fence_reference(screen, fence, NULL);
+                 *fence = (struct pipe_fence_handle *)f;
+         }
 diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_context.h
 --- a/src/gallium/drivers/v3d/v3d_context.h
 +++ b/src/gallium/drivers/v3d/v3d_context.h
@@ -388,7 +470,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
          struct v3d_bo *spill_bo;
          int spill_size_per_thread;
  };
-@@ -360,6 +373,23 @@
+@@ -360,6 +373,27 @@
   */
  struct v3d_job {
          struct v3d_context *v3d;
@@ -396,6 +478,10 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
 +        /* riscos-mesa: it names a stand-in for a refused buffer: not
 +         * submitted (v3d_bo_alloc) */
 +        bool riscos_dropped;
++        /* riscos-mesa: a draw with vertex textures whose binning was let
++         * run beside the last render (none of them written by the GPU),
++         * or made to wait for it (V3DM$GLThread's lines) */
++        bool riscos_bin_free, riscos_bin_waits;
 +        /* riscos-mesa: BOs added lately (v3d_job_add_bo), by address: most
 +         * draws add the same few, and the set's hash lookup cost more */
 +        struct v3d_bo *riscos_recent_bos[16];
@@ -412,7 +498,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
          struct v3d_cl bcl;
          struct v3d_cl rcl;
          struct v3d_cl indirect;
-@@ -830,6 +860,20 @@
+@@ -830,6 +864,20 @@
  void v3d_job_add_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_add_tf_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job);
@@ -433,6 +519,16 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
  void v3d_flush_jobs_using_bo(struct v3d_context *v3d, struct v3d_bo *bo);
  void v3d_flush_jobs_writing_resource(struct v3d_context *v3d,
                                       struct pipe_resource *prsc,
+@@ -877,6 +925,9 @@
+ v3d_fence_unreference(struct v3d_fence **fence);
+ 
+ struct v3d_fence *v3d_fence_create(struct v3d_context *v3d, int fd);
++#ifdef __riscos__
++void v3d_fence_riscos_note(struct v3d_context *v3d, struct v3d_fence *f);
++#endif
+ 
+ bool v3d_fence_wait(struct v3d_screen *screen,
+                     struct v3d_fence *fence,
 diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fence.c
 --- a/src/gallium/drivers/v3d/v3d_fence.c
 +++ b/src/gallium/drivers/v3d/v3d_fence.c
@@ -449,7 +545,52 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fe
  
  #include "util/perf/cpu_trace.h"
  #include "util/u_inlines.h"
-@@ -142,7 +148,11 @@
+@@ -46,6 +52,12 @@
+ struct v3d_fence {
+         struct pipe_reference reference;
+         int fd;
++#ifdef __riscos__
++        /* riscos-mesa (V3DM$Fences): out_sync's published fence at the
++           flush, so a wait on a done fence makes no request at all */
++        bool riscos_has;
++        uint32_t riscos_seq, riscos_queue;
++#endif
+ };
+ 
+ static void
+@@ -86,6 +98,12 @@
+ 
+         MESA_TRACE_FUNC();
+ 
++#ifdef __riscos__
++        if (fence->riscos_has &&
++            drm_riscos_fence_wait(screen->fd, fence->riscos_seq, fence->riscos_queue, timeout_ns))
++                return true;
++#endif
++
+         ret = drmSyncobjCreate(screen->fd, 0, &syncobj);
+         if (ret) {
+                 mesa_loge("Failed to create syncobj to wait on: %d", ret);
+@@ -134,6 +152,18 @@
+         return f;
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa (V3DM$Fences): f is a snapshot of the context's out_sync
++   (the flush's fence): keep its published fence */
++void
++v3d_fence_riscos_note(struct v3d_context *v3d, struct v3d_fence *f)
++{
++        if (f)
++                f->riscos_has = drm_riscos_fence_peek(v3d->fd, v3d->out_sync,
++                                                      &f->riscos_seq, &f->riscos_queue);
++}
++#endif
++
+ static void
+ v3d_fence_create_fd(struct pipe_context *pctx, struct pipe_fence_handle **pf,
+                     int fd, enum pipe_fd_type type)
+@@ -142,7 +172,11 @@
          struct v3d_fence **fence = (struct v3d_fence **)pf;
  
          assert(type == PIPE_FD_TYPE_NATIVE_SYNC);
@@ -461,7 +602,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fe
  }
  
  static void
-@@ -166,7 +176,12 @@
+@@ -166,7 +200,12 @@
  
          MESA_TRACE_FUNC();
  
@@ -477,16 +618,19 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fe
 diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
 --- a/src/gallium/drivers/v3d/v3d_job.c
 +++ b/src/gallium/drivers/v3d/v3d_job.c
-@@ -28,6 +28,8 @@
+@@ -28,6 +28,11 @@
  
  #include <xf86drm.h>
  #include <libsync.h>
++#ifdef __riscos__
++#include <drm_riscos.h>
++#endif
 +#include <stdio.h>
 +#include <stdlib.h>
  #include "v3d_context.h"
  /* The OQ/semaphore packets are the same across V3D versions. */
  #define V3D_VERSION 42
-@@ -37,6 +39,7 @@
+@@ -37,6 +42,7 @@
  #include "util/perf/cpu_trace.h"
  #include "util/ralloc.h"
  #include "util/set.h"
@@ -494,7 +638,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  #include "broadcom/clif/clif_dump.h"
  
  void
-@@ -120,9 +123,19 @@
+@@ -120,10 +126,23 @@
          if (!bo)
                  return;
  
@@ -512,9 +656,22 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 +                job->riscos_dropped = true;
 +#endif
          v3d_bo_reference(bo);
++#ifdef __riscos__
++        bo->riscos_gpu_used = true;     /* (v3d_bufmgr.h) */
++#endif
          _mesa_set_add(job->bos, bo);
          job->referenced_size += bo->size;
-@@ -157,6 +170,7 @@
+ 
+@@ -151,12 +170,16 @@
+ 
+         _mesa_set_add(job->write_prscs, prsc);
+         _mesa_hash_table_insert(v3d->write_jobs, prsc, job);
++#ifdef __riscos__
++        v3d_resource(prsc)->riscos_gpu_written = true;
++#endif
+ }
+ 
+ void
  v3d_flush_jobs_using_bo(struct v3d_context *v3d, struct v3d_bo *bo)
  {
          MESA_TRACE_FUNC();
@@ -522,7 +679,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          hash_table_foreach(v3d->jobs, entry) {
                  struct v3d_job *job = entry->data;
-@@ -196,6 +210,7 @@
+@@ -196,6 +219,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -530,7 +687,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct hash_entry *entry = _mesa_hash_table_search(v3d->write_jobs,
                                                             prsc);
          if (!entry)
-@@ -250,6 +265,7 @@
+@@ -250,6 +274,7 @@
                                  enum v3d_flush_cond flush_cond,
                                  bool is_compute_pipeline)
  {
@@ -538,7 +695,28 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
          struct v3d_resource *rsc = v3d_resource(prsc);
  
          /* We only need to force the flush on TF writes, which is the only
-@@ -622,6 +638,74 @@
+@@ -374,12 +399,19 @@
+         }
+ 
+         for (int i = 0; i < job->nr_cbufs; i++) {
+-                if (cbufs[i].texture)
++                if (cbufs[i].texture) {
++#ifdef __riscos__
++                        v3d_resource(cbufs[i].texture)->riscos_gpu_written = true;
++#endif
+                         _mesa_hash_table_insert(v3d->write_jobs,
+                                                 cbufs[i].texture, job);
++                }
+         }
+         if (zsbuf && zsbuf->texture) {
+                 _mesa_hash_table_insert(v3d->write_jobs, zsbuf->texture, job);
++#ifdef __riscos__
++                v3d_resource(zsbuf->texture)->riscos_gpu_written = true;
++#endif
+ 
+                 struct v3d_resource *rsc = v3d_resource(zsbuf->texture);
+                 if (rsc->separate_stencil) {
+@@ -622,6 +654,74 @@
  /**
   * Submits the job to the kernel and then reinitializes it.
   */
@@ -613,7 +791,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  void
  v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
  {
-@@ -632,6 +716,9 @@
+@@ -632,6 +732,9 @@
  
          if (!job->needs_flush)
                  goto done;
@@ -623,7 +801,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          /* The GL_PRIMITIVES_GENERATED query is included with
           * OES_geometry_shader.
-@@ -660,7 +747,11 @@
+@@ -660,7 +763,11 @@
                  } else {
                     job->submit.in_sync_bcl = v3d->in_syncobj;
                  }
@@ -635,10 +813,20 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
                  v3d->in_fence_fd = -1;
          } else {
                  /* While the RCL will implicitly depend on the last RCL to have
-@@ -708,6 +799,11 @@
+@@ -708,6 +815,21 @@
  
          v3d_clif_dump(v3d, job);
  
++#ifdef __riscos__
++        /* (V3DM$GLThread's lines) jobs whose binning had to wait for the
++           last job, and jobs with vertex textures let bin beside it */
++        drm_riscos_gt.jobs++;
++        if (job->submit.in_sync_bcl)
++                drm_riscos_gt.bin_wait_jobs++;
++        else if (job->riscos_bin_free)
++                drm_riscos_gt.bin_free_jobs++;
++#endif
++
 +#ifdef __riscos__
 +        if (job->riscos_dropped) {
 +                /* riscos-mesa: a buffer it needs was refused: not drawn */
@@ -650,7 +838,52 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 diff -ruN a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
 --- a/src/gallium/drivers/v3d/v3d_resource.c
 +++ b/src/gallium/drivers/v3d/v3d_resource.c
-@@ -966,6 +966,17 @@
+@@ -110,8 +110,14 @@
+          */
+         uint32_t padding =
+                 rsc->base.target == PIPE_BUFFER ? 4 : V3D_TFU_READAHEAD_SIZE;
++#ifdef __riscos__
++        /* (the name says what a wait was for: V3DM$GLThread's lines) */
++        bo = v3d_bo_alloc(v3d_screen(pscreen), rsc->size + padding,
++                          rsc->base.target == PIPE_BUFFER ? "buffer" : "texture");
++#else
+         bo = v3d_bo_alloc(v3d_screen(pscreen), rsc->size + padding,
+                           "resource");
++#endif
+         if (bo) {
+                 v3d_bo_unreference(&rsc->bo);
+                 rsc->bo = bo;
+@@ -155,6 +161,12 @@
+         }
+ 
+         pipe_resource_reference(&ptrans->resource, NULL);
++#ifdef __riscos__
++        if (ptrans->usage & PIPE_MAP_THREAD_SAFE) {
++                free(trans);            /* (riscos-mesa: see transfer_map) */
++                return;
++        }
++#endif
+         slab_free(&v3d->transfer_pool, ptrans);
+ }
+ 
+@@ -290,6 +302,16 @@
+ 
+         v3d_map_usage_prep(pctx, prsc, usage);
+ 
++#ifdef __riscos__
++        /* riscos-mesa (V3DM$GLThread): glthread maps its upload buffers
++           (unsynchronized, so v3d_map_usage_prep did nothing) on the
++           program's thread while the GL thread uses the context: the
++           transfer comes from the heap, not the context's pool, as iris
++           does. */
++        if (usage & PIPE_MAP_THREAD_SAFE)
++                trans = calloc(1, sizeof(*trans));
++        else
++#endif
+         trans = slab_zalloc(&v3d->transfer_pool);
+         if (!trans)
+                 return NULL;
+@@ -966,6 +988,17 @@
          case WINSYS_HANDLE_TYPE_FD:
                  rsc->bo = v3d_bo_open_dmabuf(screen, whandle->handle);
                  break;
@@ -713,12 +946,19 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_s
  
          caps->max_compute_units = 1;
          caps->subgroup_sizes = 16;
-@@ -369,6 +384,9 @@
+@@ -369,6 +384,16 @@
          caps->image_store_formatted = false;
  
          caps->native_fence_fd = true;
 +#ifdef __riscos__
 +        caps->native_fence_fd = false;  /* riscos-mesa: sync files can't be merged or shared */
++        /* riscos-mesa (V3DM$GLThread): glthread's upload buffers are mapped
++           on the program's thread while the GL thread draws. Buffers are
++           linear and mapped once (bo->map), and a thread-safe map takes
++           its transfer from the heap, not the context's pool
++           (v3d_resource.c), so such maps are safe. Only glthread reads
++           this, and only v3dm starts glthread. */
++        caps->map_unsynchronized_thread_safe = true;
 +#endif
  
          caps->clip_planes = 0;
@@ -1070,7 +1310,62 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.h b/src/gallium/drivers/v3d/v3d_s
 diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
 --- a/src/gallium/drivers/v3d/v3dx_draw.c
 +++ b/src/gallium/drivers/v3d/v3dx_draw.c
-@@ -1388,6 +1388,40 @@
+@@ -1110,6 +1110,31 @@
+         }
+ }
+ 
++#ifdef __riscos__
++/* (riscos-mesa) must this draw's binning wait for the last render? Only
++   if a texture its vertex shader samples has been written by the GPU */
++static bool
++riscos_bin_wait_for_vertex_textures(struct v3d_context *v3d, struct v3d_job *job)
++{
++        static int mesa_rule = -1;
++        struct v3d_texture_stateobj *t = &v3d->tex[MESA_SHADER_VERTEX];
++        if (mesa_rule < 0) {
++                const char *v = getenv("V3DM$BinWait");
++                mesa_rule = v && atoi(v) > 0;
++        }
++        if (mesa_rule)
++                return true;
++        for (unsigned i = 0; i < t->num_textures; i++) {
++                struct pipe_sampler_view *view = t->textures[i];
++                if (view && view->texture &&
++                    v3d_resource(view->texture)->riscos_gpu_written)
++                        return true;
++        }
++        job->riscos_bin_free = true;
++        return false;
++}
++#endif
++
+ static void
+ v3d_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
+              unsigned drawid_offset,
+@@ -1179,8 +1204,22 @@
+          * on the last submitted render, rather than tracking the last
+          * rendering to each texture's BO.
+          */
++#ifdef __riscos__
++        /* riscos-mesa: only when one of the vertex textures has been
++         * written by the GPU. Textures the CPU alone fills (a game's
++         * terrain or line-of-sight data, say) can't depend on rendering,
++         * and the wait put every frame's binning after the frame before's
++         * render (0 A.D.: bin and render never at once, 86% busy).
++         * V3DM$BinWait 1: Mesa's rule, any vertex texture */
++        bool vs_wait = v3d->tex[MESA_SHADER_VERTEX].num_textures &&
++                       riscos_bin_wait_for_vertex_textures(v3d, job);
++        if (vs_wait || (indirect && indirect->buffer)) {
++                static bool warned = false;
++                job->riscos_bin_waits = true;
++#else
+         if (v3d->tex[MESA_SHADER_VERTEX].num_textures || (indirect && indirect->buffer)) {
+                 static bool warned = false;
++#endif
+                 if (!warned) {
+                         perf_debug("Blocking binner on last render due to "
+                                    "vertex texturing or indirect drawing.\n");
+@@ -1388,6 +1427,40 @@
          job->draw_calls_queued++;
          if (v3d->streamout.num_targets)
             job->tf_draw_calls_queued++;
@@ -1111,7 +1406,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_d
  
          /* Increment the TF offsets by how many verts we wrote.
           *
-@@ -1577,6 +1611,11 @@
+@@ -1577,6 +1650,11 @@
  
          v3d->last_perfmon = v3d->active_perfmon;
  
@@ -2629,3 +2924,291 @@ diff -ruN a/src/util/os_file.c b/src/util/os_file.c
  #else
  int
  os_dupfd_cloexec(int fd)
+diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
+--- a/src/mesa/main/glthread.c
++++ b/src/mesa/main/glthread.c
+@@ -44,6 +44,13 @@
+ 
+ #include "state_tracker/st_context.h"
+ 
++#ifdef __riscos__
++#include <stdlib.h>
++/* riscos-mesa (V3DM$GLThread): where the time goes (drm_riscos.h) */
++#include "drm_riscos.h"
++#define RISCOS_GT_NOW() drm_riscos_now_ns()
++#endif
++
+ static void
+ glthread_update_global_locking(struct gl_context *ctx)
+ {
+@@ -103,8 +110,36 @@
+ }
+ 
+ static void
++glthread_unmarshal_batch_(void *job, void *gdata, int thread_index);
++
++#ifdef __riscos__
++/* the GL thread's batches (from the queue) */
++static void
+ glthread_unmarshal_batch(void *job, void *gdata, int thread_index)
+ {
++   unsigned long long t0 = RISCOS_GT_NOW();
++   glthread_unmarshal_batch_(job, gdata, thread_index);
++   drm_riscos_gt.gt_batch_ns += RISCOS_GT_NOW() - t0;
++   drm_riscos_gt.gt_batches++;
++}
++
++/* the program's thread's (at a sync) */
++static void
++glthread_unmarshal_batch_here(void *job)
++{
++   unsigned long long t0 = RISCOS_GT_NOW();
++   glthread_unmarshal_batch_(job, NULL, 0);
++   drm_riscos_gt.app_batch_ns += RISCOS_GT_NOW() - t0;
++   drm_riscos_gt.app_batches++;
++}
++#else
++#define glthread_unmarshal_batch glthread_unmarshal_batch_
++#define glthread_unmarshal_batch_here(job) glthread_unmarshal_batch_(job, NULL, 0)
++#endif
++
++static void
++glthread_unmarshal_batch_(void *job, void *gdata, int thread_index)
++{
+    struct glthread_batch *batch = (struct glthread_batch*)job;
+    struct gl_context *ctx = batch->ctx;
+    unsigned pos = 0;
+@@ -218,10 +253,35 @@
+        !screen->caps.allow_mapped_buffers_during_execution)
+       return;
+ 
++#ifdef __riscos__
++   /* riscos-mesa: V3DM$GLQueue batches may wait (glthread.h) */
++   unsigned max_jobs = MARSHAL_MAX_BATCHES - 2;
++   {
++      const char *v = getenv("V3DM$GLQueue");
++      if (v && atoi(v) > 0)
++         max_jobs = atoi(v);
++      if (max_jobs < 2)
++         max_jobs = 2;
++      if (max_jobs > MARSHAL_MAX_BATCHES - 2)
++         max_jobs = MARSHAL_MAX_BATCHES - 2;
++   }
++   uint64_t *buffers = malloc((size_t)MARSHAL_MAX_BATCHES * MARSHAL_MAX_CMD_BUFFER_SIZE);
++   if (!buffers)
++      return;
++   for (unsigned i = 0; i < MARSHAL_MAX_BATCHES; i++)
++      glthread->batches[i].buffer = buffers + (size_t)i * (MARSHAL_MAX_CMD_BUFFER_SIZE / 8);
++   if (!util_queue_init(&glthread->queue, "gl", max_jobs,
++                        1, 0, NULL)) {
++      free(buffers);
++      glthread->batches[0].buffer = NULL;
++      return;
++   }
++#else
+    if (!util_queue_init(&glthread->queue, "gl", MARSHAL_MAX_BATCHES - 2,
+                         1, 0, NULL)) {
+       return;
+    }
++#endif
+ 
+    _mesa_InitHashTable(&glthread->VAOs);
+    _mesa_glthread_reset_vao(&glthread->DefaultVAO);
+@@ -282,6 +342,10 @@
+ 
+       for (unsigned i = 0; i < MARSHAL_MAX_BATCHES; i++)
+          util_queue_fence_destroy(&glthread->batches[i].fence);
++#ifdef __riscos__
++      free(glthread->batches[0].buffer);        /* (all of them: one block) */
++      glthread->batches[0].buffer = NULL;
++#endif
+ 
+       _mesa_DeinitHashTable(&glthread->VAOs, free_vao, NULL);
+       _mesa_glthread_release_upload_buffer(ctx, false);
+@@ -373,12 +437,67 @@
+ 
+    struct glthread_batch *next = glthread->next_batch;
+ 
++#ifdef __riscos__
++   /* (util_queue_add_job waits while the queue is full: the GL thread is
++      that many batches behind) */
++   unsigned long long t0 = RISCOS_GT_NOW();
++#endif
+    util_queue_add_job(&glthread->queue, next, &next->fence,
+                       glthread_unmarshal_batch, NULL, 0);
++#ifdef __riscos__
++   {
++      unsigned long long t = RISCOS_GT_NOW() - t0;
++      if (t > 20000) {                  /* (more than adding a job: it waited) */
++         drm_riscos_gt.app_full_ns += t;
++         drm_riscos_gt.app_fulls++;
++      }
++   }
++#endif
++   glthread->last = glthread->next;
++   glthread->next = (glthread->next + 1) % MARSHAL_MAX_BATCHES;
++   glthread->next_batch = &glthread->batches[glthread->next];
++}
++
++#ifdef __riscos__
++/* riscos-mesa (V3DM$GLThread): run fn(data) on the GL thread after
++   everything recorded so far, in a batch slot of its own (so that
++   _mesa_glthread_finish waits for it too). The frontend uses it to end a
++   frame (flush, swap colour buffers) without the program's thread
++   waiting for the GL thread. */
++struct riscos_call {
++   void (*fn)(void *);
++   void *data;
++};
++static struct riscos_call riscos_calls[MARSHAL_MAX_BATCHES];   /* (one context with calls at a time) */
++
++static void
++glthread_riscos_call(void *job, void *gdata, int thread_index)
++{
++   struct riscos_call *c = (struct riscos_call *)job;
++   c->fn(c->data);
++}
++
++void
++_mesa_glthread_riscos_call(struct gl_context *ctx, void (*fn)(void *), void *data)
++{
++   struct glthread_state *glthread = &ctx->GLThread;
++
++   _mesa_glthread_flush_batch(ctx);
++   if (!glthread->enabled) {
++      fn(data);
++      return;
++   }
++   struct glthread_batch *next = glthread->next_batch;
++   struct riscos_call *c = &riscos_calls[glthread->next];
++   c->fn = fn;
++   c->data = data;
++   util_queue_add_job(&glthread->queue, c, &next->fence,
++                      glthread_riscos_call, NULL, 0);
+    glthread->last = glthread->next;
+    glthread->next = (glthread->next + 1) % MARSHAL_MAX_BATCHES;
+    glthread->next_batch = &glthread->batches[glthread->next];
+ }
++#endif
+ 
+ /**
+  * Waits for all pending batches have been unmarshaled.
+@@ -406,7 +525,14 @@
+    bool synced = false;
+ 
+    if (!util_queue_fence_is_signalled(&last->fence)) {
++#ifdef __riscos__
++      unsigned long long t0 = RISCOS_GT_NOW();
++#endif
+       util_queue_fence_wait(&last->fence);
++#ifdef __riscos__
++      drm_riscos_gt.app_sync_ns += RISCOS_GT_NOW() - t0;
++      drm_riscos_gt.app_syncs++;
++#endif
+       synced = true;
+    }
+ 
+@@ -419,7 +545,7 @@
+        * restore it after it's done.
+        */
+       struct _glapi_table *dispatch = GET_DISPATCH();
+-      glthread_unmarshal_batch(next, NULL, 0);
++      glthread_unmarshal_batch_here(next);
+       _mesa_glapi_set_dispatch(dispatch);
+ 
+       /* It's not a sync because we don't enqueue partial batches, but
+diff -ruN a/src/gallium/drivers/v3d/v3d_query.c b/src/gallium/drivers/v3d/v3d_query.c
+--- a/src/gallium/drivers/v3d/v3d_query.c
++++ b/src/gallium/drivers/v3d/v3d_query.c
+@@ -286,6 +286,9 @@
+ 
+         submit.bo_handle_count = 1;
+         submit.bo_handles = (uintptr_t)(void *)&bo->handle;
++#ifdef __riscos__
++        bo->riscos_gpu_used = true;     /* (v3d_bufmgr.h) */
++#endif
+         submit.flags |= DRM_V3D_SUBMIT_EXTENSION;
+         submit.extensions = (uintptr_t)(void *)&ms;
+ 
+diff -ruN a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tfu.c
+--- a/src/gallium/drivers/v3d/v3dx_tfu.c
++++ b/src/gallium/drivers/v3d/v3dx_tfu.c
+@@ -41,6 +41,9 @@
+         struct v3d_screen *screen = v3d->screen;
+         struct v3d_resource *src = v3d_resource(psrc);
+         struct v3d_resource *dst = v3d_resource(pdst);
++#ifdef __riscos__
++        dst->riscos_gpu_written = true;     /* (even if not done after all: harmless) */
++#endif
+         struct v3d_resource_slice *src_base_slice = &src->slices[src_level];
+         struct v3d_resource_slice *dst_base_slice = &dst->slices[base_level];
+         int msaa_scale = pdst->nr_samples > 1 ? 2 : 1;
+@@ -91,6 +94,9 @@
+         v3d_flush_jobs_writing_resource(v3d, psrc, V3D_FLUSH_DEFAULT, false);
+         v3d_flush_jobs_reading_resource(v3d, pdst, V3D_FLUSH_DEFAULT, false);
+ 
++#ifdef __riscos__
++        dst->bo->riscos_gpu_used = src->bo->riscos_gpu_used = true;     /* (v3d_bufmgr.h) */
++#endif
+         struct drm_v3d_submit_tfu tfu = {
+                 .ios = (height << 16) | width,
+                 .bo_handles = {
+diff -ruN a/src/mesa/main/glthread.h b/src/mesa/main/glthread.h
+--- a/src/mesa/main/glthread.h
++++ b/src/mesa/main/glthread.h
+@@ -46,7 +46,16 @@
+  * waiting batches. There must be at least 1 slot for a waiting batch,
+  * so the minimum number of batches is 3.
+  */
++#ifdef __riscos__
++/* riscos-mesa: up to V3DM$GLQueue batches may wait for the GL thread
++   (254 at most, the default), so the program's thread can record a whole
++   frame without waiting: 0 A.D.'s fight is 190-240 batches. The batches'
++   buffers are allocated when glthread starts (2 MB), not in every
++   context. */
++#define MARSHAL_MAX_BATCHES 256
++#else
+ #define MARSHAL_MAX_BATCHES 8
++#endif
+ 
+ /* Special value for glEnableClientState(GL_PRIMITIVE_RESTART_NV). */
+ #define VERT_ATTRIB_PRIMITIVE_RESTART_NV -1
+@@ -157,7 +166,11 @@
+    unsigned used;
+ 
+    /** Data contained in the command buffer. */
++#ifdef __riscos__
++   uint64_t *buffer;    /* (MARSHAL_MAX_CMD_BUFFER_SIZE bytes, from _mesa_glthread_init) */
++#else
+    uint64_t buffer[MARSHAL_MAX_CMD_BUFFER_SIZE / 8];
++#endif
+ };
+ 
+ struct glthread_client_attrib {
+@@ -329,6 +342,9 @@
+ void _mesa_glthread_disable(struct gl_context *ctx);
+ void _mesa_glthread_flush_batch(struct gl_context *ctx);
+ void _mesa_glthread_finish(struct gl_context *ctx);
++#ifdef __riscos__
++void _mesa_glthread_riscos_call(struct gl_context *ctx, void (*fn)(void *), void *data);
++#endif
+ void _mesa_glthread_finish_before(struct gl_context *ctx, const char *func);
+ bool _mesa_glthread_invalidate_zsbuf(struct gl_context *ctx);
+ void _mesa_glthread_release_upload_buffer(struct gl_context *ctx, bool async_release);
+diff -ruN a/src/gallium/drivers/v3d/v3d_resource.h b/src/gallium/drivers/v3d/v3d_resource.h
+--- a/src/gallium/drivers/v3d/v3d_resource.h
++++ b/src/gallium/drivers/v3d/v3d_resource.h
+@@ -69,6 +69,13 @@
+          */
+         bool graphics_written;
+ 
++#ifdef __riscos__
++        /* riscos-mesa: a GPU job (rendering, TFU, a shader's store) has
++         * written it at some time: binning that samples it in a vertex
++         * shader waits for the last render (v3dx_draw.c) */
++        bool riscos_gpu_written;
++#endif
++
+         /**
+          * Number of times the resource has been written to.
+          *
