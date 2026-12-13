@@ -112,6 +112,8 @@ static void fake_set(FakeVar *t, const char *name, const char *value)
         t[i].name[0] = 0;
 }
 
+static int fake_xwind = 1919;  /* XWindLimit: the screen's last pixel across */
+
 _kernel_oserror *_kernel_swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out)
 {
     if (ncalls < MAX_CALLS) {
@@ -144,8 +146,8 @@ _kernel_oserror *_kernel_swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out
     case OS_Mouse:
         out->r[0] = fake_ptr[0]; out->r[1] = fake_ptr[1]; out->r[2] = 0;
         break;
-    case OS_ReadModeVariable:   /* a 1920x1080 screen, 2 OS units per pixel */
-        out->r[2] = in->r[1] == 11 ? 1919 : in->r[1] == 12 ? 1079 : 1;
+    case OS_ReadModeVariable:   /* a 1920x1080 screen (fake_xwind), 2 OS units per pixel */
+        out->r[2] = in->r[1] == 11 ? fake_xwind : in->r[1] == 12 ? 1079 : 1;
         break;
     case OS_Word:
         if (in->r[0] == 21 && *(unsigned char *)(intptr_t)in->r[1] == 1)
@@ -473,7 +475,7 @@ typedef struct {
 static void test_menu_and_info(void)
 {
     _kernel_swi_regs r;
-    char longvalue[101], list[300];
+    char longvalue[256], list[300];
     const InfoBlock *b;
     int i;
 
@@ -507,20 +509,47 @@ static void test_menu_and_info(void)
     CHECK(strcmp(riscos_option_label[3], "Option 4") == 0, "the last one's label (%s)", riscos_option_label[3]);
     fake_set(fake_vars, "SDL_RISCOS_MENU_OPTIONS", NULL);
 
-    /* a long Info value is shown whole, in a box sized for it */
+    /* a value longer than 63 characters is held whole, in a field sized for it */
     reset();
-    memset(longvalue, 'x', 100);
-    longvalue[100] = 0;
+    memset(longvalue, 'x', 60);
+    longvalue[60] = 0;
     fake_set(fake_hints, "SDL_RISCOS_APP_PURPOSE", longvalue);
     open_menu();
     CHECK(calls_to(Wimp_CreateWindow, &r, NULL) == 1, "the Info box made again for the new hint");
     CHECK(calls_to(Wimp_DeleteWindow, NULL, NULL) == 1, "and the old one deleted");
     b = calls_to(Wimp_CreateWindow, NULL, NULL) ? (const InfoBlock *)(intptr_t)r.r[1] : NULL;
     CHECK(b && b->icon_count == 4, "two rows, Name and Purpose (%d icons)", b ? b->icon_count : -1);
-    CHECK(b && strcmp(b->icons[2].buffer, longvalue) == 0, "the 100 character value whole (%d)",
+    CHECK(b && strcmp(b->icons[2].buffer, longvalue) == 0, "the 60 character value whole (%d)",
           b ? (int)strlen(b->icons[2].buffer) : -1);
-    CHECK(b && b->icons[2].x1 - b->icons[2].x0 == 16 * 100 + 48, "its field sized for it (%d)",
+    CHECK(b && b->icons[2].x1 - b->icons[2].x0 == 16 * 60 + 48, "its field sized for it (%d)",
           b ? b->icons[2].x1 - b->icons[2].x0 : -1);
+    CHECK(b && (b->icons[2].flags & 8), "and centred");
+
+    /* a longer one: held whole, but the field stops at 1200 OS units and the text is cut off */
+    reset();
+    memset(longvalue, 'y', 250);
+    longvalue[250] = 0;
+    fake_set(fake_hints, "SDL_RISCOS_APP_PURPOSE", longvalue);
+    open_menu();
+    b = calls_to(Wimp_CreateWindow, &r, NULL) == 1 ? (const InfoBlock *)(intptr_t)r.r[1] : NULL;
+    CHECK(b && strcmp(b->icons[2].buffer, longvalue) == 0, "the 250 character value held whole (%d)",
+          b ? (int)strlen(b->icons[2].buffer) : -1);
+    CHECK(b && b->icons[2].x1 - b->icons[2].x0 == 1200, "its field no wider than 1200 (%d)",
+          b ? b->icons[2].x1 - b->icons[2].x0 : -1);
+    CHECK(b && b->extent[2] == 192 + 1200, "nor the box (%d)", b ? b->extent[2] : -1);
+    CHECK(b && !(b->icons[2].flags & 8), "and left aligned, so its start shows");
+    CHECK(b && (b->icons[0].flags & 8), "a short value beside it still centred");
+
+    /* on a narrow screen (640 pixels, 1280 OS units) the box fits the screen */
+    reset();
+    fake_xwind = 639;
+    longvalue[0] = 'z';     /* a change, so the box is made again */
+    fake_set(fake_hints, "SDL_RISCOS_APP_PURPOSE", longvalue);
+    open_menu();
+    b = calls_to(Wimp_CreateWindow, &r, NULL) == 1 ? (const InfoBlock *)(intptr_t)r.r[1] : NULL;
+    CHECK(b && b->extent[2] == 1280 - 128, "a narrow screen: the box fits it with a margin (%d)",
+          b ? b->extent[2] : -1);
+    fake_xwind = 1919;
 
     /* unchanged: the same box; a hint set later: made again */
     reset();

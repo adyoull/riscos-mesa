@@ -749,7 +749,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +765,714 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +765,722 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -915,6 +915,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +   the left, the values in sunken fields beside them. Made again when the
 +   menu opens if a value has changed (a hint set after the first time). */
 +#define RISCOS_INFO_VALUE 256
++#define RISCOS_INFO_MAX_W 1200    /* OS units, the widest a field gets */
 +static int
 +RISCOS_InfoWindow(int task)
 +{
@@ -944,7 +945,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    } block;
 +    static const unsigned char colours[8] = { 7, 2, 7, 1, 12, 14, 12, 0 };
 +    _kernel_swi_regs regs;
-+    int i, rows = 0, h, w = 476;
++    int i, rows = 0, h, w = 476, max_w;
 +
 +    SDL_memset(now, 0, sizeof(now));    /* compared whole with values */
 +    for (i = 0; i < 5; i++) {
@@ -962,9 +963,14 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +    SDL_memset(&block, 0, sizeof(block));
 +    /* the fields are as wide as the longest value, as held (16 OS units a
-+       character in the desktop font, and a margin) */
++       character in the desktop font, and a margin), but no wider than
++       RISCOS_INFO_MAX_W or the screen less the labels and a margin: a
++       longer value is cut off at the field's edge */
 +    for (i = 0; i < 5; i++)
 +        w = SDL_max(w, 16 * (int)SDL_strlen(values[i]) + 48);
++    max_w = SDL_min(RISCOS_INFO_MAX_W,
++                    ((RISCOS_ModeVar(11) + 1) << RISCOS_ModeVar(4)) - 192 - 128);
++    w = SDL_min(w, SDL_max(476, max_w));
 +    for (i = 0; i < 5; i++) {
 +        int top = -4 - 60 * rows;
 +        if (!values[i][0])
@@ -972,6 +978,8 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        block.icons[2 * rows].x0 = 184; block.icons[2 * rows].y0 = top - 52;
 +        block.icons[2 * rows].x1 = 184 + w; block.icons[2 * rows].y1 = top;
 +        block.icons[2 * rows].flags = 0x1700613D;  /* text, border, filled, indirected, centred */
++        if (16 * (int)SDL_strlen(values[i]) + 48 > w)
++            block.icons[2 * rows].flags &= ~0x8;   /* cut off: left aligned, so its start shows */
 +        block.icons[2 * rows].buffer = values[i];
 +        block.icons[2 * rows].validation = field_valid;
 +        block.icons[2 * rows].length = (int)SDL_strlen(values[i]) + 1;
