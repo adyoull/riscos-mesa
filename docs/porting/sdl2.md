@@ -71,6 +71,19 @@ context from SDL has no window code to change.
   sends `SDL_QUIT`, so the program can save or confirm first; the
   shutdown carries on once it has quit. A program that keeps running
   after Message_Quit is ended at its next event pump, as RISC OS requires.
+- **The icon bar menu:** Info, Help (when the application has a `!Help`)
+  and Quit, as in the standard applications. Info opens "About this
+  program": the program's name, and `SDL_RISCOS_APP_PURPOSE`,
+  `SDL_RISCOS_APP_AUTHOR`, `SDL_RISCOS_APP_PORTED_BY` and
+  `SDL_RISCOS_APP_VERSION` where the program has set them with
+  `SDL_SetHint`. Values are held up to 255 characters; a field is no wider
+  than 1200 OS units (or the screen), and a longer value is cut off.
+  `SDL_RISCOS_MENU_OPTIONS` (`"Label=Variable;..."`, as a hint or a system
+  variable) adds up to four options with a tick, each ticked while its
+  system variable is `on`; choosing one sets it to `off` or `on` for the
+  program to read. Labels are cut to 11 characters and variable names to
+  47. (A hint can also come from a system variable, but `SDL_GetHint`
+  doesn't see one set with `*Set` after the program has started.)
 - **Starting from a TaskWindow:** a desktop window can't be opened there
   (the TaskWindow already is the program's Wimp task): `SDL_CreateWindow`
   fails with "Can't open a desktop window from a TaskWindow: start the
