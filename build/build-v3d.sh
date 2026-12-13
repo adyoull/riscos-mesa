@@ -114,10 +114,11 @@ LIBS="src/mesa/libmesa.a src/gallium/drivers/v3d/libv3d.a src/gallium/drivers/v3
 PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" ninja -C "$MB" $LIBS
 
 # ---- the frontend, with Mesa's own compiler flags (st_manager.c's) ----
-FLAGS=$(python3 - "$MB" <<'EOF'
+mesa_flags() {
+python3 - "$MB" "$1" <<'EOF'
 import json, shlex, sys
 mb = sys.argv[1]
-e = [x for x in json.load(open(mb + '/compile_commands.json')) if x['file'].endswith('state_tracker/st_manager.c')][0]
+e = [x for x in json.load(open(mb + '/compile_commands.json')) if x['file'].endswith(sys.argv[2])][0]
 a = shlex.split(e['command'])[1:]
 out, skip = [], False
 for x in a:
@@ -128,12 +129,16 @@ for x in a:
     out.append(x)
 print(' '.join(shlex.quote(x) for x in out))
 EOF
-)
+}
+FLAGS=$(mesa_flags state_tracker/st_manager.c)
+# (v3dm_etna.c: etnaviv's headers, with etnaviv's own flags)
+ETNA_FLAGS=$(mesa_flags drivers/etnaviv/etnaviv_resource.c)
 eval "$CC $FLAGS -I$M/src/gallium/drivers -I$M/src/broadcom -I$MB/src/broadcom -I$R/v3d/frontend -c $R/v3d/frontend/v3dm.c -o $O/v3dm.o"
 # (the shader cache's identity: Mesa's version, the RISC OS patch, the commit)
 CACHE_ID="riscos-mesa-$V-$(sha1sum "$R/v3d/patches/mesa-$V-riscos-v3d.patch" | cut -c1-12)-$(git -C "$R" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
 $CC $RO_CFLAGS -Wall "-DRISCOS_MESA_CACHE_ID=\"$CACHE_ID\"" -c "$R/v3d/frontend/v3dm_stubs.c" -o "$O/v3dm_stubs.o"
-rm -f "$O/libv3dm.a"; $AR rcs "$O/libv3dm.a" "$O/v3dm.o" "$O/v3dm_stubs.o"
+eval "$CC $ETNA_FLAGS -I$M/src/gallium/drivers -I$M/src/etnaviv -I$R/v3d/frontend -c $R/v3d/frontend/v3dm_etna.c -o $O/v3dm_etna.o"
+rm -f "$O/libv3dm.a"; $AR rcs "$O/libv3dm.a" "$O/v3dm.o" "$O/v3dm_etna.o" "$O/v3dm_stubs.o"
 
 # ---- the GPU library: one object, only riscos_mesa_gpu() global ----
 # (UnixLib, libstdc++, libgcc and libm stay undefined: the program has

@@ -53,6 +53,7 @@
 #include "state_tracker/st_cb_bitmap.h"
 #include "drm_riscos.h"
 #include "v3dm.h"
+#include "v3dm_etna.h"
 
 struct v3dm_buffer {
     struct pipe_frontend_drawable base;
@@ -1481,6 +1482,80 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
     return 0;
 }
 
+/* EtnaRender 0.06's present (V3DRender's 'R' 4, its own source layouts,
+   and the etnaviv fence written back in out_sync: the request with
+   _IOC_READ). Not scaled: EtnaRender refuses SCALE, so a scaled surface
+   is plotted (and the test for a scaled present says -ENOTTY). Older
+   EtnaRenders refuse it, and the frame is plotted as before. */
+#define DRM_IOCTL_RISCOS_PRESENT_FENCE \
+  _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x04, sizeof (struct drm_riscos_present))
+
+static int etna_present(v3dm_context *c, const int *rects, unsigned n,
+                        unsigned width, unsigned height)
+{
+    struct drm_riscos_present p;
+    struct v3dm_etna_src es;
+    struct pipe_resource *res = c->fb ? c->fb->textures[c->fb->main] : NULL;
+    unsigned done = 0;
+    if (!n && width && height)
+        return -ENOTTY;                 /* (scaled: not offered) */
+    if (width && height && res && (width != res->width0 || height != res->height0))
+        return -EINVAL;
+    if (getenv("V3DM$NoEtnaPresent"))
+        return -ENOTTY;
+    gt_finish(c);
+    if (c->fb && c->fb->show)
+        res = c->fb->show;
+    else if (c->fb && c->fb->rotated && c->fb->other)
+        res = c->fb->other;
+    memset(&p, 0, sizeof p);
+    if (res) {
+        p.format = present_fourcc(res->format);
+        p.width = res->width0;
+        p.height = res->height0;
+        if (!p.format)
+            return -EINVAL;
+    } else if (n) {
+        return -ENOENT;
+    }
+    if (!n)                             /* would one be taken? (the screen) */
+        return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p) ? -errno : 0;
+    /* the frame resolved (tile status, a separate render buffer) and all
+       its jobs submitted: EtnaRender's copy goes after them in the queue */
+    v3dm_etna_resolve(c->st->pipe, res);
+    st_context_flush(c->st, 0, NULL, NULL, NULL);
+    c->unflushed = 0;
+    if (v3dm_etna_source(res, &es))
+        return -EINVAL;
+    p.handle = es.handle;
+    p.flags = es.flags;
+    if (es.bgra_in_memory)
+        p.format = p.format == DRM_FORMAT_ABGR8888 ? DRM_FORMAT_ARGB8888 :
+                   p.format == DRM_FORMAT_XBGR8888 ? DRM_FORMAT_XRGB8888 :
+                   p.format == DRM_FORMAT_ARGB8888 ? DRM_FORMAT_ABGR8888 :
+                   p.format == DRM_FORMAT_XRGB8888 ? DRM_FORMAT_XBGR8888 : 0;
+    if (!p.format)
+        return -EINVAL;
+    p.uif_height_or_stride = es.stride;
+    p.pad = es.padded_height;
+    while (done < n) {
+        unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
+        p.rect_count = k;
+        p.rects = (uintptr_t) (rects + 6 * done);
+        p.out_sync = 0;
+        if (drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p))
+            return done ? -EIO : -errno;
+        /* stored before the caller lets the Wimp draw anything else there */
+        if (v3dm_etna_wait(dev.screen, p.out_sync))
+            return -EIO;
+        done += k;
+    }
+    if (dev.trace)
+        fprintf(stderr, "v3dm: presented %p on etnaviv (layout flags %#x, stride %u, padded height %u), %u rectangles\n",
+                (void *) res, es.flags, es.stride, es.padded_height, n);
+    return 0;
+}
+
 int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height)
 {
@@ -1491,8 +1566,10 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     int scaled, flush_after = 0, compute = 0;
     if (!c || !dev.fd)
         return -ENODEV;
+    if (dev.kind == KIND_ETNAVIV)
+        return etna_present(c, rects, n, width, height);
     if (dev.kind != KIND_V3D)
-        return -ENOTTY;                 /* no present: plotted */
+        return -ENOTTY;                 /* no present (vc4): plotted */
     if (c->gs_started)
         return gs_present(c, rects, n, width, height);
     gt_finish(c);
