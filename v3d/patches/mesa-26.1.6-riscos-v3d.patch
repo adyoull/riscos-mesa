@@ -3236,3 +3236,35 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c b/src/gallium/dri
     /* setup input linking */
     struct etna_shader_io_file *sf = &v->infile;
     if (s->info.stage == MESA_SHADER_VERTEX) {
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers/etnaviv/etnaviv_resource.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_resource.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_resource.c
+@@ -517,7 +517,15 @@
+       if (unlikely(!rsc->bo))
+          goto free_rsc;
+    } else {
+-      rsc->bo = etna_bo_new(screen->dev, size, DRM_ETNA_GEM_CACHE_WC);
++      /* riscos-mesa: a staging resource (a picture the CPU reads back:
++       * glReadPixels, a read transfer) is cached, so the CPU reads it at its
++       * cache's speed (EtnaRender 0.09 on the i.MX6: 228 against 38 MB/s
++       * a word at a time). The transfer's CPU_PREP/CPU_FINI keep the CPU's
++       * caches and the GPU in step. A driver without cached buffers gives
++       * write-combined ones, as before. */
++      uint32_t cache = templat->usage == PIPE_USAGE_STAGING ? DRM_ETNA_GEM_CACHE_CACHED
++                                                            : DRM_ETNA_GEM_CACHE_WC;
++      rsc->bo = etna_bo_new(screen->dev, size, cache);
+       if (unlikely(!rsc->bo)) {
+          BUG("Problem allocating video memory for resource");
+          goto free_rsc;
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_transfer.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
+@@ -376,6 +376,8 @@
+       templ.height0 = res_level->height;
+       templ.nr_samples = 0;
+       templ.bind = PIPE_BIND_RENDER_TARGET;
++      if (usage & PIPE_MAP_READ)
++         templ.usage = PIPE_USAGE_STAGING;   /* riscos-mesa: read back from a cached buffer */
+ 
+       trans->rsc = etna_resource_alloc(pctx->screen, ETNA_LAYOUT_LINEAR,
+                                        DRM_FORMAT_MOD_LINEAR, &templ);
