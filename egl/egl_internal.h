@@ -273,6 +273,7 @@ typedef struct egl_surface {
     int r3d_pres;               /* drawn in the GPU's tiles, shown by its copy into the screen */
     int r3d_pres_no;            /* the screen (r3dw_mode_key) the present was refused for; 0 none */
     int r3d_pres_drop;          /* refused: go back to plotting at the end of this swap */
+    int r3d_pres_ovl_asked;     /* the present asked for once after the overlay was refused */
     /* pbuffer */
     void *mem;
     /* buffer age (EGL_EXT_buffer_age), partial update, locking */

@@ -411,6 +411,17 @@ static int r3dw_alone(const egl_surface *s)
     return 1;
 }
 
+/* A program that asked for a hardware overlay (EGL_OVERLAY_RISCOS
+   EGL_TRUE: SDL does, to have its render size scaled) gets one where it
+   can be had; where it can't (VideoOverlay isn't loaded, as on machines
+   other than the Pi, or the overlay was refused for this size and mode),
+   the GPU's present shows it instead, scaled by the GPU, rather than the
+   CPU plotting it (from 20.3.5-29) */
+static int r3dw_overlay_possible(const egl_surface *s)
+{
+    return getenv("EGL$NoPresentForOverlay") || (ovl_available() && s->ovl_state != OVL_FAILED);
+}
+
 /* s (the active RISC3D context's draw surface) can be shown by the GPU's
    present: a window surface shown as it is, filling the visible area or
    (from 20.3.5-27) at a place in the work area when it's the only EGL
@@ -423,7 +434,7 @@ static int r3dw_present_wanted(egl_surface *s)
     if (!r3d_in_program() || !r3dw_present_setting())
         return 0;
     if (s->kind != SURF_WINDOW || s->handle <= 0 || (s->fixed && !r3dw_alone(s)) || s->dmx || s->banks ||
-        s->direct || s->ever_locked || s->ovl_want == 1 || s->ovl_shown ||
+        s->direct || s->ever_locked || (s->ovl_want == 1 && r3dw_overlay_possible(s)) || s->ovl_shown ||
         s->r3d_ovl == R3O_ON || !s->sprite)  /* (either layout: the GPU's frame is RGBA, V3DRender stores it in the screen's order) */
         return 0;
     /* a scaled one (a render size, or a window scale: it fills the visible
@@ -635,6 +646,10 @@ static void r3dw_present_end_swap(egl_surface *s, const screen_info *scr)
         s->r3d_pres = 0;
         r3dw_place(s);
     } else if (!s->r3d_pres && s->r3d_pres_no && s->r3d_pres_no != r3dw_mode_key(scr)) {
+        r3dw_place(s);
+    } else if (!s->r3d_pres && !s->r3d_pres_no && s->ovl_want == 1 && !s->r3d_pres_ovl_asked &&
+               s->ovl_state == OVL_FAILED) {
+        s->r3d_pres_ovl_asked = 1;      /* the overlay was refused this swap: the present instead */
         r3dw_place(s);
     }
 }
