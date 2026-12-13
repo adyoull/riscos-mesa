@@ -89,6 +89,9 @@ struct v3dm_context {
     /* v3dm_present_scaled: the frame scaled by the GPU to the size it's
        shown at, in tiles, presented instead of the frame (NULL: none yet) */
     struct pipe_resource *scaled;
+    /* etnaviv: a context of its own for the present's copy (etna_present),
+       so the newest frame's jobs, queued in c's, needn't go first */
+    struct pipe_context *etna_pipe;
     int unflushed;                      /* the newest frame's jobs not submitted yet (overlapped) */
     /* v3dm_overlay: the picture copied over frames (RISC3D's stats
        panel), and the serial it was last updated for */
@@ -1498,14 +1501,15 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
    rectangles all have the window's offset, so the frame is copied by the
    GPU into a buffer 16 x 4 pixels larger, at (dx, dy) = that offset's
    remainders, and presented from there with src_x + dx, src_y + dy: then
-   every rectangle is in step. c->scaled holds the buffer (etnaviv doesn't
-   scale). The frame itself, or NULL if it couldn't be made. */
-static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_resource *res,
-                                          unsigned dx, unsigned dy)
+   every rectangle is in step. A frame shown at another size (sw x sh) is
+   scaled in the same copy. c->scaled holds the buffer. NULL if it
+   couldn't be made. */
+static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_context *pipe,
+                                          struct pipe_resource *res,
+                                          unsigned dx, unsigned dy, unsigned sw, unsigned sh)
 {
-    struct pipe_context *pipe = c->st->pipe;
     struct pipe_blit_info bi;
-    unsigned w = res->width0 + 16, h = res->height0 + 4;
+    unsigned w = sw + 16, h = sh + 4;
     if (!c->scaled || c->scaled->width0 != w || c->scaled->height0 != h ||
         c->scaled->format != res->format) {
         struct pipe_resource t;
@@ -1528,9 +1532,13 @@ static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_resource 
     u_box_2d(0, 0, res->width0, res->height0, &bi.src.box);
     bi.dst.resource = c->scaled;
     bi.dst.format = c->scaled->format;
-    u_box_2d(dx, dy, res->width0, res->height0, &bi.dst.box);
+    u_box_2d(dx, dy, sw, sh, &bi.dst.box);
     bi.mask = PIPE_MASK_RGBA;
-    bi.filter = PIPE_TEX_FILTER_NEAREST;
+    /* scaled by the GPU's 3D engine as it copies (EtnaRender's present,
+       on the resolve engine, can't scale): nearest for whole multiples,
+       else bilinear, as V3DRender's scaled present */
+    bi.filter = sw % res->width0 == 0 && sh % res->height0 == 0
+                ? PIPE_TEX_FILTER_NEAREST : PIPE_TEX_FILTER_LINEAR;
     pipe->blit(pipe, &bi);
     return c->scaled;
 }
@@ -1541,14 +1549,21 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     struct drm_riscos_present p;
     struct v3dm_etna_src es;
     struct pipe_resource *res = c->fb ? c->fb->textures[c->fb->main] : NULL;
+    struct pipe_context *pipe;
     unsigned done = 0;
-    if (!n && width && height)
-        return -ENOTTY;                 /* (scaled: not offered) */
-    if (width && height && res && (width != res->width0 || height != res->height0))
-        return -EINVAL;
     if (getenv("V3DM$NoEtnaPresent"))
         return -ENOTTY;
     gt_finish(c);
+    /* The present's copies are made in a context of their own: the frame
+       shown (the one before) was submitted at the last swap, while the
+       newest frame's jobs are still queued in c's context, so they go
+       after the present instead of before it, and the GPU draws them
+       while the program makes the next (as v3d's overlapped present).
+       V3DM$EtnaOneContext: in c's context, all submitted first, to
+       compare. */
+    if (!c->etna_pipe && !getenv("V3DM$EtnaOneContext"))
+        c->etna_pipe = dev.screen->context_create(dev.screen, NULL, 0);
+    pipe = c->etna_pipe ? c->etna_pipe : c->st->pipe;
     if (c->fb && c->fb->show)
         res = c->fb->show;
     else if (c->fb && c->fb->rotated && c->fb->other)
@@ -1576,9 +1591,17 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
         int ox = rects[0] - rects[4], oy = rects[1] - rects[5];
         unsigned dx = (unsigned) ox & 15u, dy = (unsigned) oy & 3u, i;
         const char *v = getenv("V3DM$EtnaInStep");
-        if ((dx || dy) && !(v && v[0] == '0') && n <= 256) {
-            struct pipe_resource *in = etna_in_step(c, res, dx, dy);
+        int scaled = width && height && (width != res->width0 || height != res->height0);
+        if (scaled && (width > 8192 || height > 8192 || n > 256))
+            return -EINVAL;
+        if (v && v[0] == '0' && !scaled)
+            dx = dy = 0;
+        if ((dx || dy || scaled) && n <= 256) {
+            struct pipe_resource *in = etna_in_step(c, pipe, res, dx, dy, scaled ? width : res->width0,
+                                                    scaled ? height : res->height0);
             static int moved[256 * 6];
+            if (!in && scaled)
+                return -ENOMEM;
             if (in) {
                 for (i = 0; i < n * 6; i++)
                     moved[i] = rects[i] + (i % 6 == 4 ? (int) dx : i % 6 == 5 ? (int) dy : 0);
@@ -1589,11 +1612,15 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
             }
         }
     }
-    /* the frame resolved (tile status, a separate render buffer) and all
-       its jobs submitted: EtnaRender's copy goes after them in the queue */
-    v3dm_etna_resolve(c->st->pipe, res);
-    st_context_flush(c->st, 0, NULL, NULL, NULL);
-    c->unflushed = 0;
+    /* the frame resolved (tile status, a separate render buffer) and the
+       copies submitted: EtnaRender's copy goes after them in the queue */
+    v3dm_etna_resolve(pipe, res);
+    if (c->etna_pipe)
+        c->etna_pipe->flush(c->etna_pipe, NULL, 0);
+    else {
+        st_context_flush(c->st, 0, NULL, NULL, NULL);
+        c->unflushed = 0;
+    }
     if (v3dm_etna_source(res, &es)) {
         if (dev.trace)
             fprintf(stderr, "v3dm: etnaviv frame %p not presented: its buffer isn't one EtnaRender reads (tile status not resolved, a layout or an offset)\n",
@@ -1627,6 +1654,11 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
         if (v3dm_etna_wait(dev.screen, p.out_sync))
             return -EIO;
         done += k;
+    }
+    if (c->unflushed) {
+        /* the newest frame's jobs, after the present of the one before */
+        st_context_flush(c->st, 0, NULL, NULL, NULL);
+        c->unflushed = 0;
     }
     if (dev.trace)
         fprintf(stderr, "v3dm: presented %p on etnaviv (layout flags %#x, stride %u, padded height %u), %u rectangles\n",
@@ -2062,6 +2094,11 @@ void v3dm_destroy(v3dm_context *c)
     fb_destroy(c->fb);
     pipe_resource_reference(&c->scaled, NULL);
     pipe_resource_reference(&c->overlay, NULL);
+    if (c->etna_pipe) {
+        c->etna_pipe->flush(c->etna_pipe, NULL, 0);
+        c->etna_pipe->destroy(c->etna_pipe);
+        c->etna_pipe = NULL;
+    }
     {
         unsigned i;
         for (i = 0; i < V3DM_SPARE_FBS; i++)
