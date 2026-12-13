@@ -406,8 +406,7 @@ static int choose_window_scale(const screen_info *s, int w, int h)
    surfaces. */
 static int surface_scale(const egl_surface *surf, const screen_info *s)
 {
-    if (surf->kind != SURF_WINDOW || surf->handle == HANDLE_SCREEN || surf->dmx ||
-        (surf->rw && !surf->fixed))
+    if (surf->kind != SURF_WINDOW || surf->handle == HANDLE_SCREEN || surf->dmx || surf->rw)
         return 1;
     if (surf->scale_want == EGL_DONT_CARE)
         return choose_window_scale(s, 0, 0);
@@ -485,7 +484,20 @@ static void set_graphics_window(const os_rect *c)
    shown that many times its size. */
 static int is_scaled(const egl_surface *surf)
 {
-    return (surf->rw && !surf->fixed && !surf->dmx) || surf->scale > 1;
+    return (surf->rw && !surf->fixed && !surf->dmx) || surf->scale > 1 ||
+           (surf->fixed && surf->show_w && (surf->show_w != surf->w || surf->show_h != surf->h));
+}
+
+/* A work area surface's size on the screen, in pixels: its work area size
+   for one with a render size, else its own size times its window scale */
+static int fixed_shown_w(const egl_surface *surf)
+{
+    return surf->show_w ? surf->show_w : surf->w * surf->scale;
+}
+
+static int fixed_shown_h(const egl_surface *surf)
+{
+    return surf->show_h ? surf->show_h : surf->h * surf->scale;
 }
 
 /* The size, in screen pixels, a surface is shown at: its own size, or for
@@ -495,8 +507,8 @@ static void shown_size(const egl_surface *surf, const window_state *ws, const sc
                        int *w, int *h)
 {
     if (!is_scaled(surf) || surf->fixed) {
-        *w = surf->w * surf->scale;
-        *h = surf->h * surf->scale;
+        *w = surf->fixed ? fixed_shown_w(surf) : surf->w * surf->scale;
+        *h = surf->fixed ? fixed_shown_h(surf) : surf->h * surf->scale;
         return;
     }
     if (surf->handle == HANDLE_SCREEN) {
@@ -550,8 +562,8 @@ static void plot_rectangle(const egl_surface *surf, const int *block, const scre
         } else if (surf->fixed) {
             base_x = block[1] - block[5] + surf->wa_x;  /* work area origin + offset */
             top_os = block[4] - block[6] + surf->wa_y;
-            pl.w = surf->w * surf->scale;
-            pl.h = surf->h * surf->scale;
+            pl.w = fixed_shown_w(surf);
+            pl.h = fixed_shown_h(surf);
         } else {
             base_x = block[1];
             top_os = block[4];
@@ -612,8 +624,8 @@ static os_rect fixed_rect(const egl_surface *surf, const int *block, const scree
     os_rect r;
     r.x0 = block[1] - block[5] + surf->wa_x;
     r.y1 = block[4] - block[6] + surf->wa_y;
-    r.x1 = r.x0 + ((surf->w * surf->scale) << s->xeig);
-    r.y0 = r.y1 - ((surf->h * surf->scale) << s->yeig);
+    r.x1 = r.x0 + (fixed_shown_w(surf) << s->xeig);
+    r.y0 = r.y1 - (fixed_shown_h(surf) << s->yeig);
     return r;
 }
 
@@ -1083,8 +1095,8 @@ static void present_window(egl_display *d, egl_surface *surf, const screen_info 
     if (surf->fixed) {
         left = surf->wa_x;
         top = surf->wa_y;
-        dw = surf->w * surf->scale;
-        dh = surf->h * surf->scale;
+        dw = fixed_shown_w(surf);
+        dh = fixed_shown_h(surf);
     } else {
         window_state ws;
         if (!get_window_state(surf->handle, &ws))

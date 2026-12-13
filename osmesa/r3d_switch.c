@@ -496,6 +496,26 @@ int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigne
     return gpu->overlay(cur->c, rgba, width, height, stride, serial, x, y);
 }
 
+/* A picture in the program's memory presented by the GPU (GPU library
+   version 12): one presenter for the program, made when first asked.
+   EGL's calls are serialised by its lock. */
+int r3d_present_pixels(const void *pixels, int row_bytes, int width, int height, unsigned fourcc,
+                       const int *rects, int n, int sw, int sh)
+{
+    static void *presenter;
+    static int tried;
+    decide();
+    if (!gpu || gpu->version < 12)
+        return -ENOTTY;
+    if (!presenter && !tried) {
+        tried = 1;
+        presenter = gpu->presenter_create();
+    }
+    if (!presenter)
+        return -ENOTTY;
+    return gpu->present_pixels(presenter, pixels, row_bytes, width, height, fourcc, rects, n, sw, sh);
+}
+
 int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     decide();

@@ -2542,6 +2542,27 @@ static void test_lock(void)
     CHECK(eglSwapBuffers(dpy, ls), "swap a written lockable surface without a context");
     CHECK(box_is(100, 250, 100, 40, RED_TBGR) && box_is(100, 290, 100, 40, GREEN), "what was written is shown");
     {
+        /* GPU library 12 with a present: the written picture is given to
+           the GPU once a swap and presented, not plotted; a redraw
+           presents it again without giving it again */
+        extern int fake_r3d_present, fake_r3d_pixels_ok, fake_r3d_pixel_presents, fake_r3d_pixel_uploads;
+        int was = fake_r3d_present;
+        EGLint pres = 0;
+        fake_r3d_present = 1;
+        fake_r3d_pixels_ok = 1;
+        fake_r3d_pixel_presents = fake_r3d_pixel_uploads = 0;
+        wipe();
+        CHECK(eglSwapBuffers(dpy, ls), "swap a written surface with the GPU's present");
+        CHECK(fake_r3d_pixel_uploads == 1 && fake_r3d_pixel_presents >= 1,
+              "picture given to the GPU once and presented (%d, %d)", fake_r3d_pixel_uploads, fake_r3d_pixel_presents);
+        CHECK(!box_is(100, 250, 100, 40, RED_TBGR), "presented, not plotted");
+        eglQuerySurface(dpy, ls, EGL_PRESENT_RISCOS, &pres);
+        CHECK(pres == EGL_TRUE, "EGL_PRESENT_RISCOS says presented");
+        CHECK(eglSwapBuffers(dpy, ls) && fake_r3d_pixel_uploads == 2, "each swap gives the picture again");
+        fake_r3d_pixels_ok = 0;
+        fake_r3d_present = was;
+    }
+    {
         EGLint l[] = { EGL_NONE };
         EGLSurface t2;
         eglLockSurfaceKHR(dpy, ls, l);

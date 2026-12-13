@@ -1504,16 +1504,17 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
    every rectangle is in step. A frame shown at another size (sw x sh) is
    scaled in the same copy. c->scaled holds the buffer. NULL if it
    couldn't be made. */
-static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_context *pipe,
+static struct pipe_resource *etna_in_step(struct pipe_resource **bufp, struct pipe_context *pipe,
                                           struct pipe_resource *res,
                                           unsigned dx, unsigned dy, unsigned sw, unsigned sh)
 {
+#define scaled (*bufp)
     struct pipe_blit_info bi;
     unsigned w = sw + 16, h = sh + 4;
-    if (!c->scaled || c->scaled->width0 != w || c->scaled->height0 != h ||
-        c->scaled->format != res->format) {
+    if (!scaled || scaled->width0 != w || scaled->height0 != h ||
+        scaled->format != res->format) {
         struct pipe_resource t;
-        pipe_resource_reference(&c->scaled, NULL);
+        pipe_resource_reference(&scaled, NULL);
         memset(&t, 0, sizeof t);
         t.target = PIPE_TEXTURE_2D;
         t.format = res->format;
@@ -1531,19 +1532,19 @@ static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_context *
             const char *v = getenv("V3DM$EtnaInStepLayout");
             uint64_t mod = DRM_FORMAT_MOD_VIVANTE_TILED;
             if (!(v && v[0] == '0') && dev.screen->resource_create_with_modifiers)
-                c->scaled = dev.screen->resource_create_with_modifiers(dev.screen, &t, &mod, 1);
+                scaled = dev.screen->resource_create_with_modifiers(dev.screen, &t, &mod, 1);
         }
-        if (!c->scaled)
-            c->scaled = dev.screen->resource_create(dev.screen, &t);
-        if (!c->scaled)
+        if (!scaled)
+            scaled = dev.screen->resource_create(dev.screen, &t);
+        if (!scaled)
             return NULL;
     }
     memset(&bi, 0, sizeof bi);
     bi.src.resource = res;
     bi.src.format = res->format;
     u_box_2d(0, 0, res->width0, res->height0, &bi.src.box);
-    bi.dst.resource = c->scaled;
-    bi.dst.format = c->scaled->format;
+    bi.dst.resource = scaled;
+    bi.dst.format = scaled->format;
     u_box_2d(dx, dy, sw, sh, &bi.dst.box);
     bi.mask = PIPE_MASK_RGBA;
     /* scaled by the GPU's 3D engine as it copies (EtnaRender's present,
@@ -1552,7 +1553,8 @@ static struct pipe_resource *etna_in_step(v3dm_context *c, struct pipe_context *
     bi.filter = sw % res->width0 == 0 && sh % res->height0 == 0
                 ? PIPE_TEX_FILTER_NEAREST : PIPE_TEX_FILTER_LINEAR;
     pipe->blit(pipe, &bi);
-    return c->scaled;
+    return scaled;
+#undef scaled
 }
 
 static int etna_present(v3dm_context *c, const int *rects, unsigned n,
@@ -1609,7 +1611,7 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
         if (v && v[0] == '0' && !scaled)
             dx = dy = 0;
         if ((dx || dy || scaled) && n <= 256) {
-            struct pipe_resource *in = etna_in_step(c, pipe, res, dx, dy, scaled ? width : res->width0,
+            struct pipe_resource *in = etna_in_step(&c->scaled, pipe, res, dx, dy, scaled ? width : res->width0,
                                                     scaled ? height : res->height0);
             static int moved[256 * 6];
             if (!in && scaled)
@@ -1806,6 +1808,203 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                 c->fb->show ? "in a swap" : c->fb->rotated ? "newest finished" : "the frame", n,
                 compute ? ", on the compute engine (V3DM$PresentCompute)" :
                 request == DRM_IOCTL_RISCOS_PRESENT_SCALED ? ", scaled by the present" : "");
+    return 0;
+}
+
+/* ---- the present of a picture the program drew itself (v3dm_presenter) ----
+
+   EGL_KHR_lock_surface's window surfaces (and any picture in the
+   program's memory) shown by the GPU's present, with no GL context: the
+   picture is copied into a GPU buffer in rows (the CPU's one copy, where
+   plotting it would be the CPU's copy too), then the GPU scales it to the
+   size it's shown at and the driver copies it into the screen
+   (V3DRender, EtnaRender). From GPU library version 12 (20.3.5-29). */
+struct v3dm_presenter {
+    struct pipe_context *pipe;
+    struct pipe_resource *src;          /* the last picture, in rows */
+    struct pipe_resource *buf;          /* V3D: scaled, in UIF tiles; etnaviv: in step, scaled */
+};
+
+v3dm_presenter *v3dm_presenter_create(void)
+{
+    v3dm_presenter *pr;
+    if (!v3dm_init() || dev.kind == KIND_VC4)
+        return NULL;                    /* (VC4Render has no present) */
+    pr = CALLOC_STRUCT(v3dm_presenter);
+    if (!pr)
+        return NULL;
+    pr->pipe = dev.screen->context_create(dev.screen, NULL, 0);
+    if (!pr->pipe) {
+        FREE(pr);
+        return NULL;
+    }
+    return pr;
+}
+
+void v3dm_presenter_destroy(v3dm_presenter *pr)
+{
+    if (!pr)
+        return;
+    pr->pipe->flush(pr->pipe, NULL, 0);
+    pipe_resource_reference(&pr->src, NULL);
+    pipe_resource_reference(&pr->buf, NULL);
+    pr->pipe->destroy(pr->pipe);
+    FREE(pr);
+}
+
+/* the picture (top row first) into pr->src, made or remade at this size */
+static int presenter_upload(v3dm_presenter *pr, const void *pixels, int row_bytes,
+                            unsigned w, unsigned h, unsigned fourcc)
+{
+    enum pipe_format f = fourcc == DRM_FORMAT_XRGB8888 || fourcc == DRM_FORMAT_ARGB8888
+                         ? PIPE_FORMAT_B8G8R8X8_UNORM : PIPE_FORMAT_R8G8B8X8_UNORM;
+    struct pipe_box box;
+    if (!pr->src || pr->src->width0 != w || pr->src->height0 != h || pr->src->format != f) {
+        struct pipe_resource t;
+        pipe_resource_reference(&pr->src, NULL);
+        memset(&t, 0, sizeof t);
+        t.target = PIPE_TEXTURE_2D;
+        t.format = f;
+        t.width0 = w;
+        t.height0 = h;
+        t.depth0 = 1;
+        t.array_size = 1;
+        t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR;
+        pr->src = dev.screen->resource_create(dev.screen, &t);
+        if (!pr->src)
+            return -ENOMEM;
+    }
+    u_box_2d(0, 0, w, h, &box);
+    pr->pipe->texture_subdata(pr->pipe, pr->src, 0, PIPE_MAP_WRITE | PIPE_MAP_DISCARD_WHOLE_RESOURCE,
+                              &box, pixels, (unsigned) row_bytes, 0);
+    return 0;
+}
+
+/* pr->src (or a GPU copy of it) presented into rects (6 ints each), at
+   sw x sh (0: its own size); n 0: only whether a present would be taken.
+   0, or -errno (ENOTTY: not offered; plotted) */
+int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
+                        unsigned width, unsigned height, unsigned fourcc,
+                        const int *rects, unsigned n, unsigned sw, unsigned sh)
+{
+    struct drm_riscos_present p;
+    struct pipe_resource *res;
+    unsigned done = 0;
+    int scaled;
+    if (!pr)
+        return -ENOTTY;
+    if (!n) {                           /* would one be taken? (the screen) */
+        memset(&p, 0, sizeof p);
+        if (dev.kind == KIND_ETNAVIV)
+            return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p) ? -errno : 0;
+        return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p) ? -errno : 0;
+    }
+    if (pixels && presenter_upload(pr, pixels, row_bytes, width, height, fourcc))
+        return -ENOMEM;
+    if (!pr->src)
+        return -ENOENT;                 /* (a redraw before any picture) */
+    if (!sw || !sh)
+        sw = pr->src->width0, sh = pr->src->height0;
+    scaled = sw != pr->src->width0 || sh != pr->src->height0;
+    if (sw > 8192 || sh > 8192)
+        return -EINVAL;
+    if (dev.kind == KIND_ETNAVIV) {
+        /* in step with the screen and scaled by the GPU (etna_in_step),
+           then EtnaRender's present, as a GL frame's */
+        int ox = rects[0] - rects[4], oy = rects[1] - rects[5];
+        unsigned dx = (unsigned) ox & 15u, dy = (unsigned) oy & 3u, i;
+        static int moved[DRM_RISCOS_PRESENT_MAX_RECTS * 6];
+        struct v3dm_etna_src es;
+        if (n > DRM_RISCOS_PRESENT_MAX_RECTS)
+            n = DRM_RISCOS_PRESENT_MAX_RECTS;
+        res = etna_in_step(&pr->buf, pr->pipe, pr->src, dx, dy, sw, sh);
+        if (!res)
+            return -ENOMEM;
+        for (i = 0; i < n * 6; i++)
+            moved[i] = rects[i] + (i % 6 == 4 ? (int) dx : i % 6 == 5 ? (int) dy : 0);
+        v3dm_etna_resolve(pr->pipe, res);
+        pr->pipe->flush(pr->pipe, NULL, 0);
+        memset(&p, 0, sizeof p);
+        p.format = present_fourcc(res->format);
+        p.width = res->width0;
+        p.height = res->height0;
+        if (v3dm_etna_source(res, &es) || !p.format)
+            return -EINVAL;
+        if (es.bgra_in_memory)
+            p.format = p.format == DRM_FORMAT_ABGR8888 ? DRM_FORMAT_ARGB8888 :
+                       p.format == DRM_FORMAT_XBGR8888 ? DRM_FORMAT_XRGB8888 :
+                       p.format == DRM_FORMAT_ARGB8888 ? DRM_FORMAT_ABGR8888 :
+                       p.format == DRM_FORMAT_XRGB8888 ? DRM_FORMAT_XBGR8888 : 0;
+        if (!p.format)
+            return -EINVAL;
+        p.handle = es.handle;
+        p.flags = es.flags;
+        p.uif_height_or_stride = es.stride;
+        p.pad = es.padded_height;
+        p.rect_count = n;
+        p.rects = (uintptr_t) moved;
+        if (drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p))
+            return -errno;
+        if (v3dm_etna_wait(dev.screen, p.out_sync))
+            return -EIO;
+        if (dev.trace)
+            fprintf(stderr, "v3dm: presented the program's picture %ux%u on etnaviv%s, %u rectangles\n",
+                    pr->src->width0, pr->src->height0, scaled ? ", scaled by the GPU" : "", n);
+        return 0;
+    }
+    /* V3D: the picture in rows presented as it is, or scaled by the GPU
+       into a buffer in UIF tiles of the size it's shown at */
+    res = pr->src;
+    if (scaled) {
+        struct pipe_blit_info bi;
+        if (!pr->buf || pr->buf->width0 != sw || pr->buf->height0 != sh || pr->buf->format != res->format) {
+            struct pipe_resource t;
+            pipe_resource_reference(&pr->buf, NULL);
+            memset(&t, 0, sizeof t);
+            t.target = PIPE_TEXTURE_2D;
+            t.format = res->format;
+            t.width0 = sw;
+            t.height0 = sh;
+            t.depth0 = 1;
+            t.array_size = 1;
+            t.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+            pr->buf = dev.screen->resource_create(dev.screen, &t);
+            if (!pr->buf)
+                return -ENOMEM;
+        }
+        memset(&bi, 0, sizeof bi);
+        bi.src.resource = res;
+        bi.src.format = res->format;
+        u_box_2d(0, 0, res->width0, res->height0, &bi.src.box);
+        bi.dst.resource = pr->buf;
+        bi.dst.format = pr->buf->format;
+        u_box_2d(0, 0, sw, sh, &bi.dst.box);
+        bi.mask = PIPE_MASK_RGBA;
+        bi.filter = sw % res->width0 == 0 && sh % res->height0 == 0
+                    ? PIPE_TEX_FILTER_NEAREST : PIPE_TEX_FILTER_LINEAR;
+        pr->pipe->blit(pr->pipe, &bi);
+        res = pr->buf;
+    }
+    pr->pipe->flush(pr->pipe, NULL, 0);
+    memset(&p, 0, sizeof p);
+    if (present_source(&p, res))
+        return -EINVAL;
+    if (!dev.present_sync && drmSyncobjCreate(dev.fd, 0, &dev.present_sync))
+        return -errno;
+    p.out_sync = dev.present_sync;
+    while (done < n) {
+        unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
+        p.rect_count = k;
+        p.rects = (uintptr_t) (rects + 6 * done);
+        if (drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p))
+            return done ? -EIO : -errno;
+        done += k;
+    }
+    if (drmSyncobjWait(dev.fd, &dev.present_sync, 1, INT64_MAX, 0, NULL))
+        return -EIO;
+    if (dev.trace)
+        fprintf(stderr, "v3dm: presented the program's picture %ux%u%s, %u rectangles\n",
+                pr->src->width0, pr->src->height0, scaled ? ", scaled by the GPU" : "", n);
     return 0;
 }
 

@@ -482,9 +482,9 @@ static void r3dw_collect(egl_surface *s, const int *block, const screen_info *sc
            with it), shown scale times its size */
         ox = block[1] - block[5] + s->wa_x;
         oy = block[4] - block[6] + s->wa_y;
-        if (s->scale > 1) {
-            r3dw_pres.shown_w = s->w * s->scale;
-            r3dw_pres.shown_h = s->h * s->scale;
+        if (is_scaled(s)) {
+            r3dw_pres.shown_w = fixed_shown_w(s);
+            r3dw_pres.shown_h = fixed_shown_h(s);
         }
     } else if (is_scaled(s)) {          /* filling the visible area */
         r3dw_pres.shown_w = (block[3] - block[1]) >> scr->xeig;
@@ -508,6 +508,46 @@ static void r3dw_collect(egl_surface *s, const int *block, const screen_info *sc
     r3dw_pres.os[r3dw_pres.n++] = *clip;
 }
 
+/* A lockable window surface the program writes itself (EGL_KHR_lock_surface,
+   no context bound to it: ReelEGL, say) shown by the GPU's present of its
+   picture, scaled by the GPU to the size it's shown at, instead of plotted
+   (GPU library version 12, from 20.3.5-29), where RISC3D's driver offers a
+   present; asked at its first swap on a screen mode. EGL$NoLockPresent:
+   plotted, to compare. */
+#define R3DW_FOURCC_XBGR8888 0x34324258u
+#define R3DW_FOURCC_XRGB8888 0x34325258u
+static int r3dw_lock_present_wanted(egl_surface *s, const screen_info *scr)
+{
+    int r;
+    if (getenv("EGL$NoLockPresent") || !r3dw_present_setting())
+        return 0;
+    if (s->kind != SURF_WINDOW || s->handle <= 0 || !s->ever_locked || s->bound ||
+        (s->fixed && !r3dw_alone(s)) || s->dmx || s->banks || s->direct || s->ovl_shown ||
+        (s->ovl_want == 1 && r3dw_overlay_possible(s)) || s->r3d_ovl == R3O_ON ||
+        !s->sprite || !s->pixels || s->cfg->layout == LAYOUT_565)
+        return 0;
+    if (s->r3d_pres_no == r3dw_mode_key(scr) || !r3d_in_program())
+        return 0;
+    r = r3d_present_pixels(NULL, 0, 1, 1, 0, NULL, 0, 0, 0);
+    if (r != 0 && r != -EBUSY)
+        s->r3d_pres_no = r3dw_mode_key(scr);    /* not asked again until the mode changes */
+    return r == 0;
+}
+
+/* n rectangles (6 ints each) of s presented: its GL frame, or its picture */
+static int r3dw_present_rects(egl_surface *s, const int *px, int n, int shown_w, int shown_h)
+{
+    int r;
+    if (!s->r3d_lpres)
+        return r3d_present_scaled(px, n, shown_w, shown_h);
+    r = r3d_present_pixels(s->r3d_lpres_new ? s->pixels : NULL, s->stride * 4, s->w, s->h,
+                           s->cfg->layout == LAYOUT_TRGB ? R3DW_FOURCC_XRGB8888 : R3DW_FOURCC_XBGR8888,
+                           px, n, shown_w, shown_h);
+    if (r == 0)
+        s->r3d_lpres_new = 0;
+    return r;
+}
+
 /* the rectangles collected: copied by the GPU, or (refused, or the
    surface's context isn't current here) its frame plotted there */
 static void r3dw_present_collected(egl_display *d)
@@ -521,8 +561,8 @@ static void r3dw_present_collected(egl_display *d)
     if (!n)
         return;
     r3dw_pres.n = 0;
-    r = c && c->r3d && c->draw == s
-        ? r3d_present_scaled(r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h) : -ENOENT;
+    r = s->r3d_lpres || (c && c->r3d && c->draw == s)
+        ? r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h) : -ENOENT;
     if (r == 0) {
         est.gpu_shown++;
         /* (EGL$OverlayStatus said "plotted" for such windows, which was
@@ -540,9 +580,10 @@ static void r3dw_present_collected(egl_display *d)
         s->r3d_pres_drop = 1;           /* plotted from the next frame (api.c's swap) */
     }
     /* plot it instead: the frame read back into its sprite, if its
-       context is here (otherwise the sprite as it is), then the same
-       area updated as plot_loop does it */
-    if (r != -ENOENT)
+       context is here (otherwise the sprite as it is: a picture the
+       program writes is there already), then the same area updated as
+       plot_loop does it */
+    if (r != -ENOENT && !s->r3d_lpres)
         r3dw_frame_into(s, 0);
     all = r3dw_pres.os[0];
     for (i = 1; i < n; i++) {
@@ -575,7 +616,7 @@ static int r3dw_present_now(egl_surface *s, const int *block, const screen_info 
     int n, r;
     if (!s->r3d_pres)
         return 0;
-    if (!c || !c->r3d || c->draw != s)
+    if (!s->r3d_lpres && (!c || !c->r3d || c->draw != s))
         return 0;                       /* (the sprite is plotted as it is) */
     if (s->fixed) {
         os_rect f = fixed_rect(s, block, scr);
@@ -593,7 +634,7 @@ static int r3dw_present_now(egl_surface *s, const int *block, const screen_info 
     r3dw_pres.n = 0;
     if (!n)
         return 1;
-    r = r3d_present_scaled(r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h);
+    r = r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h);
     if (r == 0) {
         est.gpu_shown++;
         return 1;
@@ -603,7 +644,8 @@ static int r3dw_present_now(egl_surface *s, const int *block, const screen_info 
         s->r3d_pres_no = r3dw_mode_key(scr);
         s->r3d_pres_drop = 1;           /* plotted from the next frame */
     }
-    r3dw_frame_into(s, 0);
+    if (!s->r3d_lpres)
+        r3dw_frame_into(s, 0);
     return 0;
 }
 
@@ -641,6 +683,11 @@ static void r3dw_present_vsync(egl_surface *s)
    being drawn into its sprite; on another screen mode, it's asked again */
 static void r3dw_present_end_swap(egl_surface *s, const screen_info *scr)
 {
+    if (s->r3d_lpres) {                 /* (a picture the program writes: no context to place) */
+        if (s->r3d_pres_drop)
+            s->r3d_pres_drop = s->r3d_pres = s->r3d_lpres = 0;
+        return;
+    }
     if (s->r3d_pres_drop) {
         s->r3d_pres_drop = 0;
         s->r3d_pres = 0;
@@ -656,6 +703,8 @@ static void r3dw_present_end_swap(egl_surface *s, const screen_info *scr)
 
 static void r3dw_place(egl_surface *s)
 {
+    if (s && s->r3d_lpres)              /* a context draws it now: its frames, not the picture */
+        s->r3d_lpres = s->r3d_pres = 0;
     if (!r3d_in_program())
         return;
     if (s && r3dw_present_wanted(s) && r3d_draw_tiled(1, s->w, s->h)) {

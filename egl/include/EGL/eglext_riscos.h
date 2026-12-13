@@ -106,7 +106,14 @@ extern "C" {
 /* Render size of a visible-area window surface or the full screen,
    scaled to fill the window or screen when shown (EGL_RISCOS_overlay,
    below): creation attributes (both or neither), eglSurfaceAttrib (0 =
-   follow the window again) and eglQuerySurface. */
+   follow the window again) and eglQuerySurface. From riscos-mesa
+   20.3.5-29 also for a work area surface (creation only, not with
+   EGL_WINDOW_SCALE_RISCOS): the surface is the render size, and
+   EGL_WORK_AREA_WIDTH/HEIGHT_RISCOS are the size it's shown at in the
+   work area, any scale (stretched by the GPU's present where there is
+   one, otherwise by the CPU's plot). A program writing its pictures
+   itself (EGL_KHR_lock_surface) can then convert at the picture's own
+   size and leave the scaling to EGL. */
 #define EGL_RENDER_WIDTH_RISCOS         0x3FF7
 #define EGL_RENDER_HEIGHT_RISCOS        0x3FF8
 

@@ -68,6 +68,13 @@ int r3d_present(const int *rects, int n);
    size it's shown at; the rectangles' source offsets are in that); 0 x 0:
    r3d_present. ENOTTY: the GPU library is older than version 8 */
 int r3d_present_scaled(const int *rects, int n, int width, int height);
+/* A picture in the program's memory (fourcc XBGR8888 or XRGB8888, rows
+   row_bytes apart, top first) presented by the GPU with no context
+   current (GPU library version 12): pixels NULL shows the last one again;
+   sw x sh the size it's shown at (0: its own); n 0 only asks. 0, or a
+   negative errno: ENOTTY when there's no such present */
+int r3d_present_pixels(const void *pixels, int row_bytes, int width, int height, unsigned fourcc,
+                       const int *rects, int n, int sw, int sh);
 /* the end of the current context's frame (eglSwapBuffers): its depth and
    stencil, undefined after a swap, aren't stored (GPU library version 8;
    nothing otherwise) */

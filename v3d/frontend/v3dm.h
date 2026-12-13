@@ -87,6 +87,17 @@ int v3dm_overlay(v3dm_context *c, const void *rgba, int width, int height, int s
 void *v3dm_fence_create(v3dm_context *c);
 int v3dm_fence_wait(void *fence, unsigned long long timeout_ns);
 void v3dm_fence_destroy(void *fence);
+/* A picture in the program's memory (an EGL_KHR_lock_surface window
+   surface's) presented by the GPU, with no GL context: fourcc XBGR8888
+   (bytes R,G,B,X) or XRGB8888 (B,G,R,X); pixels NULL: the last one again
+   (a redraw); sw x sh the size it's shown at (0: its own); n 0: only
+   whether a present would be taken. 0 or -errno (ENOTTY: not offered) */
+typedef struct v3dm_presenter v3dm_presenter;
+v3dm_presenter *v3dm_presenter_create(void);
+void v3dm_presenter_destroy(v3dm_presenter *pr);
+int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
+                        unsigned width, unsigned height, unsigned fourcc,
+                        const int *rects, unsigned n, unsigned sw, unsigned sh);
 int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height);
 /* c's frame (c current), finished, as R,G,B,A bytes: rows row_bytes

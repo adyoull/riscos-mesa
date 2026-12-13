@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 11
+#define RISCOS_MESA_GPU_VERSION 12
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -129,6 +129,17 @@ struct riscos_mesa_gpu {
        just ask) passed first. Any thread, any context or none. */
     int (*fence_wait)(void *fence, unsigned long long timeout_ns);
     void (*fence_destroy)(void *fence);
+    /* (version 12) a picture in the program's memory (fourcc XBGR8888:
+       bytes R,G,B,X; or XRGB8888) presented by the GPU, with no GL
+       context: presenter_create (NULL: no present on this GPU), then
+       present_pixels into rects (6 ints each, as present's), shown at
+       sw x sh (0: its own size); pixels NULL: the last picture again;
+       n 0: only whether it would be taken. 0 or a negative errno
+       (ENOTTY: not offered) */
+    void *(*presenter_create)(void);
+    void (*presenter_destroy)(void *presenter);
+    int (*present_pixels)(void *presenter, const void *pixels, int row_bytes, int width, int height,
+                          unsigned fourcc, const int *rects, int n, int sw, int sh);
 };
 
 /* the library's one exported name */

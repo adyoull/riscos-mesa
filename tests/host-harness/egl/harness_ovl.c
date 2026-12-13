@@ -417,8 +417,19 @@ void test_overlay(EGLDisplay d)
         fake_open_window(0x5004, 100, 100, 500, 420, 0, 0);
         CHECK(eglCreateWindowSurface(dpy, cfg, 0x5004, r1) == EGL_NO_SURFACE &&
               eglGetError() == EGL_BAD_ATTRIBUTE, "render width without height refused");
-        CHECK(eglCreateWindowSurface(dpy, cfg, 0x5004, rwa) == EGL_NO_SURFACE &&
-              eglGetError() == EGL_BAD_ATTRIBUTE, "render size on a work area surface refused");
+        {
+            /* (20.3.5-29) a work area surface with a render size: the
+               surface is the render size, shown at its work area size */
+            EGLSurface wa = eglCreateWindowSurface(dpy, cfg, 0x5004, rwa);
+            EGLint ww = 0, wh = 0;
+            if (wa != EGL_NO_SURFACE) {
+                eglQuerySurface(dpy, wa, EGL_WIDTH, &ww);
+                eglQuerySurface(dpy, wa, EGL_HEIGHT, &wh);
+                eglDestroySurface(dpy, wa);
+            }
+            CHECK(wa != EGL_NO_SURFACE && ww == 100 && wh == 80,
+                  "render size on a work area surface: the surface is the render size (%d x %d)", ww, wh);
+        }
         s4 = eglCreateWindowSurface(dpy, cfg, 0x5004, rs);
         CHECK(s4 != EGL_NO_SURFACE && eglMakeCurrent(dpy, s4, s4, ctx), "render size surface");
         eglQuerySurface(dpy, s4, EGL_WIDTH, &fw);

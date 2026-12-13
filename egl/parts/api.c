@@ -281,12 +281,23 @@ static EGLSurface create_window_surface(EGLDisplay dpy, EGLConfig config,
             goto bad_attr;
         s->fixed = 1;
     }
-    /* A render size, scaled to the window or screen: visible-area and full
-       screen surfaces only, both sizes given */
+    /* A render size, scaled to the window or screen (visible-area and full
+       screen surfaces), or for a work area surface (from 20.3.5-29) to its
+       work area size, which is then the size it's shown at, any scale (the
+       surface itself being the render size): both sizes given, and not
+       with a window scale */
     if (have_rw || have_rh) {
         if (!have_rw || !have_rh || s->rw < 1 || s->rh < 1 || s->rw > MAX_PBUFFER ||
-            s->rh > MAX_PBUFFER || s->fixed || s->dmx)
+            s->rh > MAX_PBUFFER || s->dmx)
             goto bad_attr;
+        if (s->fixed) {
+            if (s->scale_want != 1)
+                goto bad_attr;
+            s->show_w = s->w;
+            s->show_h = s->h;
+            s->w = s->rw;
+            s->h = s->rh;
+        }
     }
 
     read_screen(&scr);
@@ -1191,6 +1202,14 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
     } else {
         if (is_current && thr()->active)
             glFinish();
+        if (!is_current && s->ever_locked && !s->bound) {
+            /* a picture the program writes: the GPU's present, where offered
+               (parts/risc3d.c), this swap's picture given to the GPU once */
+            if (!s->r3d_pres && r3dw_lock_present_wanted(s, &scr))
+                s->r3d_pres = s->r3d_lpres = 1;
+            if (s->r3d_lpres)
+                s->r3d_lpres_new = 1;
+        }
         r3dw_present_vsync(s);          /* a desktop window: timed to the vsync */
         if (hud) {
             hud_draw_memory(s, &under);
@@ -1198,6 +1217,8 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         }
         present(d, s, &scr, n > 0 ? rects : NULL, n);
         hud_put_back(s, &under);
+        if (s->r3d_lpres)
+            r3dw_present_end_swap(s, &scr);
     }
     est.in_swap = 0;
     est_tick();

@@ -912,6 +912,20 @@ int r3d_gpu_overlay(const void *rgba, int width, int height, int stride, unsigne
     fake_r3d_overlays++;
     return fake_r3d_overlay_ok ? 0 : -1;
 }
+/* GPU library 12: a locked surface's picture presented (off unless a
+   test turns it on) */
+int fake_r3d_pixels_ok, fake_r3d_pixel_presents, fake_r3d_pixel_uploads, fake_r3d_pixel_sw;
+int r3d_present_pixels(const void *pixels, int row_bytes, int width, int height, unsigned fourcc,
+                       const int *rects, int n, int sw, int sh)
+{
+    (void) row_bytes; (void) width; (void) height; (void) fourcc; (void) rects; (void) sh;
+    if (!fake_r3d_pixels_ok) return -ENOTTY;
+    if (n == 0) return 0;
+    if (pixels) fake_r3d_pixel_uploads++;
+    fake_r3d_pixel_presents++;
+    fake_r3d_pixel_sw = sw;
+    return 0;
+}
 int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     int i, x, y;

@@ -198,6 +198,8 @@ int r3d_draw_tiled(int on, int width, int height);
 struct r3d_context *r3d_create_format(int api, int major, int minor, struct r3d_context *share, int colour_bits);
 int r3d_present(const int *rects, int n);
 int r3d_present_scaled(const int *rects, int n, int width, int height);
+int r3d_present_pixels(const void *pixels, int row_bytes, int width, int height, unsigned fourcc,
+                       const int *rects, int n, int sw, int sh);
 void r3d_end_frame(void);
 void r3d_end_frame_shown(int overlap);
 void r3d_swap_end(void);
@@ -239,6 +241,7 @@ typedef struct egl_surface {
     int rw, rh;                 /* EGL_RENDER_WIDTH/HEIGHT_RISCOS: render size, scaled to the window or screen (0 = follow it) */
     int scale_want;             /* EGL_WINDOW_SCALE_RISCOS: 1 to 4, or EGL_DONT_CARE (the desktop's) */
     int scale;                  /* the window scale in use now (1 = pixel for pixel) */
+    int show_w, show_h;         /* a work area surface with a render size: the size it's shown at (else 0) */
     int bank_vsync;             /* vsync counter (OS_Byte 176) at the last bank switch, -1 none */
     int plot_vsync;             /* full screen, one buffer: the vsync counter at the last plot, -1 none */
     void *bank_addr[MAX_BANKS + 1];
@@ -274,6 +277,8 @@ typedef struct egl_surface {
     int r3d_pres_no;            /* the screen (r3dw_mode_key) the present was refused for; 0 none */
     int r3d_pres_drop;          /* refused: go back to plotting at the end of this swap */
     int r3d_pres_ovl_asked;     /* the present asked for once after the overlay was refused */
+    int r3d_lpres;              /* r3d_pres for a picture the program writes (EGL_KHR_lock_surface, no context) */
+    int r3d_lpres_new;          /* this swap's picture not yet given to the GPU */
     /* pbuffer */
     void *mem;
     /* buffer age (EGL_EXT_buffer_age), partial update, locking */
