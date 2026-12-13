@@ -61,11 +61,28 @@ static pthread_mutex_t egl_mutex;
 static egl_thread first_thread; /* if a thread's state can't be allocated */
 
 
+/* Set once the program has started to exit (atexit, registered when EGL
+   is first used): threads still alive are then ended by the C library
+   after the shared libraries may have been finalised, so their key
+   destructors must not call into GL (OpenJDK's JOGL: glFlush through a
+   cleared GOT slot, pc 0, on a JVM thread that still had a context
+   current when System.exit ran). */
+static volatile int egl_exiting;
+
+static void egl_atexit(void)
+{
+    egl_exiting = 1;
+}
+
 /* A thread that ends with contexts current releases them (as
-   eglReleaseThread), so other threads can use them and their surfaces. */
+   eglReleaseThread), so other threads can use them and their surfaces.
+   Not once the program is exiting: nothing will use them, and the GL
+   libraries may already be gone. */
 static void thread_exit(void *p)
 {
     egl_thread *t = (egl_thread *) p;
+    if (egl_exiting)
+        return;
     pthread_mutex_lock(&egl_mutex);
     release_slot(&display, t, 0);
     release_slot(&display, t, 1);
@@ -82,6 +99,7 @@ static void egl_once_init(void)
     pthread_mutex_init(&egl_mutex, &a);
     pthread_mutexattr_destroy(&a);
     pthread_key_create(&thread_key, thread_exit);
+    atexit(egl_atexit);
 }
 
 static pthread_once_t egl_once = PTHREAD_ONCE_INIT;

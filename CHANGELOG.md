@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-29 (in development)
+
+- **A program that exits while another thread still has a context current no longer crashes at the end** (OpenJDK's JOGL: SIGSEGV at pc 0 after `System.exit`, on a JVM thread). EGL releases a thread's contexts when the thread ends, flushing as `EGL_KHR_context_flush_control` asks; but threads still alive when the program exits are ended by the C library after the shared libraries may have been finalised, so that `glFlush` went through a cleared GOT slot. Once the program has started to exit (an `atexit` handler EGL registers when first used), a thread's end no longer calls into GL.
+
 ## 20.3.5-28: the GPU bins one frame while it renders the last, and tests of Mesa's GL thread on a second core
 
 Natively on a Pi 4, the GPU now bins a frame (sorts its triangles into tiles) while it is still rendering the frame before, for programs whose vertex shaders read textures the CPU fills: in 0 A.D.'s fight the two ran together for 68% of the binning time and the frame rate rose about 7%, with the same picture. The rest is off by default, for testing with the Multicore module (MWC): Mesa's GL thread on a second core (`V3DM$GLThread`), GPU waits answered without a request from V3DRender 0.59's published fences (`V3DM$Fences`), presents copied by the GPU's compute engine (`V3DM$PresentCompute`), and a measure of the time spent inside Mesa's GL functions (`V3DM$CallTime`).
