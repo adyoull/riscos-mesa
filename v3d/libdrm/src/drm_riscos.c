@@ -504,6 +504,21 @@ static void stats_fences(void);
 
 static const char *request_name(unsigned long request)
 {
+    /* (etnaviv's requests have the same numbers as v3d's: named as
+       etnaviv's on its GPU, from 20.3.5-29test19) */
+    if (!strcmp(device.name, "etnaviv"))
+        switch (request & 0xffff) {
+        case 0x6440: return "GET_PARAM";
+        case 0x6442: return "GEM_NEW";
+        case 0x6443: return "GEM_INFO";
+        case 0x6444: return "CPU_PREP";
+        case 0x6445: return "CPU_FINI";
+        case 0x6446: return "GEM_SUBMIT";
+        case 0x6447: return "WAIT_FENCE";
+        case 0x6448: return "USERPTR";
+        case 0x6449: return "GEM_WAIT";
+        default: break;
+        }
     switch (request & 0xffff) {
     case 0x6440: return "SUBMIT_CL";
     case 0x6441: return "WAIT_BO";
