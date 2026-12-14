@@ -203,6 +203,44 @@ static int import_memory(struct drm_riscos_import_memory *im)
     return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_IMPORT_MEMORY, im);
 }
 
+/* etnaviv (from 20.3.5-29test22): the program's memory given to the GPU
+   with GEM_USERPTR (EtnaRender 0.15), as Linux's etnaviv offers for the
+   same, as a linear resource: the pixel engine draws into a tiled buffer
+   of Mesa's own and resolves it into the memory when the frame is
+   flushed. The memory is cached by the processor: see v3dm_etna_sync.
+   NULL (dev.error says why) if it couldn't be. */
+static struct pipe_resource *etna_userptr_resource(const struct pipe_resource *t, void *pixels, int row_bytes,
+                                                   size_t size)
+{
+    struct drm_etnaviv_gem_userptr up;
+    struct pipe_resource *r;
+    uintptr_t missing = 0;
+    if (!drm_riscos_memory_present(pixels, size, &missing)) {
+        snprintf(dev.error, sizeof dev.error, "the memory at %08x has no page behind it", (unsigned) missing);
+        return NULL;
+    }
+    memset(&up, 0, sizeof up);
+    up.user_ptr = (uintptr_t) pixels;
+    up.user_size = size;
+    up.flags = ETNA_USERPTR_READ | ETNA_USERPTR_WRITE;
+    if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_USERPTR, &up)) {
+        snprintf(dev.error, sizeof dev.error, "EtnaRender wouldn't map the memory (%d; GEM_USERPTR is in 0.15 or later)",
+                 errno);
+        return NULL;
+    }
+    if (v3dm_etna_import(dev.screen, up.handle, (uint32_t) size)) {
+        close_handle(up.handle);
+        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the mapped memory");
+        return NULL;
+    }
+    r = from_handle(t, up.handle, (unsigned) row_bytes);
+    v3dm_etna_import_done();            /* (the resource holds it now, or it's closed) */
+    if (!r)
+        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the mapped memory as a %ux%u buffer",
+                 t->width0, t->height0);
+    return r;
+}
+
 static struct pipe_resource *colour_resource(struct v3dm_buffer *b, const struct pipe_resource *t)
 {
     struct pipe_resource *r;
@@ -224,6 +262,18 @@ static struct pipe_resource *colour_resource(struct v3dm_buffer *b, const struct
             close_handle(im.handle);
         }
         b->target = NULL;               /* drawn into a buffer of its own, and copied */
+    }
+    if (!dev.tiled && b->target && dev.kind == KIND_ETNAVIV && !dev.no_import &&
+        !((uintptr_t) b->target & 4095) && !(b->target_row_bytes & 15)) {
+        /* (from 29test23) the caller's memory, drawn into by the GPU (its
+           resolve engine copies each frame there at the flush), instead of
+           a buffer of the GPU's read back by the CPU every frame */
+        r = etna_userptr_resource(t, b->target, b->target_row_bytes,
+                                  (b->target_row_bytes * t->height0 + 4095) & ~4095u);
+        if (r)
+            return r;
+        if (dev.trace)
+            fprintf(stderr, "v3dm: etnaviv: not drawn into %p (%s): read back\n", b->target, dev.error);
     }
     if (dev.kind != KIND_V3D)
         b->target = NULL;               /* (no imported memory: read back) */
@@ -424,35 +474,10 @@ static bool image_fence_finish(struct pipe_screen *screen, struct pipe_context *
    cleaned out before the GPU first reads it. */
 static v3dm_image *image_make_etna(const struct pipe_resource *t, void *pixels, int row_bytes, size_t size)
 {
-    struct drm_etnaviv_gem_userptr up;
-    struct pipe_resource *r;
-    uintptr_t missing = 0;
-    if (!drm_riscos_memory_present(pixels, size, &missing)) {
-        snprintf(dev.error, sizeof dev.error, "the memory at %08x has no page behind it", (unsigned) missing);
+    struct pipe_resource *r = etna_userptr_resource(t, pixels, row_bytes, size);
+    if (!r)
         return NULL;
-    }
-    memset(&up, 0, sizeof up);
-    up.user_ptr = (uintptr_t) pixels;
-    up.user_size = size;
-    up.flags = ETNA_USERPTR_READ | ETNA_USERPTR_WRITE;
-    if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_USERPTR, &up)) {
-        snprintf(dev.error, sizeof dev.error, "EtnaRender wouldn't map the memory (%d; GEM_USERPTR is in 0.15 or later)",
-                 errno);
-        return NULL;
-    }
-    if (v3dm_etna_import(dev.screen, up.handle, (uint32_t) size)) {
-        close_handle(up.handle);
-        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the mapped memory");
-        return NULL;
-    }
-    r = from_handle(t, up.handle, (unsigned) row_bytes);
-    v3dm_etna_import_done();            /* (the resource holds it now, or it's closed) */
-    if (!r) {
-        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the mapped memory as a %ux%u image",
-                 t->width0, t->height0);
-        return NULL;
-    }
-    v3dm_etna_sync(r, 0);               /* the program's writes cleaned out of the cache */
+    v3dm_etna_sync(r, 0, 1);            /* the program's writes cleaned out of the cache */
     return image_add(r);
 }
 
@@ -539,7 +564,7 @@ void v3dm_images_for_cpu(void)
         return;
     simple_mtx_lock(&images_lock);
     for (m = images; m; m = m->next)
-        v3dm_etna_sync(m->res, 1);
+        v3dm_etna_sync(m->res, 1, 0);
     simple_mtx_unlock(&images_lock);
 }
 
@@ -569,7 +594,7 @@ static bool get_egl_image(struct pipe_frontend_screen *fscreen, void *image, str
         ;
     if (m) {
         if (dev.kind == KIND_ETNAVIV)   /* (the program's writes reach the GPU: see image_make_etna) */
-            v3dm_etna_sync(m->res, 0);
+            v3dm_etna_sync(m->res, 0, 1);
         pipe_resource_reference(&out->texture, m->res);
         out->format = m->res->format;
         out->level = 0;
@@ -1056,6 +1081,10 @@ static int fb_finish(v3dm_context *c, struct v3dm_buffer *b)
         return -1;
     if (dev.trace)
         fprintf(stderr, "v3dm: finish frame %p (into %p)\n", (void *) b, b->target);
+    if (dev.kind == KIND_ETNAVIV && b->target)
+        v3dm_etna_sync(res, 0, 0);      /* (the program's own writes cleaned out of the cache before
+                                           the GPU's copy of this frame lands there; the map below
+                                           drops the cache's copy: CPU_PREP for reading) */
     st_context_flush(c->st, 0, NULL, NULL, NULL);
     u_box_2d(0, 0, 1, 1, &box);
     if (!pipe->texture_map(pipe, res, 0, PIPE_MAP_READ, &box, &t))

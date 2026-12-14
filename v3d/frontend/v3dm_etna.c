@@ -94,14 +94,14 @@ void v3dm_etna_import_done(void)
    program reads what the GPU drew) or for the GPU (the program's writes
    cleaned out of the processor's cache), as Linux's etnaviv does for user
    memory, with CPU_PREP and CPU_FINI */
-void v3dm_etna_sync(struct pipe_resource *res, int for_read)
+void v3dm_etna_sync(struct pipe_resource *res, int for_read, int changed)
 {
     struct etna_resource *rsc = etna_resource(res);
     if (!rsc || !rsc->bo)
         return;
     if (!etna_bo_cpu_prep(rsc->bo, for_read ? DRM_ETNA_PREP_READ : DRM_ETNA_PREP_WRITE))
         etna_bo_cpu_fini(rsc->bo);
-    if (!for_read)                      /* (the program may have written it: newer than Mesa's copies) */
+    if (!for_read && changed)           /* (the program may have written it: newer than Mesa's copies) */
         etna_resource_level_mark_changed(&rsc->levels[0]);
 }
 
