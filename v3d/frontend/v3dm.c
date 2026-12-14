@@ -1523,19 +1523,35 @@ static struct pipe_resource *etna_in_step(struct pipe_resource **bufp, struct pi
         t.depth0 = 1;
         t.array_size = 1;
         t.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
-        /* plain 4x4 tiles (not the GC2000's split or supertiled layouts):
-           EtnaRender 0.12 resolves those straight to the screen, without
-           its staging copy. Mesa draws into a split buffer of its own and
-           resolves into this one at flush_resource, as the GC2000's pixel
-           engine needs (V3DM$EtnaInStepLayout 0: Mesa's choice, to compare) */
+        /* a layout EtnaRender resolves straight to the screen, without its
+           staging copy. On a GPU with two pixel pipes (the GC2000): split
+           4x4 tiles (from 20.3.5-29test18), which the pixel engine draws
+           into itself and EtnaRender 0.14 resolves directly (flags 0x500),
+           so Mesa doesn't draw into a render buffer of its own and copy
+           that into the buffer presented at flush_resource: one
+           full-picture pass less. Otherwise (and on the GC2000 before,
+           where Mesa refuses the plain modifier for a two-pipe pixel
+           engine and resource_create gave plain 4x4 tiles with a split
+           render buffer) plain 4x4 tiles, which EtnaRender 0.12 resolves
+           directly. V3DM$EtnaInStepLayout: tiled, as before 29test18 (for
+           EtnaRender 0.12 and 0.13, which take a split source through
+           their staging copy); 0, Mesa's choice, to compare */
         {
             const char *v = getenv("V3DM$EtnaInStepLayout");
-            uint64_t mod = DRM_FORMAT_MOD_VIVANTE_TILED;
-            if (!(v && v[0] == '0') && dev.screen->resource_create_with_modifiers)
-                scaled = dev.screen->resource_create_with_modifiers(dev.screen, &t, &mod, 1);
+            uint64_t mod[2] = { DRM_FORMAT_MOD_VIVANTE_SPLIT_TILED, DRM_FORMAT_MOD_VIVANTE_TILED };
+            int plain = v && (v[0] == 't' || v[0] == 'T');
+            if (!(v && v[0] == '0') && dev.screen->resource_create_with_modifiers) {
+                if (!plain)
+                    scaled = dev.screen->resource_create_with_modifiers(dev.screen, &t, &mod[0], 1);
+                if (!scaled)            /* (one pixel pipe: no split layout) */
+                    scaled = dev.screen->resource_create_with_modifiers(dev.screen, &t, &mod[1], 1);
+            }
+            if (!scaled)
+                scaled = dev.screen->resource_create(dev.screen, &t);
+            if (dev.trace && scaled)
+                fprintf(stderr, "v3dm: etnaviv in-step buffer %ux%u, %s\n", w, h,
+                        v3dm_etna_layout_name(scaled));
         }
-        if (!scaled)
-            scaled = dev.screen->resource_create(dev.screen, &t);
         if (!scaled)
             return NULL;
     }

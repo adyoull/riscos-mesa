@@ -67,6 +67,19 @@ int v3dm_etna_source(struct pipe_resource *res, struct v3dm_etna_src *s)
     return s->offset ? -EINVAL : 0;     /* (EtnaRender reads the frame from the BO's start) */
 }
 
+/* res's layout, for V3DM$Trace */
+const char *v3dm_etna_layout_name(struct pipe_resource *res)
+{
+    switch (etna_resource(res)->layout) {
+    case ETNA_LAYOUT_LINEAR:           return "linear";
+    case ETNA_LAYOUT_TILED:            return "4x4 tiled";
+    case ETNA_LAYOUT_SUPER_TILED:      return "supertiled";
+    case ETNA_LAYOUT_MULTI_TILED:      return "split 4x4 tiled";
+    case ETNA_LAYOUT_MULTI_SUPERTILED: return "split supertiled";
+    default:                           return "another layout";
+    }
+}
+
 /* the present's fence ended (0: done, else a negative errno) */
 int v3dm_etna_wait(struct pipe_screen *screen, uint32_t fence)
 {

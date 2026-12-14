@@ -25,6 +25,7 @@ struct v3dm_etna_src {
 
 void v3dm_etna_resolve(struct pipe_context *pipe, struct pipe_resource *res);
 int v3dm_etna_source(struct pipe_resource *res, struct v3dm_etna_src *s);
+const char *v3dm_etna_layout_name(struct pipe_resource *res);
 int v3dm_etna_wait(struct pipe_screen *screen, uint32_t fence);
 
 #endif
