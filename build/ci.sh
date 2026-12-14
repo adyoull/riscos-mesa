@@ -41,18 +41,19 @@ if [ -n "${CI_FORCE_TOOLS:-}" ] || ! command -v meson >/dev/null || ! python3 -c
   chmod +x "$T/ci-bin/meson"
   export PYTHONPATH="$T${PYTHONPATH:+:$PYTHONPATH}" PATH="$T/ci-bin:$PATH"
 fi
-# The GPU library (build-v3d.sh, Mesa 26.x) needs meson 1.4 or later and
-# PyYAML: a second meson, in its own directory, run as MESON (unless MESON
+# The GPU library (build-v3d.sh, Mesa 26.x) needs meson 1.4 or later,
+# PyYAML and (etnaviv's hardware database, src/etnaviv/hwdb) pycparser 2.20
+# or later: a second meson, in its own directory, run as MESON (unless MESON
 # is set already)
-MESON_V3D_V=1.6.1 PYYAML_V=6.0.3 PACKAGING_V=26.3
+MESON_V3D_V=1.6.1 PYYAML_V=6.0.3 PACKAGING_V=26.3 PYCPARSER_V=2.22
 if [ -z "${MESON:-}" ]; then
   T3=$T/v3d
-  if [ ! -f "$T3/.done-$MESON_V3D_V-$PYYAML_V" ]; then
+  if [ ! -f "$T3/.done-$MESON_V3D_V-$PYYAML_V-$PYCPARSER_V" ]; then
     rm -rf "$T3"
     pip3 install --quiet --disable-pip-version-check --break-system-packages --target "$T3" \
       "meson==$MESON_V3D_V" "PyYAML==$PYYAML_V" "packaging==$PACKAGING_V" \
-      "Mako==$MAKO_V" "MarkupSafe==$MARKUPSAFE_V"
-    touch "$T3/.done-$MESON_V3D_V-$PYYAML_V"
+      "Mako==$MAKO_V" "MarkupSafe==$MARKUPSAFE_V" "pycparser==$PYCPARSER_V"
+    touch "$T3/.done-$MESON_V3D_V-$PYYAML_V-$PYCPARSER_V"
   fi
   mkdir -p "$T/ci-bin"
   printf '#!/bin/sh\nPYTHONPATH="%s${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m mesonbuild.mesonmain "$@"\n' "$T3" \
