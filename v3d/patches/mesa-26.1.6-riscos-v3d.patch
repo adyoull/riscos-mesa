@@ -2904,6 +2904,308 @@ diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
  struct etna_bo *etna_bo_ref(struct etna_bo *bo);
  void etna_bo_del(struct etna_bo *bo);
  int etna_bo_get_name(struct etna_bo *bo, uint32_t *name);
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/etnaviv/etnaviv_context.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_context.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_context.c
+@@ -25,6 +25,7 @@
+  *    Christian Gmeiner <christian.gmeiner@gmail.com>
+  */
+ 
++#include <stdlib.h>
+ #include "etnaviv_context.h"
+ 
+ #include "etnaviv_blend.h"
+@@ -334,6 +335,7 @@
+    ctx->dirty_sampler_views = ~0L;
+    ctx->prev_active_samplers = ~0L;
+    ctx->needs_gpu_state_reset = false;
++   ctx->riscos_uniform_count[0] = ctx->riscos_uniform_count[1] = -1;
+    ctx->alpha_coverage_dither_emitted = false;
+ }
+ 
+@@ -726,6 +728,8 @@
+    pctx = &ctx->base;
+    pctx->priv = ctx;
+    pctx->screen = pscreen;
++   ctx->riscos_uniforms_all = getenv("V3DM$EtnaUniformsAll") != NULL;
++   ctx->riscos_uniform_count[0] = ctx->riscos_uniform_count[1] = -1;
+    pctx->stream_uploader = u_upload_create_default(pctx);
+    if (!pctx->stream_uploader)
+       goto fail;
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etnaviv/etnaviv_emit.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_emit.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_emit.c
+@@ -24,6 +24,7 @@
+  *    Wladimir J. van der Laan <laanwj@gmail.com>
+  */
+ 
++#include <string.h>
+ #include "etnaviv_emit.h"
+ 
+ #include "etnaviv_blend.h"
+@@ -238,6 +239,40 @@
+  * state blocks under the context into one device register state. Parts of
+  * this state that are changed since last call (dirty) will be uploaded as
+  * state changes in the command buffer. */
++
++/* RISC OS (riscos-mesa): a stage's new uniform values worked out into
++ * riscos_uniform_new; returns 1 if they differ from those last written in
++ * this command stream (or those aren't known), 0 if they're the same, -1
++ * if they can't be worked out here (a buffer's address: write as before) */
++static int
++riscos_uniforms_differ(struct etna_context *ctx, int stage,
++                       const struct etna_shader_variant *sobj,
++                       struct pipe_constant_buffer *cb)
++{
++   uint32_t n = sobj->uniforms.count;
++   if (ctx->riscos_uniforms_all ||
++       !etna_uniforms_values(ctx, sobj, cb, ctx->riscos_uniform_new[stage]))
++      return -1;
++   return ctx->riscos_uniform_count[stage] != (int)n ||
++          memcmp(ctx->riscos_uniform_new[stage], ctx->riscos_uniforms[stage], n * 4) != 0;
++}
++
++/* ...and written (diff -1: as before), remembered as the stage's last */
++static void
++riscos_uniforms_write(struct etna_context *ctx, int stage, int diff,
++                      const struct etna_shader_variant *sobj,
++                      struct pipe_constant_buffer *cb)
++{
++   if (diff < 0) {
++      etna_uniforms_write(ctx, sobj, cb);
++      ctx->riscos_uniform_count[stage] = -1;
++      return;
++   }
++   etna_uniforms_write_values(ctx, sobj, ctx->riscos_uniform_new[stage]);
++   memcpy(ctx->riscos_uniforms[stage], ctx->riscos_uniform_new[stage], sobj->uniforms.count * 4);
++   ctx->riscos_uniform_count[stage] = sobj->uniforms.count;
++}
++
+ void
+ etna_emit_state(struct etna_context *ctx)
+ {
+@@ -253,6 +288,23 @@
+ 
+    uint32_t dirty = ctx->dirty;
+ 
++   /* RISC OS (riscos-mesa): uniforms that changed in name only (a draw with
++    * the same values as the last: Mesa marks them changed whenever a
++    * glUniform is called) are neither written again nor stalled for.
++    * Worked out per stage when no new shader is loaded; with a new shader
++    * all are written, as upstream. */
++   int riscos_vs_diff = -1, riscos_fs_diff = -1;
++   if ((dirty & ETNA_DIRTY_CONSTBUF) && !(dirty & ETNA_DIRTY_SHADER)) {
++      riscos_vs_diff = riscos_uniforms_differ(ctx, 0, ctx->shader.vs,
++                                              ctx->constant_buffer[MESA_SHADER_VERTEX].cb);
++      riscos_fs_diff = riscos_uniforms_differ(ctx, 1, ctx->shader.fs,
++                                              ctx->constant_buffer[MESA_SHADER_FRAGMENT].cb);
++      if (riscos_vs_diff == 0 && riscos_fs_diff == 0) {
++         dirty &= ~ETNA_DIRTY_CONSTBUF;
++         ctx->dirty &= ~ETNA_DIRTY_CONSTBUF;
++      }
++   }
++
+    /* Pre-processing: see what caches we need to flush before making state changes. */
+    uint32_t to_flush = 0, to_flush_separate = 0;
+    bool stall_before_flush = false;
+@@ -794,12 +846,18 @@
+       if (need_steering)
+          etna_set_state(stream, VIVS_SH_CONTROL, 0x0);
+ 
+-      etna_uniforms_write(ctx, ctx->shader.vs, ctx->constant_buffer[MESA_SHADER_VERTEX].cb);
++      riscos_uniforms_write(ctx, 0,
++                            riscos_uniforms_differ(ctx, 0, ctx->shader.vs,
++                                                   ctx->constant_buffer[MESA_SHADER_VERTEX].cb) < 0 ? -1 : 1,
++                            ctx->shader.vs, ctx->constant_buffer[MESA_SHADER_VERTEX].cb);
+ 
+       if (need_steering)
+          etna_set_state(stream, VIVS_SH_CONTROL, VIVS_SH_CONTROL_PS_UNIFORM);
+ 
+-      etna_uniforms_write(ctx, ctx->shader.fs, ctx->constant_buffer[MESA_SHADER_FRAGMENT].cb);
++      riscos_uniforms_write(ctx, 1,
++                            riscos_uniforms_differ(ctx, 1, ctx->shader.fs,
++                                                   ctx->constant_buffer[MESA_SHADER_FRAGMENT].cb) < 0 ? -1 : 1,
++                            ctx->shader.fs, ctx->constant_buffer[MESA_SHADER_FRAGMENT].cb);
+ 
+       if (screen->info->halti >= 5) {
+          /* HALTI5 needs to be prompted to pre-fetch shaders */
+@@ -809,15 +867,25 @@
+       }
+    } else {
+       if (dirty & (ETNA_DIRTY_CONSTBUF | ctx->shader.vs->uniforms_dirty_bits)) {
+-         if (need_steering)
+-            etna_set_state(stream, VIVS_SH_CONTROL, 0x0);
+-         etna_uniforms_write(ctx, ctx->shader.vs, ctx->constant_buffer[MESA_SHADER_VERTEX].cb);
++         /* (riscos-mesa: worked out above for a uniforms change; for a
++          * sampler change, now) */
++         int diff = (dirty & ETNA_DIRTY_CONSTBUF) ? riscos_vs_diff :
++            riscos_uniforms_differ(ctx, 0, ctx->shader.vs, ctx->constant_buffer[MESA_SHADER_VERTEX].cb);
++         if (diff != 0) {
++            if (need_steering)
++               etna_set_state(stream, VIVS_SH_CONTROL, 0x0);
++            riscos_uniforms_write(ctx, 0, diff, ctx->shader.vs, ctx->constant_buffer[MESA_SHADER_VERTEX].cb);
++         }
+       }
+ 
+       if (dirty & (ETNA_DIRTY_CONSTBUF | ctx->shader.fs->uniforms_dirty_bits)) {
+-         if (need_steering)
+-            etna_set_state(stream, VIVS_SH_CONTROL, VIVS_SH_CONTROL_PS_UNIFORM);
+-         etna_uniforms_write(ctx, ctx->shader.fs, ctx->constant_buffer[MESA_SHADER_FRAGMENT].cb);
++         int diff = (dirty & ETNA_DIRTY_CONSTBUF) ? riscos_fs_diff :
++            riscos_uniforms_differ(ctx, 1, ctx->shader.fs, ctx->constant_buffer[MESA_SHADER_FRAGMENT].cb);
++         if (diff != 0) {
++            if (need_steering)
++               etna_set_state(stream, VIVS_SH_CONTROL, VIVS_SH_CONTROL_PS_UNIFORM);
++            riscos_uniforms_write(ctx, 1, diff, ctx->shader.fs, ctx->constant_buffer[MESA_SHADER_FRAGMENT].cb);
++         }
+       }
+    }
+ /**** End of state update ****/
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.h b/src/gallium/drivers/etnaviv/etnaviv_uniforms.h
+--- a/src/gallium/drivers/etnaviv/etnaviv_uniforms.h
++++ b/src/gallium/drivers/etnaviv/etnaviv_uniforms.h
+@@ -27,6 +27,7 @@
+ #ifndef ETNAVIV_UNIFORMS_H_
+ #define ETNAVIV_UNIFORMS_H_
+ 
++#include <stdbool.h>
+ #include <stdint.h>
+ 
+ struct etna_context;
+@@ -41,4 +42,17 @@
+ void
+ etna_set_shader_uniforms_dirty_flags(struct etna_shader_variant *sobj);
+ 
++/* RISC OS (riscos-mesa): sobj's uniform values, as etna_uniforms_write
++ * would write them, into vals; false if one is a buffer's address (then
++ * etna_uniforms_write). etna_uniforms_write_values writes them. */
++bool
++etna_uniforms_values(const struct etna_context *ctx,
++                     const struct etna_shader_variant *sobj,
++                     struct pipe_constant_buffer *cb, uint32_t *vals);
++
++void
++etna_uniforms_write_values(const struct etna_context *ctx,
++                           const struct etna_shader_variant *sobj,
++                           const uint32_t *vals);
++
+ #endif /* ETNAVIV_UNIFORMS_H_ */
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.c b/src/gallium/drivers/etnaviv/etnaviv_uniforms.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_uniforms.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_uniforms.c
+@@ -198,6 +198,76 @@
+       etna_cmd_stream_emit(stream, 0);
+ }
+ 
++bool
++etna_uniforms_values(const struct etna_context *ctx,
++                     const struct etna_shader_variant *sobj,
++                     struct pipe_constant_buffer *cb, uint32_t *vals)
++{
++   const struct etna_shader_uniform_info *uinfo = &sobj->uniforms;
++   bool frag = (sobj == ctx->shader.fs);
++
++   if (uinfo->count > 2048)
++      return false;
++
++   for (uint32_t i = 0; i < uinfo->count; i++) {
++      uint32_t val = uinfo->data[i];
++
++      switch (uinfo->contents[i]) {
++      case ETNA_UNIFORM_CONSTANT:
++         vals[i] = val;
++         break;
++      case ETNA_UNIFORM_UNIFORM:
++         vals[i] = ((uint32_t*) cb->user_buffer)[val];
++         break;
++      case ETNA_UNIFORM_TEXRECT_SCALE_X:
++      case ETNA_UNIFORM_TEXRECT_SCALE_Y:
++         vals[i] = get_texrect_scale(ctx, frag, uinfo->contents[i], val);
++         break;
++      case ETNA_UNIFORM_TEXTURE_WIDTH:
++      case ETNA_UNIFORM_TEXTURE_HEIGHT:
++      case ETNA_UNIFORM_TEXTURE_DEPTH:
++         vals[i] = get_texture_size(ctx, frag, uinfo->contents[i], val);
++         break;
++      case ETNA_UNIFORM_SAMPLER_LOD_MIN:
++      case ETNA_UNIFORM_SAMPLER_LOD_MAX:
++      case ETNA_UNIFORM_SAMPLER_LOD_BIAS:
++         vals[i] = get_sampler_lod(ctx, frag, uinfo->contents[i], val);
++         break;
++      case ETNA_UNIFORM_UBO_ADDR:
++         return false;
++      case ETNA_UNIFORM_UNUSED:
++         vals[i] = 0;
++         break;
++      }
++   }
++   return true;
++}
++
++void
++etna_uniforms_write_values(const struct etna_context *ctx,
++                           const struct etna_shader_variant *sobj,
++                           const uint32_t *vals)
++{
++   struct etna_screen *screen = ctx->screen;
++   struct etna_cmd_stream *stream = ctx->stream;
++   const struct etna_shader_uniform_info *uinfo = &sobj->uniforms;
++   bool frag = (sobj == ctx->shader.fs);
++   uint32_t base = frag ? screen->specs.ps_uniforms_offset : screen->specs.vs_uniforms_offset;
++
++   if (screen->specs.has_unified_uniforms && frag)
++      base += ctx->shader.vs->uniforms.count * 4;
++
++   if (!uinfo->count)
++      return;
++
++   etna_cmd_stream_reserve(stream, align(uinfo->count + 1, 2));
++   etna_emit_load_state(stream, base >> 2, uinfo->count, 0);
++   for (uint32_t i = 0; i < uinfo->count; i++)
++      etna_cmd_stream_emit(stream, vals[i]);
++   if ((uinfo->count % 2) == 0)
++      etna_cmd_stream_emit(stream, 0);
++}
++
+ void
+ etna_set_shader_uniforms_dirty_flags(struct etna_shader_variant *sobj)
+ {
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.h b/src/gallium/drivers/etnaviv/etnaviv_context.h
+--- a/src/gallium/drivers/etnaviv/etnaviv_context.h
++++ b/src/gallium/drivers/etnaviv/etnaviv_context.h
+@@ -259,6 +259,16 @@
+     * pipe_blit_info has no driver-private field to carry this through. */
+    bool blit_rb_swap;
+    bool needs_gpu_state_reset;
++
++   /* RISC OS (riscos-mesa): each stage's uniforms (0 vertex, 1 fragment)
++    * as last written into this command stream, so a draw whose uniforms
++    * are the same isn't given them (and the FE/PE stall before them)
++    * again; count -1: not known. riscos_uniforms_all: V3DM$EtnaUniformsAll,
++    * every change written as upstream does, to compare. */
++   int riscos_uniform_count[2];
++   bool riscos_uniforms_all;
++   uint32_t riscos_uniforms[2][2048];
++   uint32_t riscos_uniform_new[2][2048];
+    bool alpha_coverage_dither_emitted;
+ 
+    /* conditional rendering */
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_state.c b/src/gallium/drivers/etnaviv/etnaviv_state.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_state.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_state.c
+@@ -100,7 +100,11 @@
+ 
+    assert(index != 0 || cb->user_buffer != NULL);
+ 
+-   if (!cb->buffer) {
++   /* RISC OS (riscos-mesa): a GPU without uniform buffers (halti < 2: the
++    * GC2000) reads the uniforms from the command stream, written from
++    * user_buffer: not copied into a buffer (and the shader cache flushed)
++    * at every change */
++   if (!cb->buffer && (ctx->screen->info->halti >= 2 || ctx->riscos_uniforms_all)) {
+       struct pipe_constant_buffer *cb = &so->cb[index];
+       u_upload_data_ref(pctx->const_uploader, 0, cb->buffer_size, 16, cb->user_buffer, &cb->buffer_offset, &cb->buffer);
+       ctx->dirty |= ETNA_DIRTY_SHADER_CACHES;
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
