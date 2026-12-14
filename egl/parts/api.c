@@ -1176,9 +1176,19 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
             if (im && r3d_gpu_overlay(im->rgba, im->width, im->height, im->stride, im->serial, x, y) == 0)
                 hud = 0;                /* (on the GPU's frame) */
         }
-        if (s->r3d_pres)
-            r3d_end_frame_shown(n_given == 0 && !s->age_queried && s->swap_behavior != EGL_BUFFER_PRESERVED);
-        else
+        if (s->r3d_pres) {
+            /* overlapped only while the program is drawing frame after
+               frame (the swap before was under 100 ms ago): a frame drawn
+               after a pause (Octave's figure, redrawn when a button is
+               clicked) is shown by its own swap, not left until the next
+               one (from 20.3.5-29test19; they showed the frame before) */
+            unsigned now = monotonic_cs();
+            int animating = s->swapped && now - s->swap_cs < 10;
+            s->swap_cs = now;
+            s->swapped = 1;
+            r3d_end_frame_shown(animating && n_given == 0 && !s->age_queried &&
+                                s->swap_behavior != EGL_BUFFER_PRESERVED);
+        } else
             r3d_end_frame();
         plane = r3dw_overlay_frame(d, c, s, &scr);
         if (plane <= 0) {

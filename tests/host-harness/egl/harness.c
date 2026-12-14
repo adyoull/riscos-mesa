@@ -1051,6 +1051,22 @@ static void test_risc3d_present(void)
         eglSwapBuffers(dpy, ws);
         CHECK(fake_r3d_overlap_asked == ov, "EGL_BUFFER_PRESERVED: no overlap");
         eglSurfaceAttrib(dpy, ws, EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED);
+        {
+            /* a frame drawn after a pause (Octave: a button redraws a
+               figure) is shown by its own swap: no overlap; frame after
+               frame again: overlap */
+            long long keep = fake_time_us;
+            fake_time_us = 50000000;
+            eglSwapBuffers(dpy, ws);
+            fake_time_us += 500000;     /* half a second later */
+            ov = fake_r3d_overlap_asked;
+            eglSwapBuffers(dpy, ws);
+            CHECK(fake_r3d_overlap_asked == ov, "a swap after a pause: no overlap (the new frame shown at once)");
+            fake_time_us += 20000;
+            eglSwapBuffers(dpy, ws);
+            CHECK(fake_r3d_overlap_asked == ov + 1, "the next swap 20 ms later: overlap allowed again");
+            fake_time_us = keep;
+        }
     }
 
     /* damage: only that part, with its offset in the frame */

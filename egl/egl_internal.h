@@ -284,6 +284,8 @@ typedef struct egl_surface {
     /* buffer age (EGL_EXT_buffer_age), partial update, locking */
     int swaps;                  /* swaps since this buffer was (re)made */
     int age_queried;            /* since the last swap */
+    unsigned swap_cs;           /* monotonic time of its last presented swap */
+    int swapped;                /* swap_cs is set */
     int n_damage;               /* eglSetDamageRegionKHR for this frame: -1 none */
     EGLint damage[MAX_DAMAGE * 4];
     int locked;                 /* EGL_KHR_lock_surface */
