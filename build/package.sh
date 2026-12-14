@@ -57,6 +57,25 @@ if [ -d "$STAGE/ports" ]; then
   ( cd "$TMP" && python3 "$HERE/tools/mkrozip.py" "$HERE/dist/riscos-mesa-ports-$V.zip" riscos-mesa-ports )
   rm -rf "$TMP"
 fi
+# A !MesaLibs copy marked with this release (from 20.3.5-29): a VERSION
+# file, and MesaLibs$Version set by its !Boot and !Run, so programs can
+# tell which !MesaLibs they have (Octave: its workarounds for 28 and
+# older). V is the release (20.3.5-29) or a test build (20.3.5-29test21).
+stamp_mesalibs() {
+  echo "riscos-mesa $V" > "$1/VERSION,fff"
+  for f in '!Boot,feb' '!Run,feb'; do
+    python3 - "$1/$f" "$V" <<'PYEOF'
+import sys
+p, v = sys.argv[1], sys.argv[2]
+s = open(p, newline='').read()
+a = 'Set MesaLibs$Path <MesaLibs$Dir>.lib.\n'
+if a in s and 'MesaLibs$Version' not in s:
+    s = s.replace(a, a + 'Set MesaLibs$Version ' + v + '\n', 1)
+open(p, 'w', newline='').write(s)
+PYEOF
+  done
+}
+
 # Mixed programs (build-shared.sh), if made: the test programs linked
 # against !MesaLibs, and !MesaLibs on its own for users
 # -> dist/riscos-mesa-tests-mixed-VERSION.zip, dist/riscos-mesa-MesaLibs-VERSION.zip
@@ -64,12 +83,14 @@ if [ -d "$STAGE/tests-mixed" ]; then
   TMP=$(mktemp -d)
   cp -a "$STAGE/tests-mixed" "$TMP/riscos-mesa-tests-mixed"
   cp "$HERE/LICENCES.txt" "$TMP/riscos-mesa-tests-mixed/Licences,fff"
+  [ -d "$TMP/riscos-mesa-tests-mixed/!MesaLibs" ] && stamp_mesalibs "$TMP/riscos-mesa-tests-mixed/!MesaLibs"
   rm -f "$HERE/dist/riscos-mesa-tests-mixed-$V.zip"
   ( cd "$TMP" && python3 "$HERE/tools/mkrozip.py" "$HERE/dist/riscos-mesa-tests-mixed-$V.zip" riscos-mesa-tests-mixed )
   rm -rf "$TMP"
   TMP=$(mktemp -d)
   cp -a "$STAGE/shared/!MesaLibs" "$TMP/"
   cp "$HERE/LICENCES.txt" "$TMP/!MesaLibs/Licences,fff"
+  stamp_mesalibs "$TMP/!MesaLibs"
   rm -f "$HERE/dist/riscos-mesa-MesaLibs-$V.zip"
   ( cd "$TMP" && python3 "$HERE/tools/mkrozip.py" "$HERE/dist/riscos-mesa-MesaLibs-$V.zip" '!MesaLibs' )
   rm -rf "$TMP"
@@ -108,6 +129,7 @@ if [ -d "$STAGE/shared/lib" ]; then
   cp -P "$STAGE/shared/lib/"* "$K/lib/shared/"
   cp -a "$STAGE/shared/!MesaLibs" "$K/riscos/"
   cp "$HERE/LICENCES.txt" "$K/riscos/!MesaLibs/Licences,fff"   # (as in the MesaLibs zip: ports copy this one)
+  stamp_mesalibs "$K/riscos/!MesaLibs"
 fi
 mkdir -p "$K/docs/porting"
 cp "$HERE/docs/EGL-GUIDE.md" "$K/docs/"
