@@ -1020,6 +1020,21 @@ static void test_risc3d_present(void)
     clear(0, 0, 1);
     eglSwapBuffers(dpy, ws);
     CHECK(fake_r3d_swaps == swaps && fake_r3d_presents == pres + 1, "swap: presented, nothing read back");
+    {
+        /* one context for two windows (Octave's figures): moving to the
+           other reads the presented one's last frame into its sprite, for
+           the Wimp's redraws of it; coming back doesn't */
+        EGLSurface w3;
+        fake_open_window(0x3101, 600, 300, 800, 460, 0, 0);   /* (the slot test_risc3d_plane used) */
+        w3 = eglCreateWindowSurface(dpy, cfg, 0x3101, NULL);
+        swaps = fake_r3d_swaps;
+        eglMakeCurrent(dpy, w3, w3, r);
+        CHECK(fake_r3d_swaps == swaps + 1, "one context, another window: the presented one's frame read into its sprite");
+        swaps = fake_r3d_swaps;
+        eglMakeCurrent(dpy, ws, ws, r);
+        CHECK(fake_r3d_swaps == swaps, "back again from a window never swapped: nothing read");
+        eglDestroySurface(dpy, w3);
+    }
     CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "the frame on screen");
     CHECK(l[0] == 100 && l[1] == 250 && l[2] == 100 && l[3] == 80 && l[4] == 0 && l[5] == 0,
           "one rectangle: the visible area in pixels from the top left (%d,%d %dx%d from %d,%d)",
