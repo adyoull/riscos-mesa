@@ -9,9 +9,10 @@ Titanium. Not on the Pi 1 or Zero (ARMv6).
 
 **Where RISC3D has a GPU driver, the same programs draw on the GPU** (up
 to OpenGL ES 3.1, and OpenGL 3.1 under RISC OS on Linux): on a Raspberry
-Pi 4 running RISC OS 5 through the V3DRender module and riscos-mesa's GPU
-library, `libMesaGPU` (Mesa 26.1.6's v3d driver), and under RISC OS on
-Linux through Linux's own driver. See [The GPU](#the-gpu).
+Pi 4 running RISC OS 5 through the V3DRender module, on an i.MX6 (ARMX6)
+through EtnaRender, both with riscos-mesa's GPU library, `libMesaGPU`
+(Mesa 26.1.6's v3d, vc4 and etnaviv drivers), and under RISC OS on Linux
+through Linux's own driver. See [The GPU](#the-gpu).
 
 **Tested on a Raspberry Pi 4 (RISC OS 5).** EGL in desktop windows and
 full screen, OpenGL ES 1.1 and 2.0, SDL2, freeglut, the Raspberry Pi
@@ -77,6 +78,12 @@ Mesa's vc4 and etnaviv drivers for VC4Render and EtnaRender.
 fight about 7% faster), and adds test switches, off by default, for
 Mesa's GL thread on a second core with the Multicore module and for GPU
 waits answered from V3DRender 0.59's published fences.
+20.3.5-29 has the i.MX6's Vivante GPU (the GPU library's etnaviv, Mesa
+26.1.6, with EtnaRender)
+put each frame on the screen itself, drawn straight in the layout
+EtnaRender shows, with lit geometry right, cached read-back, fewer
+uniform uploads and `EGL_RISCOS_image_memory`; on every GPU, pictures a
+program writes itself are scaled and shown by the GPU's present.
 
 ## The GPU
 
@@ -87,13 +94,17 @@ and riscos-mesa's EGL and OSMesa draw with whatever it has:
 
 | Where | RISC3D's driver | Who draws |
 |---|---|---|
-| Raspberry Pi 4, 400 or CM4, RISC OS 5 | V3DRender ([riscos-v3drender](https://github.com/adyoull/riscos-v3drender), 0.15 or later) | the GPU, through the program's GPU library, `libMesaGPU` |
+| Raspberry Pi 4, 400 or CM4, RISC OS 5 | V3DRender ([riscos-v3drender](https://github.com/adyoull/riscos-v3drender), 0.15 or later) | the GPU, through the program's GPU library, `libMesaGPU` (Mesa 26.1.6's v3d) |
+| i.MX6 (ARMX6, Vivante GC2000), RISC OS 5 | EtnaRender (0.06 or later; 0.17 recommended) | the GPU, through `libMesaGPU` (Mesa 26.1.6's etnaviv) |
 | RISC OS on Linux (Pi 4, Pi 5...) | Linux3D | the GPU, through Linux's own Mesa |
 | anywhere else, or no !RISC3D | none | riscos-mesa's software renderer, as always |
 
-- **On native RISC OS the GPU's driver runs inside the program**: Mesa
-  26.1.6's v3d driver, as the GPU library. It sits beside Mesa 20.3.5 with
-  its names hidden, and sends its work to V3DRender through RISC3D.
+- **On native RISC OS the GPU's driver runs inside the program**: every
+  RISC3D driver goes through the GPU library, `libMesaGPU`, Mesa 26.1.6
+  (its v3d driver for V3DRender, vc4 for VC4Render, etnaviv for
+  EtnaRender). Mesa 20.3.5, `libOSMesa`, is the software renderer only.
+  The GPU library sits beside it with its names hidden, and sends its
+  work to the driver module through RISC3D.
 - **A program carries it by linking it once:** `-lMesaGPU` after
   `-lOSMesa` for a mixed program (`libMesaGPU.so.1` is in !MesaLibs), or
   `-Wl,-u,riscos_mesa_gpu -lMesaGPU` for a static one (about 15 MB). It
@@ -184,7 +195,7 @@ and `tests/glestest.c` (OpenGL ES) are complete programs.
 | `libopenal.a` | OpenAL Soft 1.19.1: OpenAL 1.1 with the EFX effects and positioned (3D) sources, mixed in software and played through SDL's sound driver (so it mixes with other programs) | `-lopenal -lSDL2 -lEGL -lOSMesa -lstdc++ -lz -lm` |
 | `libglut.a` | freeglut 3.8.0 with a native RISC OS back end: Wimp windows and subwindows, Wimp menus, full screen and game mode, keyboard (with key releases), mouse, wheel. `libfreeglut-gles.a` is the OpenGL ES build (`-DFREEGLUT_GLES`) | `-lglut -lGLU -lEGL -lOSMesa -lstdc++ -lz -lm` |
 | `libbcm_host.a` | DispmanX compatibility, a porting aid for Raspberry Pi 1–3 Khronos code. Empty `libGLESv2`, `libGLESv1_CM`, `libvcos` and `libvchiq_arm` come with it so Pi link lines work | `-lbcm_host -lEGL -lOSMesa -lstdc++ -lz -lm` |
-| `libMesaGPU.a` | The GPU library: Mesa 26.1.6's v3d driver for a Pi 4's GPU on native RISC OS, used when RISC3D has V3DRender loaded (see [The GPU](#the-gpu)), never otherwise. About 15 MB | add `-Wl,-u,riscos_mesa_gpu -lMesaGPU` after `-lOSMesa` |
+| `libMesaGPU.a` | The GPU library: Mesa 26.1.6's v3d, vc4 and etnaviv drivers for a Pi 4's GPU (and the i.MX6's Vivante) on native RISC OS, used when RISC3D has V3DRender (or VC4Render, EtnaRender) loaded (see [The GPU](#the-gpu)), never otherwise. About 15 MB | add `-Wl,-u,riscos_mesa_gpu -lMesaGPU` after `-lOSMesa` |
 
 **Shared libraries** (a test, from 20.3.5-19): the devkit's `lib/shared`
 has every library above except `libbcm_host` as a RISC OS shared library

@@ -4,7 +4,28 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
-## 20.3.5-29 (in development)
+## 20.3.5-29: the i.MX6's Vivante GPU (etnaviv) presented by the GPU, and GPU presents for more of what programs show
+
+This release is mostly for the i.MX6 (ARMX6) and its Vivante GC2000, driven by EtnaRender and the GPU library `libMesaGPU`, Mesa 26.1.6's etnaviv driver. Every RISC3D driver (V3DRender, VC4Render, EtnaRender) goes through libMesaGPU (Mesa 26.1.6); Mesa 20.3.5 (libOSMesa) is the software renderer only. In this release:
+- the GPU now puts each frame on the screen, drawn straight into the layout EtnaRender shows, instead of the CPU reading it back and plotting it;
+- lit geometry is no longer drawn white;
+- pictures read back come from cached memory, about 6 times faster;
+- uniforms that haven't changed aren't sent again;
+- `EGL_RISCOS_image_memory` works there.
+
+0 A.D.'s battle on the ARMX6 spends about 8 ms a frame handing work to EtnaRender 0.17, down from 19–20.
+
+On every GPU:
+- pictures a program writes itself (`EGL_KHR_lock_surface`) and programs that ask for an overlay where there isn't one are scaled and shown by the GPU's present;
+- a GL window shows the frame just drawn after a pause;
+- several GL windows on one context keep their pictures;
+- `!MesaLibs` says its version (`MesaLibs$Version`);
+- SDL takes files dropped on a program (David Sharp).
+
+What you need: as for 20.3.5-28 (RISC3D 0.05 or later and V3DRender 0.31 or later on the Pi). On the i.MX6: EtnaRender 0.06 or later for the GPU's present, 0.14 or later to show the split-tiled frame without a staging copy, 0.15 or later for `EGL_RISCOS_image_memory`, and 0.17 for the cheaper submits. RISC3D 0.16's GPU calls are used where they're there, and the module's 'R' ioctls otherwise. Install `!MesaLibs` whole: 29's libEGL needs 29's libOSMesa.
+
+Known: glbench on the ARMX6 takes about 11 ms a frame where it took 6 ms with an earlier test build; the cause hasn't been found.
+
 
 - **On the i.MX6, `EGL_RISCOS_image_memory` works: the GPU draws into (or reads) the program's own memory** (from 29test22; it was listed there but always refused, `EGL_BAD_ALLOC`, as it used V3DRender's import). The memory is given to the GPU with `GEM_USERPTR` (EtnaRender 0.15 or later), as Linux's etnaviv does: the pixel engine draws into a tiled buffer of Mesa's and resolves it into the memory when the frame is flushed. The processor caches the memory, so its cached copy is dropped after `glFinish` or a fence's wait, and the program's own writes are cleaned out of the cache when the image is made and at each `glEGLImageTarget...` call. With an older EtnaRender it's refused as before.
 - **On the i.MX6, uniforms cost less** (from 29test26; Mesa's etnaviv, GPUs without uniform buffers such as the GC2000): a draw whose uniforms have the same values as those last written to the GPU isn't given them again, nor stalled for (the GC2000 stalls its front end until the pixel engine is idle before loading uniforms), each stage on its own (a change to the vertex shader's uniforms no longer writes the fragment shader's); and the uniforms aren't copied into a GPU buffer at every change, nor the shader cache flushed, as GPUs without uniform buffers read them from the command stream. `V3DM$EtnaUniformsAll` writes them as before, to compare.
