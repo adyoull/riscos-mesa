@@ -751,6 +751,8 @@ int v3dm_init(void)
     dev.no_cached = dev.tiled || getenv("V3DM$Uncached") != NULL;
     dev.no_import = dev.tiled || getenv("V3DM$NoImport") != NULL;
     dev.trace = getenv("V3DM$Trace") != NULL;
+    if (dev.kind == KIND_ETNAVIV && getenv("V3DM$DrawTime"))
+        v3dm_etna_draw_time(1);         /* (etnaviv's draw_vbo timed in parts) */
     dev.keep_depth = getenv("V3DM$KeepDepth") != NULL;
     dev.late_flush = getenv("V3DM$LateFlush") != NULL;
     {
@@ -2200,6 +2202,8 @@ void v3dm_end_frame(v3dm_context *c)
     struct pipe_context *pipe;
     if (!c || !c->fb)
         return;
+    if (dev.kind == KIND_ETNAVIV)
+        v3dm_etna_draw_time(0);
     gt_finish(c);
     c->gs_started = 0;
     pipe_resource_reference(&c->gs_q[0], NULL);
@@ -2256,6 +2260,8 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
         v3dm_end_frame(c);
         return;
     }
+    if (dev.kind == KIND_ETNAVIV)
+        v3dm_etna_draw_time(0);         /* (v3dm_end_frame's, for a frame not overlapped) */
     if (!b->other) {
         struct pipe_resource t = *b->textures[b->main];
         pipe_reference_init(&t.reference, 1);

@@ -126,3 +126,55 @@ int v3dm_etna_wait(struct pipe_screen *screen, uint32_t fence)
         return 0;
     return etna_pipe_wait_ns(es->pipe, fence, 5000000000ull) ? -EIO : 0;
 }
+
+/* V3DM$DrawTime (from 20.3.5-29test23): Mesa's etnaviv times one draw in
+   16 in parts (riscos-mesa's patch, etnaviv_context.c); a line every 5 s
+   on stderr with the average of each part, per draw and per frame */
+struct etna_riscos_draw_time {
+    int on;
+    unsigned long n, sampled;
+    unsigned long long ns[6];
+};
+extern struct etna_riscos_draw_time etna_riscos_draw_time;
+unsigned long long drm_riscos_now_ns(void);
+
+void v3dm_etna_draw_time(int start)
+{
+    static unsigned long long since;
+    static unsigned frames;
+    struct etna_riscos_draw_time *d = &etna_riscos_draw_time;
+    unsigned long long now;
+    double s, per, f;
+    unsigned i;
+    static const char *const part[6] = { "shaders", "derived state", "resources", "state emit", "draw", "after" };
+    if (start) {
+        d->on = 1;
+        return;
+    }
+    if (!d->on)
+        return;
+    now = drm_riscos_now_ns();
+    if (!since) {
+        since = now;
+        memset(d->ns, 0, sizeof d->ns);
+        d->n = d->sampled = 0;
+        return;
+    }
+    frames++;
+    if (now - since < 5000000000ull)
+        return;
+    s = (now - since) / 1e9;
+    f = frames ? frames : 1;
+    fprintf(stderr, "V3DM$DrawTime: %.1f s, %u frames, %lu draws (%.0f a frame); etnaviv's draw_vbo, us a draw:",
+            s, frames, d->n, d->n / f);
+    for (i = 0, per = 0; i < 6; i++) {
+        double us = d->sampled ? d->ns[i] / 1e3 / d->sampled : 0;
+        per += us;
+        fprintf(stderr, " %s %.1f;", part[i], us);
+    }
+    fprintf(stderr, " all %.1f us, %.1f ms a frame\n", per, per * d->n / f / 1e3);
+    since = now;
+    frames = 0;
+    memset(d->ns, 0, sizeof d->ns);
+    d->n = d->sampled = 0;
+}

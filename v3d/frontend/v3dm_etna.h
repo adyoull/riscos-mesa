@@ -29,6 +29,7 @@ const char *v3dm_etna_layout_name(struct pipe_resource *res);
 int v3dm_etna_import(struct pipe_screen *screen, uint32_t handle, uint32_t size);
 void v3dm_etna_import_done(void);
 void v3dm_etna_sync(struct pipe_resource *res, int for_read, int changed);
+void v3dm_etna_draw_time(int start);
 int v3dm_etna_wait(struct pipe_screen *screen, uint32_t fence);
 
 #endif

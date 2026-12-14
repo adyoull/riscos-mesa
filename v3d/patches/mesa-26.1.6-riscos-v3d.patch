@@ -2904,6 +2904,89 @@ diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
  struct etna_bo *etna_bo_ref(struct etna_bo *bo);
  void etna_bo_del(struct etna_bo *bo);
  int etna_bo_get_name(struct etna_bo *bo, uint32_t *name);
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/etnaviv/etnaviv_context.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_context.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_context.c
+@@ -337,6 +337,21 @@
+    ctx->alpha_coverage_dither_emitted = false;
+ }
+ 
++#if defined(__riscos__)
++/* RISC OS (riscos-mesa, V3DM$DrawTime): one draw in 16 timed in parts,
++   read and reset by riscos-mesa's frontend every 5 s */
++unsigned long long drm_riscos_now_ns(void);
++struct etna_riscos_draw_time {
++   int on;
++   unsigned long n, sampled;
++   unsigned long long ns[6];      /* shaders, derived state, resource marking, state emit, draw, after */
++} etna_riscos_draw_time;
++#define ETNA_RISCOS_MARK(k) do { if (rdt) { unsigned long long t_ = drm_riscos_now_ns(); \
++      etna_riscos_draw_time.ns[k] += t_ - rdt_t; rdt_t = t_; } } while (0)
++#else
++#define ETNA_RISCOS_MARK(k) do { } while (0)
++#endif
++
+ static void
+ etna_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
+               unsigned drawid_offset,
+@@ -353,6 +368,15 @@
+       return;
+ 
+    AUTO_CLEAR_DRAW_FLAG(etna_context(pctx));
++#if defined(__riscos__)
++   int rdt = 0;
++   unsigned long long rdt_t = 0;
++   if (etna_riscos_draw_time.on && !(etna_riscos_draw_time.n++ & 15)) {
++      rdt = 1;
++      etna_riscos_draw_time.sampled++;
++      rdt_t = drm_riscos_now_ns();
++   }
++#endif
+ 
+    struct etna_context *ctx = etna_context(pctx);
+    struct etna_screen *screen = ctx->screen;
+@@ -456,9 +480,11 @@
+       return;
+    }
+ 
++   ETNA_RISCOS_MARK(0);
+    /* Update any derived state */
+    if (!etna_state_update(ctx))
+       return;
++   ETNA_RISCOS_MARK(1);
+ 
+    /*
+     * Figure out the buffers/features we need:
+@@ -540,11 +566,13 @@
+    ctx->stats.prims_generated += u_reduced_prims_for_vertices(info->mode, draws[0].count);
+    ctx->stats.draw_calls++;
+ 
++   ETNA_RISCOS_MARK(2);
+    /* Update state for this draw operation */
+    etna_update_state_for_draw(ctx, info);
+ 
+    /* First, sync state, then emit DRAW_PRIMITIVES or DRAW_INDEXED_PRIMITIVES */
+    etna_emit_state(ctx);
++   ETNA_RISCOS_MARK(3);
+ 
+    if (!VIV_FEATURE(screen, ETNA_FEATURE_NEW_GPIPE)) {
+       switch (draw_mode) {
+@@ -578,6 +606,7 @@
+       }
+    }
+ 
++   ETNA_RISCOS_MARK(4);
+    if (DBG_ENABLED(ETNA_DBG_DRAW_STALL)) {
+       /* Stall the FE after every draw operation.  This allows better
+        * debug of GPU hang conditions, as the FE will indicate which
+@@ -613,6 +642,7 @@
+ 
+    if (info->index_size && indexbuf != info->index.resource)
+       pipe_resource_reference(&indexbuf, NULL);
++   ETNA_RISCOS_MARK(5);
+ }
+ 
+ void
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
