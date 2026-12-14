@@ -528,6 +528,13 @@ static int r3dw_lock_present_wanted(egl_surface *s, const screen_info *scr)
         return 0;
     if (s->r3d_pres_no == r3dw_mode_key(scr) || !r3d_in_program())
         return 0;
+    /* only a picture shown bigger or smaller than its own size: at its
+       own size the CPU's plot costs less than giving the picture to the
+       GPU (ReelEGL on the ARMX6, 640x360: 12 ms a picture plotted, 22 ms
+       presented), while scaling is where the GPU saves the CPU most.
+       EGL$LockPresent 1: at any size, to compare */
+    if (!is_scaled(s) && !getenv("EGL$LockPresent"))
+        return 0;
     r = r3d_present_pixels(NULL, 0, 1, 1, 0, NULL, 0, 0, 0);
     if (r != 0 && r != -EBUSY)
         s->r3d_pres_no = r3dw_mode_key(scr);    /* not asked again until the mode changes */

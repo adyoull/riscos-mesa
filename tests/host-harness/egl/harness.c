@@ -2551,6 +2551,7 @@ static void test_lock(void)
         fake_r3d_present = 1;
         fake_r3d_pixels_ok = 1;
         fake_r3d_pixel_presents = fake_r3d_pixel_uploads = 0;
+        setenv("EGL$LockPresent", "1", 1);      /* (unscaled: presented only when asked) */
         wipe();
         CHECK(eglSwapBuffers(dpy, ls), "swap a written surface with the GPU's present");
         CHECK(fake_r3d_pixel_uploads == 1 && fake_r3d_pixel_presents >= 1,
@@ -2561,6 +2562,7 @@ static void test_lock(void)
         CHECK(eglSwapBuffers(dpy, ls) && fake_r3d_pixel_uploads == 2, "each swap gives the picture again");
         fake_r3d_pixels_ok = 0;
         fake_r3d_present = was;
+        unsetenv("EGL$LockPresent");
     }
     {
         EGLint l[] = { EGL_NONE };

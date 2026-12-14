@@ -1934,11 +1934,10 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
         p.height = res->height0;
         if (v3dm_etna_source(res, &es) || !p.format)
             return -EINVAL;
-        if (es.bgra_in_memory)
-            p.format = p.format == DRM_FORMAT_ABGR8888 ? DRM_FORMAT_ARGB8888 :
-                       p.format == DRM_FORMAT_XBGR8888 ? DRM_FORMAT_XRGB8888 :
-                       p.format == DRM_FORMAT_ARGB8888 ? DRM_FORMAT_ABGR8888 :
-                       p.format == DRM_FORMAT_XRGB8888 ? DRM_FORMAT_XBGR8888 : 0;
+        /* (not R and B swapped as a GL frame's buffer is: the picture
+           comes through a texture copied from its rows, and stays in its
+           own byte order. Seen on the ARMX6 with 29test15: red and blue
+           swapped with the swap) */
         if (!p.format)
             return -EINVAL;
         p.handle = es.handle;
