@@ -31,7 +31,7 @@ mkdir -p "$OUT"; cd "$OUT"
 F="-no-pie -O1 -w -std=gnu99"
 gcc $F -D__riscos__ -I$H/fake -I$R/egl/include -I$M/include -I$R/dispmanx -I$R/risc3d/lib -c $R/egl/egl_riscos.c -o egl_riscos.o
 gcc $F -I$H -I$H/fake -c $H/fake_riscos.c -o fake_riscos.o
-gcc $F -I$H/fake -I$R/egl/include -I$M/include -c $R/osmesa/pick.c -o pick.o
+gcc $F -DEGL_RISCOS_HOST -I$H/fake -I$R/egl/include -I$M/include -c $R/osmesa/pick.c -o pick.o
 gcc $F -I$R/risc3d/lib -c $R/risc3d/lib/r3d_hud.c -o r3d_hud.o   # RISC3D's stats panel (EGL's swap)
 gcc $F -I$H -I$H/fake -c $H/portrun.c -o portrun.o
 gcc $F -I$R/tests/host-harness/ovl/fake -I$H -I$H/fake -c $R/tests/host-harness/ovl/fake_ovl.c -o fake_ovl.o

@@ -36,7 +36,7 @@ lib gl "" "fg_font fg_menu"
 lib gles "-DFREEGLUT_GLES -I${STAGE:-$R/stage}/include" "riscos/fg_gles_riscos"
 gcc -no-pie -O1 -w -std=gnu99 -D__riscos__ -I$H/fake -I$R/egl/include -I$M/include -I$R/dispmanx \
     -I$R/risc3d/lib -c $R/egl/egl_riscos.c -o $OUT/egl_riscos.o
-gcc -no-pie -O1 -w -std=gnu99 -I$H/fake -I$R/egl/include -I$M/include -c $R/osmesa/pick.c -o $OUT/pick.o
+gcc -no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -I$H/fake -I$R/egl/include -I$M/include -c $R/osmesa/pick.c -o $OUT/pick.o
 gcc -no-pie -O1 -w -std=gnu99 -I$R/risc3d/lib -c $R/risc3d/lib/r3d_hud.c -o $OUT/r3d_hud.o   # RISC3D's stats panel (EGL's swap)
 gcc -no-pie -O1 -w -I$H -I$H/fake -c $H/fake_riscos.c -o $OUT/fake_riscos.o
 gcc -no-pie -O1 -w -I$H -I$H/fake -c $H/portrun.c -o $OUT/portrun.o
