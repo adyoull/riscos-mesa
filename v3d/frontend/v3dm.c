@@ -1821,8 +1821,12 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
    (V3DRender, EtnaRender). From GPU library version 12 (20.3.5-29). */
 struct v3dm_presenter {
     struct pipe_context *pipe;
-    struct pipe_resource *src;          /* the last picture, in rows */
+    struct pipe_resource *src;          /* the last picture, in rows (one of srcs) */
+    struct pipe_resource *srcs[2];      /* etnaviv: taken in turn, so a picture is written while
+                                           the GPU may still be copying the one before */
+    unsigned next;                      /* srcs[next]: the one written next */
     struct pipe_resource *buf;          /* V3D: scaled, in UIF tiles; etnaviv: in step, scaled */
+    uint32_t pending;                   /* etnaviv: the last present's fence, not yet waited for (0 none) */
 };
 
 v3dm_presenter *v3dm_presenter_create(void)
@@ -1846,7 +1850,11 @@ void v3dm_presenter_destroy(v3dm_presenter *pr)
     if (!pr)
         return;
     pr->pipe->flush(pr->pipe, NULL, 0);
+    if (pr->pending)
+        v3dm_etna_wait(dev.screen, pr->pending);
     pipe_resource_reference(&pr->src, NULL);
+    pipe_resource_reference(&pr->srcs[0], NULL);
+    pipe_resource_reference(&pr->srcs[1], NULL);
     pipe_resource_reference(&pr->buf, NULL);
     pr->pipe->destroy(pr->pipe);
     FREE(pr);
@@ -1859,9 +1867,16 @@ static int presenter_upload(v3dm_presenter *pr, const void *pixels, int row_byte
     enum pipe_format f = fourcc == DRM_FORMAT_XRGB8888 || fourcc == DRM_FORMAT_ARGB8888
                          ? PIPE_FORMAT_B8G8R8X8_UNORM : PIPE_FORMAT_R8G8B8X8_UNORM;
     struct pipe_box box;
+    /* etnaviv: the other of the two (the GPU may still be copying the one
+       before, presented without waiting) */
+    struct pipe_resource **slot = dev.kind == KIND_ETNAVIV ? &pr->srcs[pr->next] : &pr->srcs[0];
+    if (dev.kind == KIND_ETNAVIV)
+        pr->next ^= 1;
+    pipe_resource_reference(&pr->src, *slot);
     if (!pr->src || pr->src->width0 != w || pr->src->height0 != h || pr->src->format != f) {
         struct pipe_resource t;
         pipe_resource_reference(&pr->src, NULL);
+        pipe_resource_reference(slot, NULL);
         memset(&t, 0, sizeof t);
         t.target = PIPE_TEXTURE_2D;
         t.format = f;
@@ -1873,6 +1888,7 @@ static int presenter_upload(v3dm_presenter *pr, const void *pixels, int row_byte
         pr->src = dev.screen->resource_create(dev.screen, &t);
         if (!pr->src)
             return -ENOMEM;
+        pipe_resource_reference(slot, pr->src);
     }
     u_box_2d(0, 0, w, h, &box);
     pr->pipe->texture_subdata(pr->pipe, pr->src, 0, PIPE_MAP_WRITE | PIPE_MAP_DISCARD_WHOLE_RESOURCE,
@@ -1921,6 +1937,13 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
         struct v3dm_etna_src es;
         if (n > DRM_RISCOS_PRESENT_MAX_RECTS)
             n = DRM_RISCOS_PRESENT_MAX_RECTS;
+        /* the present before (not waited for when it was made): done
+           first, so one at most is in flight, and they stay in order */
+        if (pr->pending) {
+            if (v3dm_etna_wait(dev.screen, pr->pending))
+                return -EIO;
+            pr->pending = 0;
+        }
         res = etna_in_step(&pr->buf, pr->pipe, pr->src, dx, dy, sw, sh);
         if (!res)
             return -ENOMEM;
@@ -1948,8 +1971,16 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
         p.rects = (uintptr_t) moved;
         if (drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT_FENCE, &p))
             return -errno;
-        if (v3dm_etna_wait(dev.screen, p.out_sync))
-            return -EIO;
+        /* Not waited for here: the GPU copies it while the program makes
+           its next picture (ReelEGL: decodes the next frame); the next
+           present waits for it first. The copy lands a few ms after the
+           swap returns. V3DM$PresentWait: waited for now, to compare. */
+        if (getenv("V3DM$PresentWait")) {
+            if (v3dm_etna_wait(dev.screen, p.out_sync))
+                return -EIO;
+        } else {
+            pr->pending = p.out_sync;
+        }
         if (dev.trace)
             fprintf(stderr, "v3dm: presented the program's picture %ux%u on etnaviv%s, %u rectangles\n",
                     pr->src->width0, pr->src->height0, scaled ? ", scaled by the GPU" : "", n);
