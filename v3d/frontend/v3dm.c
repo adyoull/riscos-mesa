@@ -93,7 +93,6 @@ struct v3dm_context {
        so the newest frame's jobs, queued in c's, needn't go first */
     struct pipe_context *etna_pipe;
     int unflushed;                      /* the newest frame's jobs not submitted yet (overlapped) */
-    unsigned etna_submits;              /* etnaviv: drm_riscos_etna_submits at the last swap's end */
     /* v3dm_overlay: the picture copied over frames (RISC3D's stats
        panel), and the serial it was last updated for */
     struct pipe_resource *overlay;
@@ -656,7 +655,7 @@ int v3dm_init(void)
     dev.keep_colour = getenv("V3DM$KeepColour") != NULL;
     {
         const char *v = getenv("V3DM$Overlap");     /* on unless "0" (20.3.5-25test9) */
-        dev.overlap = !(v && v[0] == '0') ? (v && v[0] == '2' ? 2 : 1) : 0;
+        dev.overlap = !(v && v[0] == '0');
     }
     dev.fd = drm_riscos_open();
     if (dev.fd < 0) {
@@ -2119,19 +2118,6 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
         return;
     c->gs_async = 0;
     b = c->fb;
-    /* etnaviv (from 20.3.5-29test19): a frame whose jobs were partly
-       submitted while it was drawn (Mesa's command stream filled: 0 A.D.,
-       17 times a frame) isn't overlapped. The present of the frame before
-       would go into the GPU's one queue after them, so the swap would wait
-       for most of this frame anyway (15-22 ms a frame); this frame shown
-       at once waits only for its jobs since the last submit. V3DM$Overlap
-       2: overlapped all the same, to compare. */
-    if (overlap && dev.kind == KIND_ETNAVIV && dev.overlap != 2 && drm_riscos_etna_submits != c->etna_submits) {
-        overlap = 0;
-        if (dev.trace)
-            fprintf(stderr, "v3dm: etnaviv frame submitted %u times while drawn: shown at once, not overlapped\n",
-                    drm_riscos_etna_submits - c->etna_submits);
-    }
     if (overlap && dev.overlap && dev.gl_swap && b->tiled && !dev.late_flush && b->textures[b->main] &&
         dev.kind == KIND_V3D && c->st->ctx->GLThread.enabled) {
         gs_end_frame_shown(c);
@@ -2232,7 +2218,6 @@ void v3dm_swap_end(v3dm_context *c)
         st_context_flush(c->st, 0, NULL, NULL, NULL);
         c->unflushed = 0;
     }
-    c->etna_submits = drm_riscos_etna_submits;
 }
 
 /* A picture (R,G,B,A bytes, top row first, rows stride bytes apart)

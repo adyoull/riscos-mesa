@@ -1283,8 +1283,6 @@ static _kernel_oserror *ioctl_maybe_sliced(int fd, unsigned long request, void *
     return module_ioctl(fd, request, arg, r);
 }
 
-volatile unsigned drm_riscos_etna_submits;
-
 int drmIoctl(int fd, unsigned long request, void *arg)
 {
     int r = 0;
@@ -1356,8 +1354,6 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     }
     if (!e)
         drm_riscos_dump_after(request, arg, r);
-    if (request == DRM_IOCTL_ETNAVIV_GEM_SUBMIT)
-        drm_riscos_etna_submits++;      /* (v3dm: frames flushed part way through) */
     if (stats)
         stats_note(fd, request, arg, e ? -1 : r, stats_now() - t0);
     if (trace) {

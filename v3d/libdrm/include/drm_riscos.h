@@ -129,9 +129,6 @@ int drm_riscos_memory_present(const void *p, size_t n, uintptr_t *missing);
    (from_cache 1) or made a new one */
 void drm_riscos_note_bo(int from_cache, uint32_t size);
 
-/* etnaviv's GEM_SUBMITs made so far (any context) */
-extern volatile unsigned drm_riscos_etna_submits;
-
 /* the GPU's DRM driver name ("v3d"), if RISC3D's choice of driver is a
    DRM device; NULL: none */
 const char *drm_riscos_device(void);
