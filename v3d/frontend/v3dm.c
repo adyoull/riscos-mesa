@@ -263,18 +263,6 @@ static struct pipe_resource *colour_resource(struct v3dm_buffer *b, const struct
         }
         b->target = NULL;               /* drawn into a buffer of its own, and copied */
     }
-    if (!dev.tiled && b->target && dev.kind == KIND_ETNAVIV && !dev.no_import &&
-        !((uintptr_t) b->target & 4095) && !(b->target_row_bytes & 15)) {
-        /* (from 29test23) the caller's memory, drawn into by the GPU (its
-           resolve engine copies each frame there at the flush), instead of
-           a buffer of the GPU's read back by the CPU every frame */
-        r = etna_userptr_resource(t, b->target, b->target_row_bytes,
-                                  (b->target_row_bytes * t->height0 + 4095) & ~4095u);
-        if (r)
-            return r;
-        if (dev.trace)
-            fprintf(stderr, "v3dm: etnaviv: not drawn into %p (%s): read back\n", b->target, dev.error);
-    }
     if (dev.kind != KIND_V3D)
         b->target = NULL;               /* (no imported memory: read back) */
     if (!dev.no_cached && dev.kind == KIND_V3D) {
@@ -751,8 +739,6 @@ int v3dm_init(void)
     dev.no_cached = dev.tiled || getenv("V3DM$Uncached") != NULL;
     dev.no_import = dev.tiled || getenv("V3DM$NoImport") != NULL;
     dev.trace = getenv("V3DM$Trace") != NULL;
-    if (dev.kind == KIND_ETNAVIV && getenv("V3DM$DrawTime"))
-        v3dm_etna_draw_time(1);         /* (etnaviv's draw_vbo timed in parts) */
     dev.keep_depth = getenv("V3DM$KeepDepth") != NULL;
     dev.late_flush = getenv("V3DM$LateFlush") != NULL;
     {
@@ -1083,10 +1069,6 @@ static int fb_finish(v3dm_context *c, struct v3dm_buffer *b)
         return -1;
     if (dev.trace)
         fprintf(stderr, "v3dm: finish frame %p (into %p)\n", (void *) b, b->target);
-    if (dev.kind == KIND_ETNAVIV && b->target)
-        v3dm_etna_sync(res, 0, 0);      /* (the program's own writes cleaned out of the cache before
-                                           the GPU's copy of this frame lands there; the map below
-                                           drops the cache's copy: CPU_PREP for reading) */
     st_context_flush(c->st, 0, NULL, NULL, NULL);
     u_box_2d(0, 0, 1, 1, &box);
     if (!pipe->texture_map(pipe, res, 0, PIPE_MAP_READ, &box, &t))
@@ -2202,8 +2184,6 @@ void v3dm_end_frame(v3dm_context *c)
     struct pipe_context *pipe;
     if (!c || !c->fb)
         return;
-    if (dev.kind == KIND_ETNAVIV)
-        v3dm_etna_draw_time(0);
     gt_finish(c);
     c->gs_started = 0;
     pipe_resource_reference(&c->gs_q[0], NULL);
@@ -2260,8 +2240,6 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
         v3dm_end_frame(c);
         return;
     }
-    if (dev.kind == KIND_ETNAVIV)
-        v3dm_etna_draw_time(0);         /* (v3dm_end_frame's, for a frame not overlapped) */
     if (!b->other) {
         struct pipe_resource t = *b->textures[b->main];
         pipe_reference_init(&t.reference, 1);
