@@ -26,6 +26,8 @@ void v3dm_etna_resolve(struct pipe_context *pipe, struct pipe_resource *res)
     pipe->flush_resource(pipe, res);
 }
 
+void *v3dm_etna_imported;
+
 int v3dm_etna_source(struct pipe_resource *res, struct v3dm_etna_src *s)
 {
     struct etna_resource *rsc = etna_resource(res);
@@ -65,6 +67,42 @@ int v3dm_etna_source(struct pipe_resource *res, struct v3dm_etna_src *s)
         return -EINVAL;
     }
     return s->offset ? -EINVAL : 0;     /* (EtnaRender reads the frame from the BO's start) */
+}
+
+/* (from 20.3.5-29test22) the program's memory, imported through
+   GEM_USERPTR as handle (size bytes), known to Mesa's etnaviv, so
+   resource_from_handle (WINSYS_HANDLE_TYPE_KMS) takes it: 0, or -1 */
+int v3dm_etna_import(struct pipe_screen *screen, uint32_t handle, uint32_t size)
+{
+    struct etna_bo *bo = etna_bo_from_handle_riscos(etna_screen(screen)->dev, handle, size);
+    if (!bo)
+        return -1;
+    v3dm_etna_imported = bo;
+    return 0;
+}
+
+/* the import's own hold, once a resource has it */
+void v3dm_etna_import_done(void)
+{
+    if (v3dm_etna_imported)
+        etna_bo_del((struct etna_bo *) v3dm_etna_imported);
+    v3dm_etna_imported = NULL;
+}
+
+/* An imported image's memory made right for the CPU (for_read: the GPU's
+   writes waited for and the processor's cache of it dropped, so the
+   program reads what the GPU drew) or for the GPU (the program's writes
+   cleaned out of the processor's cache), as Linux's etnaviv does for user
+   memory, with CPU_PREP and CPU_FINI */
+void v3dm_etna_sync(struct pipe_resource *res, int for_read)
+{
+    struct etna_resource *rsc = etna_resource(res);
+    if (!rsc || !rsc->bo)
+        return;
+    if (!etna_bo_cpu_prep(rsc->bo, for_read ? DRM_ETNA_PREP_READ : DRM_ETNA_PREP_WRITE))
+        etna_bo_cpu_fini(rsc->bo);
+    if (!for_read)                      /* (the program may have written it: newer than Mesa's copies) */
+        etna_resource_level_mark_changed(&rsc->levels[0]);
 }
 
 /* res's layout, for V3DM$Trace */

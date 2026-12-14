@@ -98,6 +98,8 @@ void v3dm_presenter_destroy(v3dm_presenter *pr);
 int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
                         unsigned width, unsigned height, unsigned fourcc,
                         const int *rects, unsigned n, unsigned sw, unsigned sh);
+/* (etnaviv) images over the program's memory made right for it to read */
+void v3dm_images_for_cpu(void);
 int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
                         unsigned width, unsigned height);
 /* c's frame (c current), finished, as R,G,B,A bytes: rows row_bytes

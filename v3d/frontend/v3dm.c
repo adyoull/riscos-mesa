@@ -54,6 +54,7 @@
 #include "drm_riscos.h"
 #include "v3dm.h"
 #include "v3dm_etna.h"
+#include "drm-uapi/etnaviv_drm.h"   /* (GEM_USERPTR: images over the program's memory) */
 
 struct v3dm_buffer {
     struct pipe_frontend_drawable base;
@@ -398,6 +399,63 @@ v3dm_image *v3dm_image_create(void *pixels, int row_bytes, unsigned width, unsig
     return m;
 }
 
+static v3dm_image *image_add(struct pipe_resource *r);
+
+/* etnaviv: the screen's fence_finish (glFinish, eglClientWaitSyncKHR,
+   anything that waits for the GPU's work), then images over the
+   program's memory made right for it to read */
+static bool (*etna_fence_finish)(struct pipe_screen *, struct pipe_context *,
+                                 struct pipe_fence_handle *, uint64_t);
+static bool image_fence_finish(struct pipe_screen *screen, struct pipe_context *ctx,
+                               struct pipe_fence_handle *fence, uint64_t timeout)
+{
+    bool done = etna_fence_finish(screen, ctx, fence, timeout);
+    if (done)
+        v3dm_images_for_cpu();
+    return done;
+}
+
+/* etnaviv (from 20.3.5-29test22): the program's memory given to the GPU
+   with GEM_USERPTR (EtnaRender 0.15), which Linux's etnaviv offers for
+   the same: the pixel engine draws into a tiled buffer of Mesa's own and
+   resolves it into the memory (linear) when the frame is flushed. The
+   memory is cached by the processor: v3dm_images_for_cpu drops the
+   processor's copy after glFinish and fence waits, and its writes are
+   cleaned out before the GPU first reads it. */
+static v3dm_image *image_make_etna(const struct pipe_resource *t, void *pixels, int row_bytes, size_t size)
+{
+    struct drm_etnaviv_gem_userptr up;
+    struct pipe_resource *r;
+    uintptr_t missing = 0;
+    if (!drm_riscos_memory_present(pixels, size, &missing)) {
+        snprintf(dev.error, sizeof dev.error, "the memory at %08x has no page behind it", (unsigned) missing);
+        return NULL;
+    }
+    memset(&up, 0, sizeof up);
+    up.user_ptr = (uintptr_t) pixels;
+    up.user_size = size;
+    up.flags = ETNA_USERPTR_READ | ETNA_USERPTR_WRITE;
+    if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_USERPTR, &up)) {
+        snprintf(dev.error, sizeof dev.error, "EtnaRender wouldn't map the memory (%d; GEM_USERPTR is in 0.15 or later)",
+                 errno);
+        return NULL;
+    }
+    if (v3dm_etna_import(dev.screen, up.handle, (uint32_t) size)) {
+        close_handle(up.handle);
+        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the mapped memory");
+        return NULL;
+    }
+    r = from_handle(t, up.handle, (unsigned) row_bytes);
+    v3dm_etna_import_done();            /* (the resource holds it now, or it's closed) */
+    if (!r) {
+        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the mapped memory as a %ux%u image",
+                 t->width0, t->height0);
+        return NULL;
+    }
+    v3dm_etna_sync(r, 0);               /* the program's writes cleaned out of the cache */
+    return image_add(r);
+}
+
 static v3dm_image *image_make(void *pixels, int row_bytes, unsigned width, unsigned height, unsigned fourcc)
 {
     struct drm_riscos_import_memory im;
@@ -431,6 +489,13 @@ static v3dm_image *image_make(void *pixels, int row_bytes, unsigned width, unsig
     memset(&im, 0, sizeof im);
     im.address = (uintptr_t) pixels;
     im.size = ((size_t) row_bytes * height + 4095) & ~4095u;
+    if (dev.kind == KIND_ETNAVIV) {
+        if (!etna_fence_finish && dev.screen->fence_finish) {
+            etna_fence_finish = dev.screen->fence_finish;
+            dev.screen->fence_finish = image_fence_finish;
+        }
+        return image_make_etna(&t, pixels, row_bytes, im.size);
+    }
     if (import_memory(&im)) {
         if (missing_page)
             snprintf(dev.error, sizeof dev.error, "the memory at %08x has no page behind it",
@@ -445,7 +510,12 @@ static v3dm_image *image_make(void *pixels, int row_bytes, unsigned width, unsig
         snprintf(dev.error, sizeof dev.error, "Mesa's driver refused the mapped memory");
         return NULL;
     }
-    m = CALLOC_STRUCT(v3dm_image);
+    return image_add(r);
+}
+
+static v3dm_image *image_add(struct pipe_resource *r)
+{
+    v3dm_image *m = CALLOC_STRUCT(v3dm_image);
     if (!m) {
         snprintf(dev.error, sizeof dev.error, "no memory");
         pipe_resource_reference(&r, NULL);
@@ -457,6 +527,20 @@ static v3dm_image *image_make(void *pixels, int row_bytes, unsigned width, unsig
     images = m;
     simple_mtx_unlock(&images_lock);
     return m;
+}
+
+/* etnaviv: every image's memory made right for the program to read (after
+   glFinish, or a fence's wait): the GPU's writes waited for, and the
+   processor's cached copy dropped */
+void v3dm_images_for_cpu(void)
+{
+    struct v3dm_image *m;
+    if (dev.kind != KIND_ETNAVIV || !images)
+        return;
+    simple_mtx_lock(&images_lock);
+    for (m = images; m; m = m->next)
+        v3dm_etna_sync(m->res, 1);
+    simple_mtx_unlock(&images_lock);
 }
 
 /* The image goes; its memory stays mapped while a renderbuffer or texture
@@ -484,6 +568,8 @@ static bool get_egl_image(struct pipe_frontend_screen *fscreen, void *image, str
     for (m = images; m && m != image; m = m->next)
         ;
     if (m) {
+        if (dev.kind == KIND_ETNAVIV)   /* (the program's writes reach the GPU: see image_make_etna) */
+            v3dm_etna_sync(m->res, 0);
         pipe_resource_reference(&out->texture, m->res);
         out->format = m->res->format;
         out->level = 0;

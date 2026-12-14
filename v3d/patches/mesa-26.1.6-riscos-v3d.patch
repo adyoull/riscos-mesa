@@ -2795,7 +2795,30 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  
  	if (bo->handle) {
  		struct drm_gem_close req = {
-@@ -398,15 +402,25 @@
+@@ -299,6 +303,22 @@
+ 	return bo;
+ }
+ 
++/* RISC OS: a BO by its handle (riscos-mesa's imports of the program's
++   memory through GEM_USERPTR, which the frontend makes); size 0 looks up
++   one already known */
++struct etna_bo *etna_bo_from_handle_riscos(struct etna_device *dev, uint32_t handle, uint32_t size)
++{
++	struct etna_bo *bo;
++
++	simple_mtx_lock(&etna_device_lock);
++	bo = lookup_bo(dev->handle_table, handle);
++	if (!bo && size)
++		bo = bo_from_handle(dev, size, handle, 0);
++	simple_mtx_unlock(&etna_device_lock);
++
++	return bo;
++}
++
+ /* destroy a buffer object */
+ void etna_bo_del(struct etna_bo *bo)
+ {
+@@ -398,15 +418,25 @@
  		if (ret)
  			return NULL;
  
@@ -2871,6 +2894,16 @@ diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
  
  
  /* pipe functions:
+@@ -133,6 +136,9 @@
+ 		uint32_t size, uint32_t flags);
+ struct etna_bo *etna_bo_from_name(struct etna_device *dev, uint32_t name);
+ struct etna_bo *etna_bo_from_dmabuf(struct etna_device *dev, int fd);
++/* RISC OS: a BO by its handle (riscos-mesa's imports of the program's
++   memory, GEM_USERPTR), size bytes; size 0: only one already known */
++struct etna_bo *etna_bo_from_handle_riscos(struct etna_device *dev, uint32_t handle, uint32_t size);
+ struct etna_bo *etna_bo_ref(struct etna_bo *bo);
+ void etna_bo_del(struct etna_bo *bo);
+ int etna_bo_get_name(struct etna_bo *bo, uint32_t *name);
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
@@ -3268,3 +3301,16 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
  
        trans->rsc = etna_resource_alloc(pctx->screen, ETNA_LAYOUT_LINEAR,
                                         DRM_FORMAT_MOD_LINEAR, &templ);
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/etnaviv/etnaviv_screen.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_screen.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_screen.c
+@@ -986,6 +986,9 @@
+       bo = etna_bo_from_name(screen->dev, whandle->handle);
+    } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
+       bo = etna_bo_from_dmabuf(screen->dev, whandle->handle);
++   } else if (whandle->type == WINSYS_HANDLE_TYPE_KMS) {
++      /* RISC OS: a BO riscos-mesa made by its handle first */
++      bo = etna_bo_from_handle_riscos(screen->dev, whandle->handle, 0);
+    } else {
+       DBG("Attempt to import unsupported handle type %d", whandle->type);
+       return NULL;
