@@ -9,7 +9,7 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
  
    This software is provided 'as-is', without any express or implied
    warranty.  In no event will the authors be held liable for any damages
-@@ -20,47 +20,876 @@
+@@ -20,47 +20,877 @@
  */
  #include "../../SDL_internal.h"
  
@@ -41,7 +41,8 @@ diff --git src/video/riscos/SDL_riscoswindow.c src/video/riscos/SDL_riscoswindow
 +
 +/* Messages we want besides Message_Quit, which every task gets:
 +   Message_PreQuit and Message_ModeChange (see SDL_riscosevents.c). */
-+static const int riscos_wimp_messages[] = { 3 /* Message_DataLoad */, 8 /* Message_PreQuit */, 0x400C1 /* Message_ModeChange */, 0 };
++static const int riscos_wimp_messages[] = { 3 /* Message_DataLoad */, 8 /* Message_PreQuit */, 0x400C1 /* Message_ModeChange */,
++                                             0x4AF80 /* Message_URL, for the Info window's link */, 0 };
 +
 +/* 2026: the program's own name (task name, icon bar menu title) and icon
 +   bar sprite, found from its application directory: a program run as

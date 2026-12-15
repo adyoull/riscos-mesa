@@ -114,6 +114,20 @@ static void fake_set(FakeVar *t, const char *name, const char *value)
 }
 
 static int fake_xwind = 1919;  /* XWindLimit: the screen's last pixel across */
+static int fake_no_uri;        /* the URI module isn't loaded: URI_Dispatch fails */
+static char fake_error_text[252];  /* the last Wimp_ReportError's message (its block is the caller's) */
+static _kernel_oserror err_no_swi = { 0x1E6, "SWI not known" };
+#define URI_Dispatch 0x4E381
+
+/* System variables through the C library, as the driver reads Alias$URLOpen_... */
+_kernel_oserror *_kernel_getenv(const char *name, char *buffer, unsigned int size)
+{
+    const char *v = fake_lookup(fake_vars, name);
+    if (!v)
+        return &err_not_found;
+    snprintf(buffer, size, "%s", v);
+    return NULL;
+}
 
 _kernel_oserror *_kernel_swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out)
 {
@@ -177,6 +191,13 @@ _kernel_oserror *_kernel_swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out
     }
     case Wimp_CreateWindow:
         out->r[0] = 0x7700 + ncalls;        /* a new handle each time */
+        break;
+    case Wimp_ReportError:
+        snprintf(fake_error_text, sizeof fake_error_text, "%s", ((const _kernel_oserror *)(intptr_t)in->r[0])->errmess);
+        break;
+    case URI_Dispatch:
+        if (fake_no_uri)
+            return &err_no_swi;
         break;
     case OS_SetVarVal:
         fake_set(fake_vars, (const char *)(intptr_t)in->r[0], (const char *)(intptr_t)in->r[1]);
@@ -274,6 +295,8 @@ int SDL_memcmp_REAL(const void *a, const void *b, size_t n) { return memcmp(a, b
 Uint32 SDL_WasInit_REAL(Uint32 f) { (void) f; return 0; }
 char *SDL_strchr_REAL(const char *s, int c) { return strchr(s, c); }
 int SDL_strcasecmp_REAL(const char *a, const char *b) { return strcasecmp(a, b); }
+int SDL_strcmp_REAL(const char *a, const char *b) { return strcmp(a, b); }
+int SDL_strncmp_REAL(const char *a, const char *b, size_t n) { return strncmp(a, b, n); }
 int SDL_snprintf_REAL(char *d, size_t n, const char *f, ...)
 {
     va_list ap;
@@ -485,7 +508,7 @@ typedef struct {
     const char *title_validation;
     int title_length;
     int icon_count;
-    RISCOS_InfoIcon icons[10];
+    RISCOS_InfoIcon icons[12];
 } InfoBlock;
 
 static void test_menu_and_info(void)
@@ -581,6 +604,102 @@ static void test_menu_and_info(void)
           b ? b->icon_count : -1);
     fake_set(fake_hints, "SDL_RISCOS_APP_PURPOSE", NULL);
     fake_set(fake_hints, "SDL_RISCOS_APP_VERSION", NULL);
+}
+
+/* The Info box's Website row, from SDL_RISCOS_APP_WEBSITE: shown without
+   "https://"; a click opens it through the URI module, else Message_URL;
+   if no browser claims that, the URLOpen_ alias, else an error box. */
+static void test_info_website(void)
+{
+    static const char url[] = "https://davidsharp.com/riscos/openq4";
+    _kernel_swi_regs r;
+    RISCOS_Message sent;
+    RISCOS_PollBlock event;
+    const InfoBlock *b;
+    int n;
+
+    reset();
+    fake_set(fake_hints, "SDL_RISCOS_APP_WEBSITE", url);
+    open_menu();
+    b = calls_to(Wimp_CreateWindow, &r, NULL) == 1 ? (const InfoBlock *)(intptr_t)r.r[1] : NULL;
+    n = b ? b->icon_count : 0;
+    /* each row is its value's field, then its label */
+    CHECK(b && n >= 4 && strcmp(b->icons[n - 1].buffer, "Website") == 0, "a Website row last (%d icons)", n);
+    CHECK(b && n >= 4 && strcmp(b->icons[n - 2].buffer, "davidsharp.com/riscos/openq4") == 0,
+          "showing the address without https:// (%s)", b && n >= 4 ? b->icons[n - 2].buffer : "");
+    CHECK(riscos_info_link == n - 2, "the link is that row's field (%d)", riscos_info_link);
+
+    /* Select on it: URI_Dispatch with the whole URL, then the menu closes */
+    reset();
+    SDL_zero(event);
+    event.click.window = riscos_info_window;
+    event.click.icon = riscos_info_link;
+    event.click.buttons = 4;
+    wimp_event(6, &event);
+    CHECK(calls_to(URI_Dispatch, &r, NULL) == 1 && strcmp((const char *)(intptr_t)r.r[1], url) == 0,
+          "Select: URI_Dispatch with the whole URL");
+    CHECK(calls_to(Wimp_SendMessage, NULL, NULL) == 0, "the URI module took it: no Message_URL");
+    CHECK(calls_to(Wimp_CreateMenu, &r, NULL) == 1 && r.r[1] == -1, "and the menu closed");
+
+    /* Adjust too; Menu over it does nothing; nor does a click on another field */
+    reset();
+    event.click.buttons = 1;
+    wimp_event(6, &event);
+    CHECK(calls_to(URI_Dispatch, NULL, NULL) == 1, "Adjust opens it too");
+    reset();
+    event.click.buttons = 2;
+    wimp_event(6, &event);
+    CHECK(calls_to(URI_Dispatch, NULL, NULL) == 0, "Menu over it doesn't");
+    reset();
+    event.click.buttons = 4;
+    event.click.icon = riscos_info_link - 2;
+    wimp_event(6, &event);
+    CHECK(calls_to(URI_Dispatch, NULL, NULL) == 0, "a click on another field doesn't");
+    event.click.icon = riscos_info_link;
+
+    /* No URI module: Message_URL to every task, recorded */
+    reset();
+    fake_no_uri = 1;
+    wimp_event(6, &event);
+    CHECK(calls_to(Wimp_SendMessage, &r, &sent) == 1 && r.r[0] == 18 && r.r[2] == 0,
+          "no URI module: Message_URL broadcast, recorded (%d, %d)", r.r[0], r.r[2]);
+    CHECK(sent.action == 0x4AF80 && strcmp((const char *)sent.data, url) == 0, "with the URL (%x)", sent.action);
+    CHECK(sent.size == ((20 + (int)strlen(url) + 1 + 3) & ~3), "its size word aligned (%d)", sent.size);
+    fake_no_uri = 0;
+
+    /* it comes back unclaimed: a browser the Filer has seen, through its alias */
+    reset();
+    SDL_zero(event);
+    event.message.action = 0x4AF80;
+    fake_set(fake_vars, "Alias$URLOpen_https", "Run <NetSurf$Dir>.!Run -url %*0");
+    wimp_event(19, &event);
+    CHECK(calls_to(Wimp_StartTask, &r, NULL) == 1 &&
+          strcmp((const char *)(intptr_t)r.r[0], "URLOpen_https https://davidsharp.com/riscos/openq4") == 0,
+          "unclaimed: Wimp_StartTask URLOpen_https <url>");
+    CHECK(calls_to(Wimp_ReportError, NULL, NULL) == 0, "and no error box");
+    fake_set(fake_vars, "Alias$URLOpen_https", NULL);
+
+    /* no browser known at all: an error box that gives the address */
+    reset();
+    wimp_event(19, &event);
+    CHECK(calls_to(Wimp_StartTask, NULL, NULL) == 0, "no alias: nothing started");
+    CHECK(calls_to(Wimp_ReportError, NULL, NULL) == 1 && strstr(fake_error_text, url) != NULL,
+          "an error box with the address (%s)", fake_error_text);
+
+    /* another message of ours coming back is left alone */
+    reset();
+    event.message.action = 0x400C1;
+    wimp_event(19, &event);
+    CHECK(calls_to(Wimp_StartTask, NULL, NULL) == 0 && calls_to(Wimp_ReportError, NULL, NULL) == 0,
+          "another message unclaimed: nothing");
+
+    /* without the hint, no Website row and no link */
+    reset();
+    fake_set(fake_hints, "SDL_RISCOS_APP_WEBSITE", NULL);
+    open_menu();
+    b = calls_to(Wimp_CreateWindow, &r, NULL) == 1 ? (const InfoBlock *)(intptr_t)r.r[1] : NULL;
+    CHECK(b && strcmp(b->icons[b->icon_count - 1].buffer, "Website") != 0, "no hint: no Website row");
+    CHECK(riscos_info_link == -1, "and no link (%d)", riscos_info_link);
 }
 
 static void test_quit(void)
@@ -1186,6 +1305,7 @@ static void *run(void *arg)
     test_prequit_answered_no();
     test_close_and_menu();
     test_menu_and_info();
+    test_info_website();
     test_mode_change();
     test_dataload();
     test_full_window_click();
