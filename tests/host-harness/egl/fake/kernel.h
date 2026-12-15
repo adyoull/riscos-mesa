@@ -7,4 +7,5 @@ _kernel_oserror *_kernel_swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out
 _kernel_oserror *_kernel_swi_c(int no, _kernel_swi_regs *in, _kernel_swi_regs *out, int *carry);
 int _kernel_osbyte(int op, int x, int y);
 int _kernel_oswrch(int c);
+_kernel_oserror *_kernel_getenv(const char *name, char *buffer, unsigned int size);
 #endif

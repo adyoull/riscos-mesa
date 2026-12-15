@@ -348,7 +348,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +static void
 +RISCOS_RestoreMouseBox(void)
- {
++{
 +    if (riscos_box_raised) {
 +        RISCOS_WriteMouseBox(0);
 +        riscos_box_raised = 0;
@@ -585,9 +585,10 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +/* 2026: mouse handling for a Wimp window. */
 +static void
 +RISCOS_PollMouseWindowed(_THIS)
-+{
-+    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-+    SDL_Mouse *mouse = SDL_GetMouse();
+ {
+     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
+     SDL_Mouse *mouse = SDL_GetMouse();
+-    SDL_Rect rect;
 +    SDL_Window *window = driverdata->wimp_sdl_window;
 +    int xeig = driverdata->xeig, yeig = driverdata->yeig;
 +    RISCOS_PointerMap map;
@@ -695,9 +696,8 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +       mouse->focus, so that once the pointer has touched a screen edge and
 +       SDL has dropped the focus, it gets it back; convert OS units with the
 +       real eigen factors instead of assuming 2 OS units per pixel. */
-     SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
-     SDL_Mouse *mouse = SDL_GetMouse();
--    SDL_Rect rect;
++    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
++    SDL_Mouse *mouse = SDL_GetMouse();
 +    SDL_Window *window = _this->windows ? _this->windows : mouse->focus;
 +    RISCOS_PointerMap map;
      _kernel_swi_regs regs;
@@ -721,13 +721,13 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    if (y < 0) y = 0;
 +    if (x >= window->w) x = window->w - 1;
 +    if (y >= window->h) y = window->h - 1;
-+
-+    if (mouse->focus != window) {
-+        SDL_SetMouseFocus(window);
-+    }
  
 -    if (mouse->x != x || mouse->y != y) {
 -        SDL_SendMouseMotion(mouse->focus, mouse->mouseID, 0, x, y);
++    if (mouse->focus != window) {
++        SDL_SetMouseFocus(window);
++    }
++
 +    if (!relative && (mouse->x != x || mouse->y != y)) {
 +        SDL_SendMouseMotion(window, mouse->mouseID, 0, x, y);
      }
@@ -776,7 +776,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +792,722 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +792,817 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -825,7 +825,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +static void
 +RISCOS_SetVar(const char *name, const char *value)
-+{
+ {
 +    _kernel_swi_regs regs;
 +    regs.r[0] = (int)name;
 +    regs.r[1] = (int)value;
@@ -911,6 +911,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +}
 +static int riscos_info_window = -1;
 +static int riscos_info_task;            /* the task it belongs to */
++static int riscos_info_link = -1;       /* its Website field's icon, or -1 */
 +
 +typedef struct RISCOS_InfoIcon
 +{
@@ -938,6 +939,82 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    return path;
 +}
 +
++/* 2026: an Info field's value: the hint, but the website without its
++   "https://", so that it fits. */
++static const char *
++RISCOS_InfoValue(const char *hint)
++{
++    const char *v = SDL_GetHint(hint);
++    if (v && SDL_strcmp(hint, "SDL_RISCOS_APP_WEBSITE") == 0) {
++        if (SDL_strncmp(v, "https://", 8) == 0)
++            v += 8;
++        else if (SDL_strncmp(v, "http://", 7) == 0)
++            v += 7;
++    }
++    return v;
++}
++
++/* 2026: opens SDL_RISCOS_APP_WEBSITE in a web browser: through the URI
++   module if it's loaded (it isn't on every RISC OS 5); else by broadcasting
++   Message_URL to a running browser; if that comes back unclaimed (event 19),
++   RISCOS_WebsiteNotTaken starts one through the URLOpen_ alias a browser
++   sets when the Filer sees it. */
++#define RISCOS_MESSAGE_URL 0x4AF80
++
++static void
++RISCOS_OpenWebsite(int task)
++{
++    const char *url = SDL_GetHint("SDL_RISCOS_APP_WEBSITE");
++    _kernel_swi_regs regs;
++    RISCOS_Message message;
++
++    if (!url || !*url || SDL_strlen(url) >= sizeof(message.data))
++        return;
++    regs.r[0] = 0;
++    regs.r[1] = (int)url;
++    regs.r[2] = task;
++    if (_kernel_swi(0x4E381 /* URI_Dispatch */, &regs, &regs) == NULL)
++        return;
++    SDL_zero(message);
++    SDL_strlcpy((char *)message.data, url, sizeof(message.data));
++    message.size = (20 + (int)SDL_strlen(url) + 1 + 3) & ~3;
++    message.action = RISCOS_MESSAGE_URL;
++    regs.r[0] = 18;                     /* User_Message_Recorded */
++    regs.r[1] = (int)&message;
++    regs.r[2] = 0;                      /* to every task */
++    _kernel_swi(Wimp_SendMessage, &regs, &regs);
++}
++
++static void
++RISCOS_WebsiteNotTaken(void)
++{
++    const char *url = SDL_GetHint("SDL_RISCOS_APP_WEBSITE");
++    char alias[40], command[300];
++    struct { int number; char text[252]; } error;
++    _kernel_swi_regs regs;
++    size_t scheme;
++
++    if (!url)
++        return;
++    scheme = SDL_strchr(url, ':') ? (size_t)(SDL_strchr(url, ':') - url) : 0;
++    if (scheme > 0 && scheme < 16) {
++        SDL_snprintf(alias, sizeof(alias), "Alias$URLOpen_%.*s", (int)scheme, url);
++        if (_kernel_getenv(alias, command, sizeof(command)) == NULL) {
++            SDL_snprintf(command, sizeof(command), "URLOpen_%.*s %s", (int)scheme, url, url);
++            regs.r[0] = (int)command;
++            if (_kernel_swi(Wimp_StartTask, &regs, &regs) == NULL)
++                return;
++        }
++    }
++    error.number = 0;
++    SDL_snprintf(error.text, sizeof(error.text),
++                 "No web browser is running or known to the Filer. The website is %s", url);
++    regs.r[0] = (int)&error;
++    regs.r[1] = 1;                      /* OK */
++    regs.r[2] = (int)RISCOS_AppName();
++    _kernel_swi(Wimp_ReportError, &regs, &regs);
++}
++
 +/* "About this program", laid out as Edit's progInfo template: labels on
 +   the left, the values in sunken fields beside them. Made again when the
 +   menu opens if a value has changed (a hint set after the first time). */
@@ -946,11 +1023,12 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +static int
 +RISCOS_InfoWindow(int task)
 +{
-+    static const char *labels[5] = { "Name", "Purpose", "Author", "Ported by", "Version" };
-+    static const char *hints[5] = { NULL, "SDL_RISCOS_APP_PURPOSE", "SDL_RISCOS_APP_AUTHOR",
-+                                    "SDL_RISCOS_APP_PORTED_BY", "SDL_RISCOS_APP_VERSION" };
-+    static char values[5][RISCOS_INFO_VALUE];
-+    char now[5][RISCOS_INFO_VALUE];
++    static const char *labels[6] = { "Name", "Purpose", "Author", "Ported by", "Version", "Website" };
++    static const char *hints[6] = { NULL, "SDL_RISCOS_APP_PURPOSE", "SDL_RISCOS_APP_AUTHOR",
++                                    "SDL_RISCOS_APP_PORTED_BY", "SDL_RISCOS_APP_VERSION",
++                                    "SDL_RISCOS_APP_WEBSITE" };
++    static char values[6][RISCOS_INFO_VALUE];
++    char now[6][RISCOS_INFO_VALUE];
 +    static const char title[] = "About this program";
 +    static const char field_valid[] = "R2";
 +    static struct {
@@ -968,15 +1046,15 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        const char *title_validation;
 +        int title_length;
 +        int icon_count;
-+        RISCOS_InfoIcon icons[10];
++        RISCOS_InfoIcon icons[12];
 +    } block;
 +    static const unsigned char colours[8] = { 7, 2, 7, 1, 12, 14, 12, 0 };
 +    _kernel_swi_regs regs;
 +    int i, rows = 0, h, w = 476, max_w;
 +
 +    SDL_memset(now, 0, sizeof(now));    /* compared whole with values */
-+    for (i = 0; i < 5; i++) {
-+        const char *v = i == 0 ? RISCOS_AppName() : SDL_GetHint(hints[i]);
++    for (i = 0; i < 6; i++) {
++        const char *v = i == 0 ? RISCOS_AppName() : RISCOS_InfoValue(hints[i]);
 +        SDL_strlcpy(now[i], v ? v : "", sizeof(now[i]));
 +    }
 +    if (riscos_info_window != -1 && riscos_info_task == task) {
@@ -993,12 +1071,13 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +       character in the desktop font, and a margin), but no wider than
 +       RISCOS_INFO_MAX_W or the screen less the labels and a margin: a
 +       longer value is cut off at the field's edge */
-+    for (i = 0; i < 5; i++)
++    for (i = 0; i < 6; i++)
 +        w = SDL_max(w, 16 * (int)SDL_strlen(values[i]) + 48);
 +    max_w = SDL_min(RISCOS_INFO_MAX_W,
 +                    ((RISCOS_ModeVar(11) + 1) << RISCOS_ModeVar(4)) - 192 - 128);
 +    w = SDL_min(w, SDL_max(476, max_w));
-+    for (i = 0; i < 5; i++) {
++    riscos_info_link = -1;
++    for (i = 0; i < 6; i++) {
 +        int top = -4 - 60 * rows;
 +        if (!values[i][0])
 +            continue;
@@ -1007,6 +1086,12 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        block.icons[2 * rows].flags = 0x1700613D;  /* text, border, filled, indirected, centred */
 +        if (16 * (int)SDL_strlen(values[i]) + 48 > w)
 +            block.icons[2 * rows].flags &= ~0x8;   /* cut off: left aligned, so its start shows */
++        if (i == 5) {
++            /* 2026: the Website field is a link: dark blue, and a click
++               (button type 3) reports it */
++            block.icons[2 * rows].flags = (block.icons[2 * rows].flags & ~0xFF00F000) | 0x18003000;
++            riscos_info_link = 2 * rows;
++        }
 +        block.icons[2 * rows].buffer = values[i];
 +        block.icons[2 * rows].validation = field_valid;
 +        block.icons[2 * rows].length = (int)SDL_strlen(values[i]) + 1;
@@ -1042,7 +1127,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +static void
 +RISCOS_IconbarMenu(_THIS, int x)
- {
++{
 +    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
 +    static const char *const texts[3] = { "Info", "Help", "Quit" };
 +    _kernel_swi_regs regs;
@@ -1199,6 +1284,12 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +               brings it back to the front, as in RDPClient */
 +            if (driverdata->full_window)
 +                RISCOS_WimpToFront(driverdata);
++        } else if (event->click.window == riscos_info_window && riscos_info_link != -1 &&
++                   event->click.icon == riscos_info_link && (event->click.buttons & 5)) {
++            /* 2026: the Info window's Website link; then close the menu */
++            RISCOS_OpenWebsite(driverdata->wimp_task);
++            regs.r[1] = -1;
++            _kernel_swi(Wimp_CreateMenu, &regs, &regs);
 +        } else if (event->click.window == -2 && event->click.icon == driverdata->iconbar_icon) {
 +            if (event->click.buttons & 2) {
 +                RISCOS_IconbarMenu(_this, event->click.x);
@@ -1240,6 +1331,10 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    case 17: /* User_Message */
 +    case 18: /* User_Message_Recorded */
 +        RISCOS_WimpMessage(_this, &event->message);
++        break;
++    case 19: /* User_Message_Acknowledge: a message of ours came back unclaimed */
++        if (event->message.action == RISCOS_MESSAGE_URL)
++            RISCOS_WebsiteNotTaken();
 +        break;
 +    default:
 +        break;

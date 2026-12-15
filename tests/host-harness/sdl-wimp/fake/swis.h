@@ -25,6 +25,8 @@
 #define Wimp_CreateMenu       0x400D4
 #define Wimp_ProcessKey       0x400DC
 #define Wimp_CloseDown        0x400DD
+#define Wimp_StartTask        0x400DE
+#define Wimp_ReportError      0x400DF
 #define Wimp_PollIdle         0x400E1
 #define Wimp_SendMessage      0x400E7
 #endif
