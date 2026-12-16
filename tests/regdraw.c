@@ -25,19 +25,30 @@
  * value seen and whose pattern value it is, if any.
  *
  * Usage: regdraw [-t secs] [-w workers] [-j swis] [-d draws] [-b batch]
- *                [-c checks] [-f file] [-o results] [-s] [-1]
+ *                [-c checks] [-m blocks] [-f file] [-o results] [-s] [-1]
  *   -t 120    seconds to run (full screen)
  *   -w 3      worker threads (0: none); -1: workers on core 0 (no MWC)
  *   -j 40     SWIs per worker job
  *   -d 2500   draws a frame; -b 25: draws between checks; -c 4 checks
  *   -f file   the file the workers read (default: the program itself)
- *   -o file   write the summary there too; -s: stop at the first difference
- * Link: -lEGL -lOSMesa -lMesaGPU (mixed), -lm
+ *   -m 0      heap blocks each worker job (and the main thread, each check
+ *             batch) mallocs, fills, checks and frees: the allocator shared
+ *             between core 0 and the workers, as a game's pathfinder uses it
+ *   -o file   write the summary there (then nothing goes to stdout or
+ *             stderr, so the desktop opens no command window); -s: stop at
+ *             the first difference
+ * It's a Wimp task when started in the desktop (as glestest -f), and gives
+ * the desktop back at the end: the screen mode is selected again, so the
+ * display shows the desktop's screen whatever the full screen present left.
+ * Link: -lEGL -lOSMesa -lMesaGPU (mixed), -lm. Needs UnixLib 5.0.3.13 or
+ * later (riscos-crossdev 1.15) for the workers to go on MWC cores; with an
+ * older UnixLib they run on core 0 and the summary says so.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <kernel.h>
 #include <swis.h>
@@ -104,13 +115,18 @@ static int stop_at_first;
 static char report[4096];
 static FILE *outf;
 
-static void say(const char *fmt, ...)
+static pthread_mutex_t say_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void say(const char *fmt, ...)     /* (the workers report heap changes too) */
 {
-    size_t n = strlen(report);
+    size_t n;
     va_list ap;
+    pthread_mutex_lock(&say_lock);
+    n = strlen(report);
     va_start(ap, fmt);
     vsnprintf(report + n, sizeof report - n, fmt, ap);
     va_end(ap);
+    pthread_mutex_unlock(&say_lock);
 }
 
 static int check_registers(unsigned seed, int pattern)
@@ -130,18 +146,68 @@ static int check_registers(unsigned seed, int pattern)
         bad = 1;
         if (bad_checks < 20 && i == 14) {
             say("DIFFERENT: the flags were &%08X, set &%08X; check %llu\n", got, want[i], checks);
-            fprintf(stderr, "regdraw: the flags were &%08X, set &%08X\n", got, want[i]);
+            if (!outf) fprintf(stderr, "regdraw: the flags were &%08X, set &%08X\n", got, want[i]);
         } else if (bad_checks < 20) {
             const char *whose = "no register's";
             for (j = 0; j < 14; j++)
                 if (got == want[j]) whose = name[j];
             say("DIFFERENT: %s was &%08X, set &%08X (it is the value set in %s); check %llu\n",
                 name[i], got, want[i], whose, checks);
-            fprintf(stderr, "regdraw: %s was &%08X, set &%08X (%s's value)\n", name[i], got, want[i], whose);
+            if (!outf) fprintf(stderr, "regdraw: %s was &%08X, set &%08X (%s's value)\n", name[i], got, want[i], whose);
         }
     }
     if (bad) bad_checks++;
     return bad;
+}
+
+/* ---- the heap check (-m) ---- */
+
+static int heap_blocks;
+static unsigned long long heap_checks, heap_bad;
+static pthread_mutex_t heap_report = PTHREAD_MUTEX_INITIALIZER;
+
+/* -m: n blocks of 16 bytes to 64 KB, each filled with a pattern made from
+   its address and size, then checked and freed in another order */
+static void heap_check_free(unsigned char **b, size_t *sz, int i)
+{
+    unsigned *w = (unsigned *) b[i];
+    int k, bad = -1;
+    if (!w) return;
+    for (k = 0; k < (int) (sz[i] / 4); k++)
+        if (w[k] != ((unsigned) (uintptr_t) b[i] ^ (unsigned) sz[i] ^ (unsigned) k * 0x9E3779B9u)) { bad = k; break; }
+    pthread_mutex_lock(&heap_report);
+    heap_checks++;
+    if (bad >= 0) {
+        heap_bad++;
+        if (heap_bad <= 10)
+            say("HEAP: block &%08X (%u bytes), word %d was &%08X, written &%08X\n",
+                (unsigned) (uintptr_t) b[i], (unsigned) sz[i], bad, w[bad],
+                (unsigned) (uintptr_t) b[i] ^ (unsigned) sz[i] ^ (unsigned) bad * 0x9E3779B9u);
+    }
+    pthread_mutex_unlock(&heap_report);
+    free(b[i]);
+}
+
+static void heap_round(unsigned *rnd, int n)
+{
+    unsigned char *b[64];
+    size_t sz[64];
+    int i, k;
+    if (n > 64) n = 64;
+    for (i = 0; i < n; i++) {
+        *rnd = *rnd * 1664525u + 1013904223u;
+        sz[i] = 16u << (*rnd >> 28 & 7) | (*rnd >> 8 & 0xFF0);  /* 16 B .. ~6 KB, some up to 64 KB */
+        if ((*rnd & 15) == 0) sz[i] = 65536;
+        b[i] = malloc(sz[i]);
+        if (b[i]) {
+            unsigned *w = (unsigned *) b[i];
+            for (k = 0; k < (int) (sz[i] / 4); k++) w[k] = (unsigned) (uintptr_t) b[i] ^ (unsigned) sz[i] ^ (unsigned) k * 0x9E3779B9u;
+        }
+    }
+    for (i = n - 1; i >= 0; i -= 2)
+        heap_check_free(b, sz, i);
+    for (i = n - 2; i >= 0; i -= 2)
+        heap_check_free(b, sz, i);
 }
 
 /* ---- the workers ---- */
@@ -152,12 +218,24 @@ static unsigned job_gen;
 static int jobs_left, quit_workers, swis_per_job = 40;
 static unsigned long long worker_swis;
 static const char *read_file;
+static int workers_on_mwc;
+
+/* On an MWC worker core TPIDRURO holds the thread's MWC data; on core 0
+   (and without MWC) it's 0. As drm_riscos.c's on_worker(). */
+static int on_worker_core(void)
+{
+    unsigned v;
+    __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));
+    return v != 0;
+}
 
 static void *worker(void *arg)
 {
-    unsigned seen = 0, n = 0;
+    unsigned seen = 0, n = 0, rnd = (unsigned) (uintptr_t) arg * 2654435761u;
     char buf[1024];
-    (void) arg;
+    pthread_mutex_lock(&lock);
+    workers_on_mwc += on_worker_core();
+    pthread_mutex_unlock(&lock);
     for (;;) {
         int i;
         pthread_mutex_lock(&lock);
@@ -175,6 +253,8 @@ static void *worker(void *arg)
             FILE *f = fopen(read_file, "rb");
             if (f) { fread(buf, 1, sizeof buf, f); fclose(f); }
         }
+        if (heap_blocks)
+            heap_round(&rnd, heap_blocks);
 
         pthread_mutex_lock(&lock);
         worker_swis += swis_per_job;
@@ -191,6 +271,44 @@ static const char *vs_src =
 static const char *fs_src =
     "precision mediump float; uniform vec4 col;\n"
     "void main() { gl_FragColor = col; }\n";
+
+/* ---- the desktop ---- */
+
+static int task;
+
+static int wimp_start(void)
+{
+    static const int messages[] = { 0 };
+    _kernel_swi_regs r;
+    r.r[0] = 380; r.r[1] = 0x4B534154; r.r[2] = (int) "regdraw"; r.r[3] = (int) messages;
+    if (_kernel_swi(Wimp_Initialise, &r, &r) != NULL)
+        return 0;
+    task = r.r[1];
+    return 1;
+}
+
+/* Gives the screen back and writes the summary. In the desktop the mode is
+   selected again (Wimp_SetMode with the mode in use), which puts the
+   display back on the desktop's screen memory whatever the full screen
+   present left it showing, then the whole screen is redrawn. */
+static void finish(int in_desktop)
+{
+    _kernel_swi_regs r;
+    if (in_desktop) {
+        r.r[0] = 1;                                         /* OS_ScreenMode 1: the mode in use */
+        if (_kernel_swi(OS_ScreenMode, &r, &r) == NULL) {
+            r.r[0] = r.r[1];
+            _kernel_swi(Wimp_SetMode, &r, &r);
+        }
+        r.r[0] = -1; r.r[1] = 0; r.r[2] = 0; r.r[3] = 0x7FFF; r.r[4] = 0x7FFF;
+        _kernel_swi(Wimp_ForceRedraw, &r, &r);
+        r.r[0] = task; r.r[1] = 0x4B534154;
+        _kernel_swi(Wimp_CloseDown, &r, &r);
+        task = 0;
+    }
+    if (outf) { fputs(report, outf); fclose(outf); outf = NULL; }
+    else fputs(report, stdout);
+}
 
 static GLuint compile(GLenum type, const char *src)
 {
@@ -209,7 +327,7 @@ int main(int argc, char **argv)
     unsigned seed = 0x13572468u;
     long frames = 0;
     pthread_t th[16];
-    int made = 0, on_workers = 0;
+    int made = 0, on_workers = 0, in_desktop;
     EGLDisplay dpy;
     EGLConfig cfg;
     EGLContext ctx;
@@ -231,6 +349,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-b") && i + 1 < argc) batch = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-c") && i + 1 < argc) nchecks = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-f") && i + 1 < argc) read_file = argv[++i];
+        else if (!strcmp(argv[i], "-m") && i + 1 < argc) heap_blocks = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) outf = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "-s")) stop_at_first = 1;
         else if (!strcmp(argv[i], "-1")) on_core0 = 1;
@@ -245,11 +364,13 @@ int main(int argc, char **argv)
         pthread_attr_init(&a);
         if (!on_core0 && pthread_attr_setmwc_np && pthread_attr_setmwc_np(&a, 1) == 0)
             on_workers++;
-        r = pthread_create(&th[i], &a, worker, NULL);
+        r = pthread_create(&th[i], &a, worker, (void *) (uintptr_t) (i + 1));
         pthread_attr_destroy(&a);
         if (r == 0) made++;
     }
     nworkers = made;
+
+    in_desktop = wimp_start();
 
     /* the GPU, full screen */
     dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -257,7 +378,8 @@ int main(int argc, char **argv)
         (ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr)) == EGL_NO_CONTEXT ||
         (surf = eglCreateWindowSurface(dpy, cfg, EGL_RISCOS_SCREEN_WINDOW, NULL)) == EGL_NO_SURFACE ||
         !eglMakeCurrent(dpy, surf, surf, ctx)) {
-        printf("regdraw: EGL setup failed (0x%04x)\n", eglGetError());
+        say("regdraw: EGL setup failed (0x%04x)\n", eglGetError());
+        finish(in_desktop);
         return 1;
     }
     eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
@@ -266,12 +388,12 @@ int main(int argc, char **argv)
     {
         GLuint vs = compile(GL_VERTEX_SHADER, vs_src), fs = compile(GL_FRAGMENT_SHADER, fs_src);
         GLint ok = 0;
-        if (!vs || !fs) { printf("regdraw: shaders failed\n"); return 1; }
+        if (!vs || !fs) { say("regdraw: shaders failed\n"); finish(in_desktop); return 1; }
         glAttachShader(prog, vs);
         glAttachShader(prog, fs);
         glLinkProgram(prog);
         glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-        if (!ok) { printf("regdraw: link failed\n"); return 1; }
+        if (!ok) { say("regdraw: link failed\n"); finish(in_desktop); return 1; }
     }
     glUseProgram(prog);
     u_xf = glGetUniformLocation(prog, "xf");
@@ -284,10 +406,11 @@ int main(int argc, char **argv)
     glBindBuffer(GL_ARRAY_BUFFER, vbo[1]);
     glBufferData(GL_ARRAY_BUFFER, sizeof offs, offs, GL_STATIC_DRAW);
 
-    say("regdraw: %s, %dx%d full screen; %d workers (%d asked for an MWC core), %d SWIs a job; "
-        "%d draws a frame, %d checks every %d draws\n",
-        (const char *) glGetString(GL_RENDERER), w, h, nworkers, on_workers, swis_per_job,
-        draws, nchecks, batch);
+    say("regdraw: %s, %dx%d full screen; %d workers (%d asked for an MWC core%s), %d SWIs a job; "
+        "%d draws a frame, %d checks every %d draws; heap blocks %d\n",
+        (const char *) glGetString(GL_RENDERER), w, h, nworkers, on_workers,
+        pthread_attr_setmwc_np ? "" : ": this UnixLib has no MWC", swis_per_job,
+        draws, nchecks, batch, heap_blocks);
 
     tstart = hr_seconds();
     while ((t = hr_seconds() - tstart) < limit && !(stop_at_first && bad_checks)) {
@@ -330,6 +453,8 @@ int main(int argc, char **argv)
                     seed = seed * 1664525u + 1013904223u;
                     check_registers(seed, (int) (checks % 5));
                 }
+                if (heap_blocks)
+                    heap_round(&seed, heap_blocks / 4 + 1);
             }
         }
         eglSwapBuffers(dpy, surf);
@@ -345,12 +470,15 @@ int main(int argc, char **argv)
         pthread_join(th[i], NULL);
 
     say("%ld frames in %.1f s (%.1f fps), %llu register checks, %llu with a difference; "
-        "%llu SWIs made by the workers\n",
-        frames, t, frames / (t > 0 ? t : 1), checks, bad_checks, worker_swis);
-    say(bad_checks ? "regdraw: FAILED\n" : "regdraw: all checks passed\n");
+        "%llu SWIs made by the workers, %d of %d workers ran on MWC worker cores; "
+        "%llu heap blocks checked, %llu changed\n",
+        frames, t, frames / (t > 0 ? t : 1), checks, bad_checks, worker_swis,
+        workers_on_mwc, nworkers, heap_checks, heap_bad);
+    say(bad_checks || heap_bad ? "regdraw: FAILED\n" : "regdraw: all checks passed\n");
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, surf);
+    eglDestroyContext(dpy, ctx);
     eglTerminate(dpy);
-    fputs(report, stdout);
-    if (outf) { fputs(report, outf); fclose(outf); }
-    return bad_checks ? 1 : 0;
+    finish(in_desktop);
+    return bad_checks || heap_bad ? 1 : 0;
 }
