@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-30 (in development)
+
+- New test program `gpu-regdraw` (in the mixed tests): a game-like GPU draw load (2,500 small draws a frame, uniforms and one or two vertex buffers), with the main thread's r0–r12, lr and condition flags checked between draws, while worker threads (on Multicore (MWC) worker cores, where UnixLib and MWC allow) wake each frame and make SWIs that core 0 runs for them. A changed register is reported with the value seen and whose value it was. Asked for by Multicore after 0 A.D.'s crashes on the ARMX6, where the main thread's registers or flags changed between two instructions in Mesa's draw code only with threads on the worker cores.
+
 ## 20.3.5-29: the i.MX6's Vivante GPU (etnaviv) presented by the GPU, and GPU presents for more of what programs show
 
 This release is mostly for the i.MX6 (ARMX6) and its Vivante GC2000, driven by EtnaRender and the GPU library `libMesaGPU`, Mesa 26.1.6's etnaviv driver. Every RISC3D driver (V3DRender, VC4Render, EtnaRender) goes through libMesaGPU (Mesa 26.1.6); Mesa 20.3.5 (libOSMesa) is the software renderer only. In this release:
