@@ -114,7 +114,7 @@ struct v3dm_context {
    V3DRender's own requests (present, imported memory, the GPU's tiles
    shown); etnaviv has EtnaRender's present and imported memory
    (GEM_USERPTR); vc4 draws into a buffer that is read back */
-enum { KIND_V3D, KIND_VC4, KIND_ETNAVIV };
+enum { KIND_V3D, KIND_VC4, KIND_ETNAVIV, KIND_PANFROST };
 
 static struct {
     int fd;
@@ -142,7 +142,7 @@ static struct {
     int present_compute;        /* V3DM$PresentCompute 1: 1:1 presents as a "scaled" one, on the compute engine */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
-    int kind;                   /* KIND_V3D, KIND_VC4 or KIND_ETNAVIV: Mesa's driver for the module */
+    int kind;                   /* KIND_V3D, KIND_VC4, KIND_ETNAVIV or KIND_PANFROST: Mesa's driver for the module */
     char error[160];
 } dev;
 
@@ -740,6 +740,16 @@ static struct pipe_screen *create_etnaviv(int fd, struct pipe_screen_config *con
     return etna_screen_create(d, gpu, npu, NULL);
 }
 
+/* panfrost (20.3.5-30): Mali Midgard and Bifrost (PanRender: the RK3399's
+   Mali-T860). Mesa's screen on the module's file itself, not a dup() of it
+   (the riscos-mesa patch: the device doesn't own it, v3dm closes it) */
+struct pipe_screen *panfrost_create_screen(int fd, const struct pipe_screen_config *config,
+                                           struct renderonly *ro);
+static struct pipe_screen *create_panfrost(int fd, struct pipe_screen_config *config)
+{
+    return panfrost_create_screen(fd, config, NULL);
+}
+
 /* Touch KB of stack below the caller, so the stack has grown (on RISC OS,
    by ARMEABISupport's abort handler) before RESERVE NOW claims its pages.
    On the Pi with V3DRender 0.49, a program whose stack first needed a new
@@ -764,6 +774,7 @@ static const struct {
     { "v3d", create_v3d },              /* Raspberry Pi 4 and 400 (V3DRender) */
     { "vc4", create_vc4 },              /* Raspberry Pi 1, 2, 3 and Zero (VC4Render) */
     { "etnaviv", create_etnaviv },      /* i.MX6's Vivante GC2000 and others (EtnaRender) */
+    { "panfrost", create_panfrost },    /* RK3399's Mali-T860 and other Malis (PanRender, 20.3.5-30) */
     /* another GPU's module: a row here, and its Mesa driver in build-v3d.sh */
 };
 
@@ -802,7 +813,7 @@ int v3dm_init(void)
         v3dm_say_refused();
         return 0;
     }
-    dev.kind = i == 0 ? KIND_V3D : i == 1 ? KIND_VC4 : KIND_ETNAVIV;
+    dev.kind = i == 0 ? KIND_V3D : i == 1 ? KIND_VC4 : i == 2 ? KIND_ETNAVIV : KIND_PANFROST;
     dev.tiled = dev.kind == KIND_V3D && getenv("V3DM$Tiled") != NULL;
     dev.no_cached = dev.tiled || getenv("V3DM$Uncached") != NULL;
     dev.no_import = dev.tiled || getenv("V3DM$NoImport") != NULL;
@@ -892,7 +903,7 @@ int v3dm_init(void)
     if (!dev.fscreen) {
         snprintf(dev.error, sizeof dev.error, "no memory");
         dev.screen->destroy(dev.screen);
-        if (dev.kind == KIND_ETNAVIV)
+        if (dev.kind == KIND_ETNAVIV || dev.kind == KIND_PANFROST)
             drm_riscos_close(dev.fd);
         dev.screen = NULL;
         dev.fd = 0;
@@ -928,8 +939,8 @@ void v3dm_shutdown(void)
     st_screen_destroy(dev.fscreen);
     FREE(dev.fscreen);
     dev.screen->destroy(dev.screen);     /* v3d, vc4: closes the module's file */
-    if (dev.kind == KIND_ETNAVIV)
-        drm_riscos_close(dev.fd);        /* (etnaviv's device doesn't own it) */
+    if (dev.kind == KIND_ETNAVIV || dev.kind == KIND_PANFROST)
+        drm_riscos_close(dev.fd);        /* (etnaviv's and panfrost's devices don't own it) */
     dev.screen = NULL;
     dev.fscreen = NULL;
     dev.fd = 0;
@@ -2069,8 +2080,8 @@ struct v3dm_presenter {
 v3dm_presenter *v3dm_presenter_create(void)
 {
     v3dm_presenter *pr;
-    if (!v3dm_init() || dev.kind == KIND_VC4)
-        return NULL;                    /* (VC4Render has no present) */
+    if (!v3dm_init() || dev.kind == KIND_VC4 || dev.kind == KIND_PANFROST)
+        return NULL;                    /* (VC4Render and PanRender have no present) */
     pr = CALLOC_STRUCT(v3dm_presenter);
     if (!pr)
         return NULL;

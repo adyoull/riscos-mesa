@@ -3944,3 +3944,105 @@ diff -ruN a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_cont
     GET_CURRENT_CONTEXT(save_ctx);
     if (save_ctx) {
        save_drawbuffer = save_ctx->WinSysDrawBuffer;
+diff -ruN a/src/gallium/drivers/panfrost/pan_bo.c b/src/gallium/drivers/panfrost/pan_bo.c
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -3,6 +3,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#ifdef __riscos__
++#include <drm_riscos.h>
++#endif
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <pthread.h>
+@@ -343,7 +346,12 @@
+    if (!bo->ptr.cpu)
+       return;
+ 
++#ifdef __riscos__
++   /* riscos-mesa: the BO's address in the program stays (PanRender) */
++   if (drm_riscos_munmap((void *)(uintptr_t)bo->ptr.cpu, panfrost_bo_size(bo))) {
++#else
+    if (os_munmap((void *)(uintptr_t)bo->ptr.cpu, panfrost_bo_size(bo))) {
++#endif
+       mesa_loge("munmap failed: %s", strerror(errno));
+       abort();
+    }
+diff -ruN a/src/gallium/drivers/panfrost/pan_device.c b/src/gallium/drivers/panfrost/pan_device.c
+--- a/src/gallium/drivers/panfrost/pan_device.c
++++ b/src/gallium/drivers/panfrost/pan_device.c
+@@ -33,11 +33,19 @@
+ {
+    dev->memctx = memctx;
+ 
++#ifdef __riscos__
++   /* riscos-mesa: fd is the GPU module's file (RISC3D), not a UnixLib
++    * descriptor; the caller (v3dm.c) opens and closes it */
++   dev->kmod.dev = pan_kmod_dev_create(fd, 0, NULL);
++   if (!dev->kmod.dev)
++      return -1;
++#else
+    dev->kmod.dev = pan_kmod_dev_create(fd, PAN_KMOD_DEV_FLAG_OWNS_FD, NULL);
+    if (!dev->kmod.dev) {
+       close(fd);
+       return -1;
+    }
++#endif
+ 
+    dev->arch = pan_arch(dev->kmod.dev->props.gpu_id);
+    dev->model = pan_get_model(dev->kmod.dev->props.gpu_id,
+diff -ruN a/src/gallium/drivers/panfrost/pan_disk_cache.c b/src/gallium/drivers/panfrost/pan_disk_cache.c
+--- a/src/gallium/drivers/panfrost/pan_disk_cache.c
++++ b/src/gallium/drivers/panfrost/pan_disk_cache.c
+@@ -145,10 +145,20 @@
+ /**
+  * Initialize the on-disk shader cache.
+  */
++#ifdef __riscos__
++/* riscos-mesa: no ELF build-id at run time (see v3d_disk_cache.c) */
++const char *riscos_mesa_cache_id(void);
++#endif
++
+ void
+ panfrost_disk_cache_init(struct panfrost_screen *screen)
+ {
+-#ifdef ENABLE_SHADER_CACHE
++#if defined(ENABLE_SHADER_CACHE) && defined(__riscos__)
++   uint64_t riscos_flags = screen->dev.debug;
++   riscos_flags |= ((uint64_t)(midgard_debug | bifrost_debug) << 32);
++   screen->disk_cache = disk_cache_create(screen->base.get_name(&screen->base),
++                                          riscos_mesa_cache_id(), riscos_flags);
++#elif defined(ENABLE_SHADER_CACHE)
+    const char *renderer = screen->base.get_name(&screen->base);
+ 
+    const struct build_id_note *note =
+diff -ruN a/src/panfrost/lib/kmod/pan_kmod.h b/src/panfrost/lib/kmod/pan_kmod.h
+--- a/src/panfrost/lib/kmod/pan_kmod.h
++++ b/src/panfrost/lib/kmod/pan_kmod.h
+@@ -18,6 +18,9 @@
+ 
+ #pragma once
+ 
++#ifdef __riscos__
++#include <drm_riscos.h>
++#endif
+ #include <fcntl.h>
+ #include <inttypes.h>
+ #include <unistd.h>
+@@ -696,8 +699,14 @@
+    if (mmap_offset < 0)
+       return MAP_FAILED;
+ 
++#ifdef __riscos__
++   /* riscos-mesa: the offset is the BO's address already (PanRender) */
++   host_addr =
++      drm_riscos_mmap(host_addr, bo->size, prot, flags, bo->dev->fd, mmap_offset);
++#else
+    host_addr =
+       os_mmap(host_addr, bo->size, prot, flags, bo->dev->fd, mmap_offset);
++#endif
+    if (host_addr == MAP_FAILED)
+       mesa_loge("mmap(..., size=%" PRIu64 ", prot=%d, flags=0x%x) failed: %s",
+                 bo->size, prot, flags, strerror(errno));

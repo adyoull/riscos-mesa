@@ -6,6 +6,15 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 
 ## 20.3.5-30 (in development)
 
+- **Mesa's panfrost driver in the GPU library, for PanRender (the RK3399's Arm Mali-T860, Midgard):** `libMesaGPU` now carries Mesa 26.1.6's panfrost as well as v3d, vc4 and etnaviv. When RISC3D names the "panfrost" DRM device, programs draw on the Mali GPU through PanRender (0.03, uAPI panfrost 1.4). Before, they drew in software.
+  - **Not yet run on an RK3399:** a test kit for one went out with this release.
+  - **Not offered, as PanRender doesn't have them:**
+    - the GPU's present: frames are read back and plotted, as with VC4Render;
+    - memory the program owns (`EGL_RISCOS_image_memory`): refused, with a reason.
+  - **Waits:** `PANFROST_WAIT_BO` waits in slices, as the other waits do.
+  - **RISC OS changes in Mesa:** panfrost's mmap/munmap go through the libdrm layer; RISC3D's file is opened and closed by the library, not the driver; the shader cache's identity is the library's.
+  - **The build** now needs LLVM, libclang, libclc and the SPIR-V translator on the build machine. Panfrost compiles its helper shaders from OpenCL C with three programs built natively first (`build-v3d.sh`). `build/ci.sh` installs them on the riscos-crossdev image.
+  - **The library is about 25 MB** (20 MB before). The few C library names panfrost uses that older programs don't export (`getpagesize`, `ioctl`, `mmap64`, `munmap`, `mprotect`, `perror`, `poll`, `random`, `strncasecmp`, `strncat`) are inside it, so programs linked with an older !MesaLibs still load it.
 - **EGL, a surface the GPU presents, replotted from another thread (reported by the OpenJDK port):** NASA WorldWind's globe showed black. Java's Wimp thread replots the window with `eglPlotSurfaceRISCOS`, while the context is current on its event thread, which draws and swaps. The present needs the context, so the Wimp thread plotted the surface's sprite, and a presented surface's sprite had no picture. Programs that swap often, such as JoglCube, hid it. Now, once a presented surface is replotted from a thread where its context isn't current, each swap also reads the frame back into the sprite, not overlapped, and the GPU still presents it. Other programs are unchanged. The host harness checks this with a second thread's redraw loop.
 - **EGL, a thread ending with a context current (reported by the OpenJDK port):** every JOGL program crashed at exit (pc 0). JOGL had destroyed its context from another thread, and the native thread that still had it current then ended. EGL's thread-exit handler flushed that context, but by then UnixLib had already taken the thread's other keys away, so OSMesa's dispatch read as none and glFlush jumped to address 0. A thread's end now only updates EGL's records, with no call into GL, OSMesa or RISC3D. Contexts and surfaces that were waiting to be destroyed go at the next EGL call from a running thread. The host harness checks this, with GL and OSMesa calls counted after the thread returns.
 

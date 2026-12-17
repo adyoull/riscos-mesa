@@ -2,7 +2,8 @@
 # The GPU library, libMesaGPU: Mesa 26.1.6 with its v3d gallium driver for
 # the Raspberry Pi 4's GPU on native RISC OS (V3DRender, reached only
 # through RISC3D), and (20.3.5-27) vc4 for the Pi 2 and 3 (VC4Render;
-# the build is ARMv7, so not the Pi 1 or Zero) and etnaviv for the i.MX6 (EtnaRender), behind riscos-mesa's EGL and OSMesa (RISC3D's "two
+# the build is ARMv7, so not the Pi 1 or Zero) and etnaviv for the i.MX6 (EtnaRender), and
+# (20.3.5-30) panfrost for the RK3399's Mali-T860 (PanRender), behind riscos-mesa's EGL and OSMesa (RISC3D's "two
 # Mesas": Mesa 20.3.5 stays the software renderer). Also the test programs
 # v3dtri and v3dgles2.
 #
@@ -90,6 +91,32 @@ Cflags: -I$O/zinc
 Libs: -L$STAGE/lib -lz
 EOF
 
+# ---- panfrost's build tools (20.3.5-30) ----
+# Mesa's panfrost driver (Mali Midgard and Bifrost: PanRender on the
+# RK3399) has its helper shaders written in OpenCL C, compiled while Mesa
+# builds by three programs that run on the build machine: mesa_clc
+# (OpenCL C to SPIR-V, through LLVM, libclc and the SPIR-V translator),
+# vtn_bindgen2 and panfrost_compile. They are built here once, natively,
+# from the same patched source, and the cross build uses them
+# (-Dmesa-clc=system -Dprecomp-compiler=system). Needs LLVM, libclc and
+# LLVMSPIRVLib on the build machine (Ubuntu: llvm-18-dev libclang-18-dev
+# libclang-cpp18-dev libclc-18-dev libllvmspirvlib-18-dev spirv-tools).
+# (kept across patch changes: the RISC OS patch doesn't change them)
+NT=$R/build-v3d/native-tools
+NTV="$V-1"
+if [ ! -x "$NT/src/panfrost/clc/panfrost_compile" ] || [ "$(cat "$NT/.tools-version" 2>/dev/null)" != "$NTV" ]; then
+  rm -rf "$NT"
+  PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON setup "$NT" "$M" --buildtype=release \
+    -Dplatforms= -Dgallium-drivers= -Dvulkan-drivers= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+    -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dmesa-clc=enabled \
+    -Dprecomp-compiler=enabled -Dtools=panfrost -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled \
+    -Dxmlconfig=disabled -Dbuild-tests=false -Dshader-cache=disabled -Dvideo-codecs= -Dgallium-va=disabled >/dev/null
+  PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" ninja -C "$NT" src/compiler/clc/mesa_clc \
+    src/compiler/spirv/vtn_bindgen2 src/panfrost/clc/panfrost_compile
+  echo "$NTV" > "$NT/.tools-version"
+fi
+export PATH="$NT/src/compiler/clc:$NT/src/compiler/spirv:$NT/src/panfrost/clc:$PATH"
+
 # ---- Mesa ----
 # The libdrm layer's headers on every file: the v3d driver and util include
 # xf86drm.h, and drm.h's sys/ioccom.h must be the layer's.
@@ -102,16 +129,18 @@ open(sys.argv[2], 'w').write(s)
 EOF
 if [ ! -f "$MB/build.ninja" ]; then
   PKG_CONFIG_LIBDIR="$O/pc" PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON setup "$MB" "$M" --cross-file "$O/cross.txt" --buildtype=release \
-    -Db_staticpic=$([ -n "${RO_PIC:-}" ] && echo true || echo false) -Ddefault_library=static -Dplatforms= -Dgallium-drivers=v3d,vc4,etnaviv -Dvulkan-drivers= \
+    -Db_staticpic=$([ -n "${RO_PIC:-}" ] && echo true || echo false) -Ddefault_library=static -Dplatforms= -Dgallium-drivers=v3d,vc4,etnaviv,panfrost -Dvulkan-drivers= \
     -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled -Dgles1=enabled -Dgles2=enabled \
     -Dopengl=true -Dshared-glapi=enabled -Dzstd=disabled -Dzlib=enabled -Dexpat=disabled \
     -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dtools= \
-    -Dshader-cache=enabled -Dshader-cache-max-size=64M -Dxmlconfig=disabled -Dperfetto=false -Dvideo-codecs= -Dgallium-va=disabled
+    -Dshader-cache=enabled -Dshader-cache-max-size=64M -Dxmlconfig=disabled -Dperfetto=false -Dvideo-codecs= -Dgallium-va=disabled \
+    -Dmesa-clc=system -Dprecomp-compiler=system -Dspirv-tools=disabled
 fi
 # The shader disk cache (riscos-mesa's patch: <Choices$Write>.MesaLibs.
 # ShaderCache, 64 MB, written as shaders are made): also set on a build
 # directory made before it was turned on.
-PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON configure "$MB" -Dshader-cache=enabled -Dshader-cache-max-size=64M -Dgallium-drivers=v3d,vc4,etnaviv >/dev/null
+PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON configure "$MB" -Dshader-cache=enabled -Dshader-cache-max-size=64M -Dgallium-drivers=v3d,vc4,etnaviv,panfrost \
+  -Dmesa-clc=system -Dprecomp-compiler=system -Dspirv-tools=disabled >/dev/null
 LIBS="src/mesa/libmesa.a src/gallium/drivers/v3d/libv3d.a src/gallium/drivers/v3d/libv3d-v42.a
   src/gallium/drivers/v3d/libv3d-v71.a src/broadcom/compiler/libbroadcom_compiler.a
   src/broadcom/libbroadcom_v3d.a src/broadcom/libbroadcom-v42.a src/broadcom/libbroadcom-v71.a
@@ -125,7 +154,23 @@ LIBS="src/mesa/libmesa.a src/gallium/drivers/v3d/libv3d.a src/gallium/drivers/v3
   src/gallium/drivers/vc4/libvc4.a src/gallium/drivers/vc4/libvc4_neon.a
   src/gallium/drivers/etnaviv/libetnaviv.a src/etnaviv/drm/libetnaviv_drm.a
   src/etnaviv/hwdb/libetnaviv_hwdb.a src/etnaviv/isa/libetnaviv_decode.a
-  src/etnaviv/isa/libetnaviv_encode.a src/compiler/isaspec/libisaspec.a"
+  src/etnaviv/isa/libetnaviv_encode.a src/compiler/isaspec/libisaspec.a
+  src/gallium/drivers/panfrost/libpanfrost-v10.a src/gallium/drivers/panfrost/libpanfrost-v12.a src/gallium/drivers/panfrost/libpanfrost-v13.a
+  src/gallium/drivers/panfrost/libpanfrost-v4.a src/gallium/drivers/panfrost/libpanfrost-v5.a src/gallium/drivers/panfrost/libpanfrost-v6.a
+  src/gallium/drivers/panfrost/libpanfrost-v7.a src/gallium/drivers/panfrost/libpanfrost-v9.a src/gallium/drivers/panfrost/libpanfrost.a
+  src/gallium/winsys/panfrost/drm/libpanfrostwinsys.a src/panfrost/compiler/bifrost/libpanfrost_bifrost.a src/panfrost/compiler/bifrost/libpanfrost_bifrost_disasm.a
+  src/panfrost/compiler/libpanfrost_compiler.a src/panfrost/compiler/midgard/libpanfrost_midgard.a src/panfrost/compiler/midgard/libpanfrost_midgard_disasm.a
+  src/panfrost/genxml/libpandecode-arch-v10.a src/panfrost/genxml/libpandecode-arch-v12.a src/panfrost/genxml/libpandecode-arch-v13.a
+  src/panfrost/genxml/libpandecode-arch-v4.a src/panfrost/genxml/libpandecode-arch-v5.a src/panfrost/genxml/libpandecode-arch-v6.a
+  src/panfrost/genxml/libpandecode-arch-v7.a src/panfrost/genxml/libpandecode-arch-v9.a src/panfrost/genxml/libpanfrost_decode.a
+  src/panfrost/lib/kmod/libpankmod_lib.a src/panfrost/lib/libpan-arch-v10.a src/panfrost/lib/libpan-arch-v12.a
+  src/panfrost/lib/libpan-arch-v13.a src/panfrost/lib/libpan-arch-v4.a src/panfrost/lib/libpan-arch-v5.a
+  src/panfrost/lib/libpan-arch-v6.a src/panfrost/lib/libpan-arch-v7.a src/panfrost/lib/libpan-arch-v9.a
+  src/panfrost/lib/libpan-format-v10.a src/panfrost/lib/libpan-format-v12.a src/panfrost/lib/libpan-format-v13.a
+  src/panfrost/lib/libpan-format-v5.a src/panfrost/lib/libpan-format-v6.a src/panfrost/lib/libpan-format-v7.a
+  src/panfrost/lib/libpan-format-v9.a src/panfrost/lib/libpanfrost_lib.a src/panfrost/model/libpanfrost_model_lib.a
+  src/panfrost/perf/libpanfrost_perf.a src/panfrost/shared/libpanfrost_shared.a
+  src/panfrost/compiler/bifrost/valhall/libpanfrost_valhall_disasm.a"
 # (ninja runs meson's own Python helpers: MESON_PYTHONPATH, if set, is the
 # PYTHONPATH that finds MESON's meson rather than another one: build/ci.sh)
 PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" ninja -C "$MB" $LIBS
@@ -165,7 +210,9 @@ rm -f "$O/libv3dm.a"; $AR rcs "$O/libv3dm.a" "$O/v3dm.o" "$O/v3dm_etna.o" "$O/v3
 python3 "$R/tools/gpu-functions.py" "$HOST-nm" "$MB/src/mesa/glapi/glapi/libglapi_bridge.a" "$O/gpu_functions.c"
 $CC $RO_CFLAGS -Wall -I"$R/v3d/include" -c "$O/gpu_functions.c" -o "$O/gpu_functions.o"
 $CC $RO_CFLAGS -Wall -I"$R/v3d/include" -I"$R/v3d/frontend" -c "$R/v3d/gpu/riscos_mesa_gpu.c" -o "$O/riscos_mesa_gpu.o"
-$HOST-ld -r -o "$O/mesagpu-all.o" "$O/riscos_mesa_gpu.o" "$O/gpu_functions.o" --start-group "$O/libv3dm.a" \
+# (20.3.5-30: panfrost's few C library names, in the GPU library only)
+$CC $RO_CFLAGS -Wall -fno-builtin -c "$R/v3d/frontend/v3dm_libc.c" -o "$O/v3dm_libc.o"
+$HOST-ld -r -o "$O/mesagpu-all.o" "$O/riscos_mesa_gpu.o" "$O/gpu_functions.o" "$O/v3dm_libc.o" --start-group "$O/libv3dm.a" \
   $(for l in $LIBS; do echo "$MB/$l"; done) "$O/lib/libdrm.a" "$STAGE/lib/libz.a" --end-group
 # Every name it defines gets a prefix, all but riscos_mesa_gpu are made
 # local, and the COMDAT groups go (-R .group: their sections become plain

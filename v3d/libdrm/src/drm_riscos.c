@@ -42,6 +42,7 @@
 #include "drm-uapi/v3d_drm.h"   /* (V3DM$Stats: CREATE_BO sizes) */
 #include "drm-uapi/vc4_drm.h"   /* (waits in slices) */
 #include "drm-uapi/etnaviv_drm.h"
+#include "drm-uapi/panfrost_drm.h"  /* (20.3.5-30: PanRender's WAIT_BO in slices) */
 #include "drm_riscos.h"
 #include "drm_riscos_fake.h"
 #include "drm_riscos_dump.h"
@@ -529,6 +530,18 @@ static const char *request_name(unsigned long request)
         case 0x6447: return "WAIT_FENCE";
         case 0x6448: return "USERPTR";
         case 0x6449: return "GEM_WAIT";
+        default: break;
+        }
+    if (!strcmp(device.name, "panfrost"))       /* (20.3.5-30) */
+        switch (request & 0xffff) {
+        case 0x6440: return "SUBMIT";
+        case 0x6441: return "WAIT_BO";
+        case 0x6442: return "CREATE_BO";
+        case 0x6443: return "MMAP_BO";
+        case 0x6444: return "GET_PARAM";
+        case 0x6445: return "GET_BO_OFFSET";
+        case 0x6448: return "MADVISE";
+        case 0x6449: return "SET_LABEL_BO";
         default: break;
         }
     switch (request & 0xffff) {
@@ -1300,6 +1313,14 @@ static _kernel_oserror *ioctl_maybe_sliced(int fd, unsigned long request, void *
             return wait_relative(fd, request, arg, (uint64_t *) &((struct drm_vc4_wait_seqno *) arg)->timeout_ns, r);
         if (!strcmp(n, "vc4") && request == DRM_IOCTL_VC4_WAIT_BO)
             return wait_relative(fd, request, arg, (uint64_t *) &((struct drm_vc4_wait_bo *) arg)->timeout_ns, r);
+        /* (20.3.5-30) panfrost's WAIT_BO: an absolute deadline already on
+           the module's clock (PanRender: Mesa's panfrost only ever asks 0,
+           look, or INT64_MAX, for ever), in slices as SYNCOBJ_WAIT */
+        if (!strcmp(n, "panfrost") && request == DRM_IOCTL_PANFROST_WAIT_BO) {
+            struct drm_panfrost_wait_bo *a = arg;
+            if (a->timeout_ns > 0)
+                return wait_absolute(fd, request, arg, (int64_t *) &a->timeout_ns, r);
+        }
         if (!strcmp(n, "etnaviv")) {
             struct drm_etnaviv_timespec *ts = NULL;
             if (request == DRM_IOCTL_ETNAVIV_WAIT_FENCE) {
@@ -1543,6 +1564,15 @@ void drmFreeVersion(drmVersionPtr v)
 }
 
 /* ---- sync objects ---- */
+
+/* (20.3.5-30: panfrost's kmod) as libdrm's: GEM_CLOSE */
+int drmCloseBufferHandle(int fd, uint32_t handle)
+{
+    struct drm_gem_close c;
+    memset(&c, 0, sizeof c);
+    c.handle = handle;
+    return drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
+}
 
 int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
 {

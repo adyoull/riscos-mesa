@@ -64,6 +64,17 @@ fi
 echo "compiler: $("$GCCSDK_ENV/bin/arm-riscos-gnueabihf-gcc" --version | head -1)"
 echo "meson $(meson --version), Mako $(python3 -c 'import mako; print(mako.__version__)'); for the GPU library meson $($MESON --version)"
 
+# (20.3.5-30) Mesa's panfrost driver (PanRender) compiles its helper
+# shaders from OpenCL C while it builds: LLVM, libclang, libclc and the
+# SPIR-V translator on the build machine (build-v3d.sh). Installed here
+# when missing and apt-get can (the riscos-crossdev image: Ubuntu 24.04,
+# LLVM 18; GitHub's container runs as root).
+if ! pkg-config --exists libclc LLVMSPIRVLib 2>/dev/null && command -v apt-get >/dev/null && [ "$(id -u)" = 0 ]; then
+  apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+    llvm-18-dev libclang-18-dev libclang-cpp18-dev libclc-18-dev libllvmspirvlib-18-dev spirv-tools \
+    clang-18 pkg-config >/dev/null
+fi
+
 # (20.3.5-30) the shared libraries too, libMesaGPU.so.1 and its import
 # check against build/mixed-imports included, unless SHARED is set empty
 : "${SHARED=1}"
