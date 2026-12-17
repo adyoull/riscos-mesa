@@ -33,7 +33,8 @@
  * - Zero-copy window surfaces: where RISC3D can put frames on a display
  *   plane, a window surface's frames go there (below), not read back.
  * - EGL_CONTEXT_SOFTWARE_RISCOS (EGL_RISCOS_renderer) asks for OSMesa.
- * - One thread draws: RISC3D's current context is global.
+ * - Each thread has its own current RISC3D context (RISC3D client 0.12
+ *   and the GPU library): contexts may be current in several threads.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
@@ -64,8 +65,8 @@ static void (*r3dw_find(const char *name))(void)
    other colour order. */
 static int r3dw_frame_into(egl_surface *s, int overlapped)
 {
-    static unsigned int *tmp;
-    static size_t tmp_words;
+    egl_thread *t = thr();
+    unsigned int *tmp;
     size_t words = (size_t) s->w * s->h, bytes = words * 4;
     unsigned int *dst = (unsigned int *) s->pixels;     /* (32-bit TBGR only) */
     int x, y, r;
@@ -76,13 +77,14 @@ static int r3dw_frame_into(egl_surface *s, int overlapped)
         return r3d_swap(s->pixels, bytes);
     if (s->stride == s->w && s->cfg->layout == LAYOUT_TBGR)
         return overlapped ? r3d_swap_overlapped(dst, bytes) : r3d_swap(dst, bytes);
-    if (tmp_words < words) {
-        unsigned int *n = (unsigned int *) realloc(tmp, bytes);
+    if (t->frame_tmp_words < words) {
+        unsigned int *n = (unsigned int *) realloc(t->frame_tmp, bytes);
         if (!n)
             return -1;
-        tmp = n;
-        tmp_words = words;
+        t->frame_tmp = n;
+        t->frame_tmp_words = words;
     }
+    tmp = t->frame_tmp;
     r = overlapped ? r3d_swap_overlapped(tmp, bytes) : r3d_swap(tmp, bytes);
     if (r < 0)
         return r;
@@ -140,7 +142,8 @@ static void APIENTRY r3dw_image_target(GLenum target, void *image)
                 rgba[(size_t) y * m.width + x] = (p & 0xFF00FF00u) | ((p & 0xFF) << 16) | ((p >> 16) & 0xFF);
             }
         }
-        r3dw_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        if (r3dw_glPixelStorei)
+            r3dw_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         r3dw_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m.width, m.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
         free(rgba);
     } else {
@@ -181,10 +184,14 @@ static void APIENTRY r3dw_image_storage(GLenum target, void *image)
 static const GLubyte *(*r3dw_glGetString)(GLenum);
 static const GLubyte *APIENTRY r3dw_get_string(GLenum name)
 {
-    static const GLubyte *from;
-    static char *with;
+    /* (20.3.5-30) one extended string for each renderer string, kept for
+       the program's life (a program may keep the pointer, and contexts in
+       other threads ask too), found and added under a lock */
+    static struct ext_string { const GLubyte *from; char *with; struct ext_string *next; } *made;
+    static pthread_mutex_t made_lock = PTHREAD_MUTEX_INITIALIZER;
+    struct ext_string *x;
     const GLubyte *e = r3dw_glGetString ? r3dw_glGetString(name) : NULL;
-    const char *p;
+    const char *p, *found = NULL;
     size_t n;
 
     if (name != GL_EXTENSIONS || !e)
@@ -192,17 +199,27 @@ static const GLubyte *APIENTRY r3dw_get_string(GLenum name)
     for (p = (const char *) e; (p = strstr(p, "GL_OES_EGL_image")) != NULL; p += 16)
         if ((p == (const char *) e || p[-1] == ' ') && (p[16] == ' ' || p[16] == 0))
             return e;                   /* listed already */
-    if (e != from || !with) {
+    pthread_mutex_lock(&made_lock);
+    for (x = made; x && x->from != e; x = x->next)
+        ;
+    if (x) {
+        found = x->with;
+    } else if ((x = (struct ext_string *) malloc(sizeof *x)) != NULL) {
         n = strlen((const char *) e);
-        free(with);
-        with = (char *) malloc(n + 18);
-        if (!with)
-            return e;
-        memcpy(with, e, n);
-        strcpy(with + n, n && e[n - 1] != ' ' ? " GL_OES_EGL_image" : "GL_OES_EGL_image");
-        from = e;
+        x->with = (char *) malloc(n + 18);
+        if (x->with) {
+            memcpy(x->with, e, n);
+            strcpy(x->with + n, n && e[n - 1] != ' ' ? " GL_OES_EGL_image" : "GL_OES_EGL_image");
+            x->from = e;
+            x->next = made;
+            made = x;
+            found = x->with;
+        } else {
+            free(x);
+        }
     }
-    return (const GLubyte *) with;
+    pthread_mutex_unlock(&made_lock);
+    return found ? (const GLubyte *) found : e;
 }
 
 /* RISC3D's functions, with EGL's own in front where they differ */
@@ -312,6 +329,24 @@ static struct r3d_context *r3dw_create(EGLenum api, const context_request *q, co
     return r;
 }
 
+/* (20.3.5-30) whether a system variable is set, with OS_ReadVarVal into
+   a buffer of our own, not getenv (see ovl_user_setting): these are asked
+   at swaps. A value too long for the buffer is set too ("Buffer
+   overflow", &1E4); unset is "Variable not found". */
+static int r3dw_var_exists(const char *name)
+{
+    char v[8];
+    _kernel_swi_regs r;
+    _kernel_oserror *e;
+    r.r[0] = (int) name;
+    r.r[1] = (int) v;
+    r.r[2] = (int) sizeof v;
+    r.r[3] = 0;
+    r.r[4] = 0;
+    e = _kernel_swi(OS_ReadVarVal, &r, &r);
+    return !e || e->errnum == 0x1E4;
+}
+
 /* EGL$Overlapped, read when a context is made: 1 for overlapped swaps.
    With OS_ReadVarVal, not getenv (see ovl_user_setting). */
 static int r3dw_want_overlapped(void)
@@ -419,7 +454,7 @@ static int r3dw_alone(const egl_surface *s)
    CPU plotting it (from 20.3.5-29) */
 static int r3dw_overlay_possible(const egl_surface *s)
 {
-    return getenv("EGL$NoPresentForOverlay") || (ovl_available() && s->ovl_state != OVL_FAILED);
+    return r3dw_var_exists("EGL$NoPresentForOverlay") || (ovl_available() && s->ovl_state != OVL_FAILED);
 }
 
 /* s (the active RISC3D context's draw surface) can be shown by the GPU's
@@ -519,7 +554,7 @@ static void r3dw_collect(egl_surface *s, const int *block, const screen_info *sc
 static int r3dw_lock_present_wanted(egl_surface *s, const screen_info *scr)
 {
     int r;
-    if (getenv("EGL$NoLockPresent") || !r3dw_present_setting())
+    if (r3dw_var_exists("EGL$NoLockPresent") || !r3dw_present_setting())
         return 0;
     if (s->kind != SURF_WINDOW || s->handle <= 0 || !s->ever_locked || s->bound ||
         (s->fixed && !r3dw_alone(s)) || s->dmx || s->banks || s->direct || s->ovl_shown ||
@@ -533,7 +568,7 @@ static int r3dw_lock_present_wanted(egl_surface *s, const screen_info *scr)
        GPU (ReelEGL on the ARMX6, 640x360: 12 ms a picture plotted, 22 ms
        presented), while scaling is where the GPU saves the CPU most.
        EGL$LockPresent 1: at any size, to compare */
-    if (!is_scaled(s) && !getenv("EGL$LockPresent"))
+    if (!is_scaled(s) && !r3dw_var_exists("EGL$LockPresent"))
         return 0;
     r = r3d_present_pixels(NULL, 0, 1, 1, 0, NULL, 0, 0, 0);
     if (r != 0 && r != -EBUSY)
@@ -721,8 +756,11 @@ static void r3dw_place(egl_surface *s)
     if (s)
         s->r3d_pres = 0;
     if (s && s->kind == SURF_WINDOW && s->pixels && s->cfg->layout == LAYOUT_TBGR &&
-        s->r3d_ovl != R3O_ON && r3d_draw_into(s->pixels, s->stride * 4, s->w, s->h))
+        s->r3d_ovl != R3O_ON && r3d_draw_into(s->pixels, s->stride * 4, s->w, s->h)) {
+        egl_context *c = thr()->active;
+        s->r3d_into = c ? c->r3d : NULL;
         return;
+    }
     r3d_draw_into(NULL, 0, s ? s->w : 1, s ? s->h : 1);
 }
 
@@ -732,8 +770,24 @@ static void r3dw_place(egl_surface *s)
 static void r3dw_release_pixels(egl_surface *s)
 {
     egl_context *c = thr()->active;
-    if (c && c->r3d && s->pixels && r3d_in_place(s->pixels))
+    if (c && c->r3d && s->pixels && r3d_in_place(s->pixels)) {
         r3d_draw_into(NULL, 0, s->w, s->h);
+    } else if (s->r3d_into && s->pixels && (!c || c->r3d != s->r3d_into)) {
+        /* (20.3.5-30) a context not drawing in this thread drew into it
+           last, and the GPU library may still have its memory mapped:
+           let go, with that context made current here for a moment, if
+           it isn't current in another thread (whose surface's buffers
+           aren't changed under it: see eglSurfaceAttrib) */
+        egl_context *o;
+        for (o = display.contexts; o && o->r3d != s->r3d_into; o = o->next)
+            ;
+        if (o && !o->thread) {
+            r3d_make_current(o->r3d);
+            r3d_draw_into(NULL, 0, s->w, s->h);
+            r3d_make_current(c && c->r3d ? c->r3d : NULL);
+        }
+    }
+    s->r3d_into = NULL;
 }
 
 /* make c (a RISC3D context) the one drawing, after OSMesa's is released */
@@ -742,8 +796,12 @@ static int r3dw_activate(egl_context *c)
     egl_surface *s = c->draw;
     r3d_make_current(c->r3d);
     OSMesaSetDispatchRISCOS(r3dw_table);
-    r3d_surface(s ? s->w : 1, s ? s->h : 1);
+    /* (20.3.5-30) placed first, then the size: before, r3d_surface's
+       make-current at the new surface's size came while the context still
+       drew into the old surface's memory, which the GPU library then
+       mapped at the new height (past the old memory's end) */
     r3dw_place(s);
+    r3d_surface(s ? s->w : 1, s ? s->h : 1);
     return 1;
 }
 
@@ -913,4 +971,7 @@ static void r3dw_context_gone(egl_display *d, struct r3d_context *r)
             s->r3d_ovl = R3O_OFF;       /* r3d_destroy takes the plane away */
             s->r3d_ovl_ctx = NULL;
         }
+    for (s = d->surfaces; s; s = s->next)
+        if (s->r3d_into == r)
+            s->r3d_into = NULL;         /* (its frames go with it) */
 }

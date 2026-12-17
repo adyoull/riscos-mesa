@@ -87,8 +87,10 @@ static void thread_exit(void *p)
     release_slot(&display, t, 0);
     release_slot(&display, t, 1);
     pthread_mutex_unlock(&egl_mutex);
-    if (t != &first_thread)
+    if (t != &first_thread) {
+        free(t->frame_tmp);
         free(t);
+    }
 }
 
 static void egl_once_init(void)

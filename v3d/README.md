@@ -8,13 +8,13 @@ and, from 20.3.5-27, its vc4 and etnaviv drivers too:
 | RISC3D's DRM device | Mesa's driver | GPU | Module | State |
 |---|---|---|---|---|
 | `v3d` | v3d | Pi 4, 400, CM4 (V3D 4.2) | V3DRender | in use since 20.3.5-20 |
-| `vc4` | vc4 | Pi 1, 2, 3, Zero (VideoCore IV, V3D 2.1) | VC4Render | built in; not yet run on a GPU |
-| `etnaviv` | etnaviv | i.MX6's Vivante GC2000/GC880 | EtnaRender | built in; not yet run on a GPU |
+| `vc4` | vc4 | Pi 2, 3 (VideoCore IV, V3D 2.1; the library is ARMv7, so not the Pi 1 or Zero) | VC4Render | built in |
+| `etnaviv` | etnaviv | i.MX6's Vivante GC2000/GC880 | EtnaRender | in use since 20.3.5-29 (GC2000) |
 
-vc4 and etnaviv modules have no present, imported memory or sync
-objects, so their frames are always drawn into a buffer of the library's
-own and read back (vc4's made CPU-cached with VC4Render 0.04's
-`DRM_RISCOS_BO_CPU_CACHED`). `V3DM$Fake vc4` or `V3DM$Fake etnaviv` runs
+VC4Render has no present, imported memory or sync objects, so vc4's
+frames are always drawn into a buffer of the library's own and read back
+(CPU-cached with VC4Render 0.04's `DRM_RISCOS_BO_CPU_CACHED`). EtnaRender
+has a present (0.06) and imported memory (GEM_USERPTR, 0.15). `V3DM$Fake vc4` or `V3DM$Fake etnaviv` runs
 their ARM side with nothing drawn (below). It sits beside Mesa 20.3.5, which stays the software renderer,
 with every one of its names hidden but one (`riscos_mesa_gpu`), so the
 two Mesas link into one program without clashing. (This is case 3 of

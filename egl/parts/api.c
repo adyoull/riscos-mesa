@@ -588,6 +588,9 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surfac
     case EGL_SWAP_BEHAVIOR:
         if (value != EGL_BUFFER_PRESERVED && value != EGL_BUFFER_DESTROYED)
             return fail(EGL_BAD_PARAMETER);
+        if (value == EGL_BUFFER_PRESERVED && s->handle == HANDLE_SCREEN && !s->no_banks &&
+            s->banks && s->bound && s->thread != thr())
+            return fail(EGL_BAD_ACCESS);    /* (20.3.5-30: its buffers can't be changed under another thread) */
         s->swap_behavior = value;
         if (value == EGL_BUFFER_PRESERVED && s->handle == HANDLE_SCREEN && !s->no_banks) {
             s->no_banks = 1;            /* screen banks can't preserve: use a sprite */
@@ -643,6 +646,11 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surfac
             return fail(EGL_BAD_MATCH);
         if ((value < 1 || value > MAX_WINDOW_SCALE) && value != EGL_DONT_CARE)
             return fail(EGL_BAD_PARAMETER);
+        /* (20.3.5-30) the window's buffer is remade at once: not while a
+           context in another thread draws into it (the old one would be
+           freed under it, the GPU or OSMesa still drawing there) */
+        if (s->bound && s->thread != thr())
+            return fail(EGL_BAD_ACCESS);
         s->scale_want = value;
         {
             screen_info scr;

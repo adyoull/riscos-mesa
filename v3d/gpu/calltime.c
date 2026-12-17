@@ -227,7 +227,18 @@ calltime_functions(const struct riscos_mesa_gpu_function *list)
        (28test1 missed glDrawRangeElements, glBindTexture, the uniforms) */
     for (i = 0; i < n; i++) {
         int found = -1;
+        /* (20.3.5-30) EXT_vertex_array's pointer functions take a count as
+           well: not the same function as the core one, so never wrapped
+           as it (the count would be passed on as the pointer) */
+        static const char *const not_aliases[] = {
+            "glColorPointerEXT", "glVertexPointerEXT", "glTexCoordPointerEXT", "glNormalPointerEXT",
+            "glIndexPointerEXT", "glEdgeFlagPointerEXT", NULL
+        };
         if (!copy[i].fn)
+            continue;
+        for (k = 0; not_aliases[k] && strcmp(copy[i].name, not_aliases[k]); k++)
+            ;
+        if (not_aliases[k])
             continue;
         for (k = 0; k < CT_N && found < 0; k++)
             if (!strcmp(copy[i].name, ct_table[k].name))

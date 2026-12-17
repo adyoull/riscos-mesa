@@ -4,7 +4,7 @@
  * gives, but drawn by the GPU. The GPU's RISC OS driver module (V3DRender
  * on the Raspberry Pi 4) is found through RISC3D, and Mesa's driver for it
  * is chosen by the DRM driver name the module registered with RISC3D
- * (only v3d so far).
+ * (v3d for V3DRender, vc4 for VC4Render, etnaviv for EtnaRender).
  *
  * PROTOTYPE (v3d branch). It follows the frontends Mesa carries for
  * systems without DRI (gallium/frontends/hgl, and the OSMesa frontend
@@ -110,9 +110,10 @@ struct v3dm_context {
     int gs_nq;
 };
 
-/* Mesa's driver for RISC3D's GPU module (the table in v3dm_init): only
-   v3d has V3DRender's own requests (present, imported memory, the GPU's
-   tiles shown), so the others draw into a buffer that is read back */
+/* Mesa's driver for RISC3D's GPU module (the table in v3dm_init). v3d has
+   V3DRender's own requests (present, imported memory, the GPU's tiles
+   shown); etnaviv has EtnaRender's present and imported memory
+   (GEM_USERPTR); vc4 draws into a buffer that is read back */
 enum { KIND_V3D, KIND_VC4, KIND_ETNAVIV };
 
 static struct {
@@ -122,14 +123,21 @@ static struct {
     driOptionCache options, options_info;
     int tiled;                  /* V3DM$Tiled: colour buffers in tiles */
     int no_cached;              /* V3DM$Uncached, or a module before V3DRender 0.11 */
-    int no_import;              /* V3DM$NoImport, or the module refused an import */
+    int no_import;              /* V3DM$NoImport */
     int no_uncached;            /* a module before V3DRender 0.13 (no DRM_RISCOS_IMPORT_UNCACHED) */
     int trace;                  /* V3DM$Trace: frames made, chosen and finished, on stderr */
     int keep_depth;             /* V3DM$KeepDepth: v3dm_end_frame keeps depth/stencil (to compare) */
     int late_flush;             /* V3DM$LateFlush: v3dm_end_frame doesn't submit the frame (to compare) */
+    /* etnaviv's present switches, read once at init (20.3.5-30: not a
+       getenv, an OS_ReadVarVal, at every present) */
+    int etna_no_present;        /* V3DM$NoEtnaPresent */
+    int etna_one_context;       /* V3DM$EtnaOneContext */
+    int etna_in_step_off;       /* V3DM$EtnaInStep 0 */
+    char etna_layout;           /* V3DM$EtnaInStepLayout: 0 (unset), 't' (tiled), '0' (Mesa's choice) */
+    int present_wait;           /* V3DM$PresentWait */
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
     int gl_swap;                /* with V3DM$GLThread, swaps don't wait for the GL thread (V3DM$GLSwap 0: they do) */
-    int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 100) */
+    int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 0: off) */
     int gl_frames;              /* ...and show a frame 1 (2, the default) or 2 (3) behind (V3DM$GLFrames) */
     int present_compute;        /* V3DM$PresentCompute 1: 1:1 presents as a "scaled" one, on the compute engine */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
@@ -229,7 +237,8 @@ static struct pipe_resource *etna_userptr_resource(const struct pipe_resource *t
         return NULL;
     }
     if (v3dm_etna_import(dev.screen, up.handle, (uint32_t) size)) {
-        close_handle(up.handle);
+        /* (20.3.5-30: not closed again here: etna_bo_from_handle_riscos
+           fails only for want of memory, having closed it) */
         snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the mapped memory");
         return NULL;
     }
@@ -412,6 +421,11 @@ struct v3dm_image {
 
 static simple_mtx_t images_lock = SIMPLE_MTX_INITIALIZER;
 static struct v3dm_image *images;
+/* etnaviv (20.3.5-30): images destroyed while a renderbuffer or texture
+   still has their resource: still made right for the CPU after waits
+   (the GPU may go on drawing into the program's memory), until only this
+   list holds the resource */
+static struct v3dm_image *images_gone;
 
 static enum pipe_format fourcc_format(unsigned fourcc)
 {
@@ -489,20 +503,29 @@ static v3dm_image *image_make(void *pixels, int row_bytes, unsigned width, unsig
         snprintf(dev.error, sizeof dev.error, "the GPU can't draw into memory of format %08x", fourcc);
         return NULL;
     }
+    /* (20.3.5-30) rows at most 64 KB, so row_bytes * height can't wrap */
     if (!pixels || ((uintptr_t) pixels & 4095) || !width || !height || width > 4096 || height > 4096 ||
-        row_bytes < (int) width * 4 || (row_bytes & 15)) {
+        row_bytes < (int) width * 4 || row_bytes > 65536 || (row_bytes & 15)) {
         snprintf(dev.error, sizeof dev.error, "memory for the GPU: 4 KB aligned, at most 4096 x 4096, "
-                 "rows a multiple of 16 bytes");
+                 "rows a multiple of 16 bytes (at most 64 KB)");
         return NULL;
     }
     if (dev.no_import) {
-        snprintf(dev.error, sizeof dev.error, "the GPU module can't map memory (V3DM$NoImport, or refused before)");
+        snprintf(dev.error, sizeof dev.error, "the GPU module can't map memory (V3DM$NoImport)");
         return NULL;
     }
     memset(&im, 0, sizeof im);
     im.address = (uintptr_t) pixels;
     im.size = ((size_t) row_bytes * height + 4095) & ~4095u;
     if (dev.kind == KIND_ETNAVIV) {
+        /* (20.3.5-30) Mesa's etnaviv takes linear memory with rows a
+           multiple of 64 bytes (16 pixels) and whole groups of 4 rows:
+           said here rather than as a refusal later */
+        if ((row_bytes & 63) || (size_t) row_bytes * ((height + 3) & ~3u) > im.size) {
+            snprintf(dev.error, sizeof dev.error, "memory for the i.MX6's GPU: rows a multiple of 64 bytes, "
+                     "and room for a height rounded up to a multiple of 4");
+            return NULL;
+        }
         if (!etna_fence_finish && dev.screen->fence_finish) {
             etna_fence_finish = dev.screen->fence_finish;
             dev.screen->fence_finish = image_fence_finish;
@@ -547,13 +570,49 @@ static v3dm_image *image_add(struct pipe_resource *r)
    processor's cached copy dropped */
 void v3dm_images_for_cpu(void)
 {
-    struct v3dm_image *m;
-    if (dev.kind != KIND_ETNAVIV || !images)
+    struct v3dm_image *m, **p, *freed = NULL;
+    struct pipe_resource **res = NULL;
+    unsigned n = 0, i;
+    if (dev.kind != KIND_ETNAVIV || (!images && !images_gone))
         return;
+    /* (20.3.5-30) the resources taken, with a reference each, under the
+       lock, and synced after it: a CPU_PREP can wait (another context's
+       newer work into the memory), and other threads' image calls
+       shouldn't wait with it */
     simple_mtx_lock(&images_lock);
+    for (p = &images_gone; (m = *p) != NULL;) {
+        if (p_atomic_read(&m->res->reference.count) <= 1) {     /* (only this list: done with) */
+            *p = m->next;
+            m->next = freed;
+            freed = m;
+        } else {
+            p = &m->next;
+        }
+    }
     for (m = images; m; m = m->next)
-        v3dm_etna_sync(m->res, 1, 0);
+        n++;
+    for (m = images_gone; m; m = m->next)
+        n++;
+    res = n ? calloc(n, sizeof *res) : NULL;
+    if (res) {
+        i = 0;
+        for (m = images; m; m = m->next)
+            pipe_resource_reference(&res[i++], m->res);
+        for (m = images_gone; m; m = m->next)
+            pipe_resource_reference(&res[i++], m->res);
+    }
     simple_mtx_unlock(&images_lock);
+    for (i = 0; res && i < n; i++) {
+        v3dm_etna_sync(res[i], 1, 0);
+        pipe_resource_reference(&res[i], NULL);
+    }
+    free(res);
+    while (freed) {
+        m = freed;
+        freed = m->next;
+        pipe_resource_reference(&m->res, NULL);
+        FREE(m);
+    }
 }
 
 /* The image goes; its memory stays mapped while a renderbuffer or texture
@@ -566,6 +625,12 @@ void v3dm_image_destroy(v3dm_image *m)
         ;
     if (*p)
         *p = m->next;
+    if (m && dev.kind == KIND_ETNAVIV && m->res && p_atomic_read(&m->res->reference.count) > 1) {
+        m->next = images_gone;          /* (still drawn into: see images_gone) */
+        images_gone = m;
+        simple_mtx_unlock(&images_lock);
+        return;
+    }
     simple_mtx_unlock(&images_lock);
     if (!m)
         return;
@@ -720,8 +785,11 @@ int v3dm_init(void)
     struct pipe_screen_config config;
     const char *name;
     unsigned i;
+    static int refused;                 /* (20.3.5-30) Mesa refused the GPU: not asked again */
     if (dev.screen)
         return 1;
+    if (refused)
+        return 0;                       /* (dev.error still says why) */
     name = drm_riscos_device();
     if (!name) {
         snprintf(dev.error, sizeof dev.error, "no GPU: RISC3D isn't loaded, or lists no GPU driver module (DRM device)");
@@ -741,6 +809,15 @@ int v3dm_init(void)
     dev.trace = getenv("V3DM$Trace") != NULL;
     dev.keep_depth = getenv("V3DM$KeepDepth") != NULL;
     dev.late_flush = getenv("V3DM$LateFlush") != NULL;
+    dev.etna_no_present = getenv("V3DM$NoEtnaPresent") != NULL;
+    dev.etna_one_context = getenv("V3DM$EtnaOneContext") != NULL;
+    {
+        const char *v = getenv("V3DM$EtnaInStep");
+        dev.etna_in_step_off = v && v[0] == '0';
+        v = getenv("V3DM$EtnaInStepLayout");
+        dev.etna_layout = !v ? 0 : (v[0] == 't' || v[0] == 'T') ? 't' : v[0] == '0' ? '0' : 0;
+    }
+    dev.present_wait = getenv("V3DM$PresentWait") != NULL;
     {
         const char *v = getenv("V3DM$GLSwap");
         dev.gl_swap = !(v && v[0] == '0');
@@ -806,10 +883,22 @@ int v3dm_init(void)
         snprintf(dev.error, sizeof dev.error, "Mesa's %s driver refused the GPU module's file", name);
         drm_riscos_close(dev.fd);
         dev.fd = 0;
+        driDestroyOptionInfo(&dev.options_info);
+        refused = 1;
         v3dm_say_refused();
         return 0;
     }
     dev.fscreen = CALLOC_STRUCT(pipe_frontend_screen);
+    if (!dev.fscreen) {
+        snprintf(dev.error, sizeof dev.error, "no memory");
+        dev.screen->destroy(dev.screen);
+        if (dev.kind == KIND_ETNAVIV)
+            drm_riscos_close(dev.fd);
+        dev.screen = NULL;
+        dev.fd = 0;
+        driDestroyOptionInfo(&dev.options_info);
+        return 0;
+    }
     dev.fscreen->screen = dev.screen;
     dev.fscreen->get_param = get_param;
     dev.fscreen->get_egl_image = get_egl_image;
@@ -820,8 +909,22 @@ int v3dm_init(void)
 
 void v3dm_shutdown(void)
 {
+    struct v3dm_image *m;
     if (!dev.screen)
         return;
+    /* (20.3.5-30) the images' resources belong to the screen going: freed
+       first, and the fence wrapper put back with it */
+    simple_mtx_lock(&images_lock);
+    while ((m = images) != NULL || (m = images_gone) != NULL) {
+        if (m == images)
+            images = m->next;
+        else
+            images_gone = m->next;
+        pipe_resource_reference(&m->res, NULL);
+        FREE(m);
+    }
+    simple_mtx_unlock(&images_lock);
+    etna_fence_finish = NULL;
     st_screen_destroy(dev.fscreen);
     FREE(dev.fscreen);
     dev.screen->destroy(dev.screen);     /* v3d, vc4: closes the module's file */
@@ -830,6 +933,8 @@ void v3dm_shutdown(void)
     dev.screen = NULL;
     dev.fscreen = NULL;
     dev.fd = 0;
+    dev.present_sync = 0;               /* (a syncobj of the file closed) */
+    driDestroyOptionInfo(&dev.options_info);
 }
 
 const char *v3dm_device_name(void)
@@ -909,9 +1014,18 @@ static void glthread_start(v3dm_context *c)
     }
     if (!glthread_mode)
         return;
+    /* (20.3.5-30) riscos_mesa_thread_on_worker is one flag for every
+       context: set, consumed by thrd_create and read back under a lock, so
+       two contexts made at once on different threads can't mix them */
+    static simple_mtx_t start_lock = SIMPLE_MTX_INITIALIZER;
+    int on_worker;
+    simple_mtx_lock(&start_lock);
     riscos_mesa_thread_on_worker = glthread_mode == 1;
     _mesa_glthread_init(ctx);
-    if (ctx->GLThread.enabled && riscos_mesa_thread_on_worker < 0) {
+    on_worker = riscos_mesa_thread_on_worker < 0;
+    riscos_mesa_thread_on_worker = 0;
+    simple_mtx_unlock(&start_lock);
+    if (ctx->GLThread.enabled && on_worker) {
         c->gl_thread = (unsigned long) ctx->GLThread.queue.threads[0];
         drm_riscos_poll_waits(c->gl_thread, 1);
     }
@@ -922,10 +1036,9 @@ static void glthread_start(v3dm_context *c)
                 dev.gl_swap ? "don't wait for the GL thread" : "wait for the GL thread (V3DM$GLSwap 0)", dev.gl_frames,
                 dev.gl_spin_ms > 0 ? "polled from user mode" : "in the GPU module (MWC 0.19 serves inside them)",
                 !ctx->GLThread.enabled ? "Mesa's GL thread isn't available" :
-                riscos_mesa_thread_on_worker < 0 ? "GL calls on their own thread, asked for an MWC worker core" :
+                on_worker ? "GL calls on their own thread, asked for an MWC worker core" :
                 glthread_mode == 1 ? "GL calls on their own thread, on core 0 (UnixLib has no MWC)" :
                 "GL calls on their own thread, on core 0");
-    riscos_mesa_thread_on_worker = 0;
 }
 
 /* V3DM$GLThread: a line every 5 s on where the time went, from the
@@ -1097,7 +1210,7 @@ static struct v3dm_buffer *fb_keep(v3dm_context *c, struct v3dm_buffer *b)
 
 int v3dm_make_current(v3dm_context *c, unsigned width, unsigned height)
 {
-    struct v3dm_buffer *gone = NULL;
+    struct v3dm_buffer *gone = NULL, *dropped = NULL;
     unsigned i;
     int ok;
     if (c && c->st->ctx->GLThread.enabled && st_api_get_current() == c->st &&
@@ -1126,11 +1239,22 @@ int v3dm_make_current(v3dm_context *c, unsigned width, unsigned height)
         } else if (dev.trace) {
             fprintf(stderr, "v3dm: frame %p %ux%u again, into %p\n", (void *) b, width, height, b->target);
         }
-        if (c->fb)
+        /* (20.3.5-30) a frame drawn into the caller's memory isn't kept as
+           a spare: that memory may be freed or moved once the frame stops
+           being the current one, and a spare would keep the GPU's import
+           of it (and could be matched again, by address, to new memory
+           there) */
+        if (c->fb && c->fb->target)
+            dropped = c->fb;
+        else if (c->fb)
             gone = fb_keep(c, c->fb);
         c->fb = b;
     }
     ok = st_api_make_current(c->st, &c->fb->base, &c->fb->base);
+    if (dropped) {
+        fb_finish(c, dropped);          /* nothing more goes into the caller's memory */
+        fb_destroy(dropped);
+    }
     if (gone) {
         if (gone->target)
             fb_finish(c, gone);         /* nothing more goes into the caller's memory */
@@ -1399,7 +1523,7 @@ static void gs_end_frame(void *cv)
    check, as it ends that very frame) isn't served until the sleep ends,
    so each held the other up: 2 a frame waited 1-10 ms in 0 A.D.'s fight
    (MWC 0.16's counts). In user mode the forwarded SWI's callback runs at
-   once. Up to V3DM$GLSpin ms (100; 0: asleep as before), then asleep. */
+   once. Up to V3DM$GLSpin ms (0, the default: asleep as before), then asleep. */
 static void gs_wait_ended(v3dm_context *c)
 {
     unsigned long long t0 = drm_riscos_now_ns();
@@ -1636,10 +1760,9 @@ static struct pipe_resource *etna_in_step(struct pipe_resource **bufp, struct pi
            EtnaRender 0.12 and 0.13, which take a split source through
            their staging copy); 0, Mesa's choice, to compare */
         {
-            const char *v = getenv("V3DM$EtnaInStepLayout");
             uint64_t mod[2] = { DRM_FORMAT_MOD_VIVANTE_SPLIT_TILED, DRM_FORMAT_MOD_VIVANTE_TILED };
-            int plain = v && (v[0] == 't' || v[0] == 'T');
-            if (!(v && v[0] == '0') && dev.screen->resource_create_with_modifiers) {
+            int plain = dev.etna_layout == 't';
+            if (dev.etna_layout != '0' && dev.screen->resource_create_with_modifiers) {
                 if (!plain)
                     scaled = dev.screen->resource_create_with_modifiers(dev.screen, &t, &mod[0], 1);
                 if (!scaled)            /* (one pixel pipe: no split layout) */
@@ -1680,7 +1803,7 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     struct pipe_resource *res = c->fb ? c->fb->textures[c->fb->main] : NULL;
     struct pipe_context *pipe;
     unsigned done = 0;
-    if (getenv("V3DM$NoEtnaPresent"))
+    if (dev.etna_no_present)
         return -ENOTTY;
     gt_finish(c);
     /* The present's copies are made in a context of their own: the frame
@@ -1690,7 +1813,7 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
        while the program makes the next (as v3d's overlapped present).
        V3DM$EtnaOneContext: in c's context, all submitted first, to
        compare. */
-    if (!c->etna_pipe && !getenv("V3DM$EtnaOneContext"))
+    if (!c->etna_pipe && !dev.etna_one_context)
         c->etna_pipe = dev.screen->context_create(dev.screen, NULL, 0);
     pipe = c->etna_pipe ? c->etna_pipe : c->st->pipe;
     if (c->fb && c->fb->show)
@@ -1719,11 +1842,10 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     {
         int ox = rects[0] - rects[4], oy = rects[1] - rects[5];
         unsigned dx = (unsigned) ox & 15u, dy = (unsigned) oy & 3u, i;
-        const char *v = getenv("V3DM$EtnaInStep");
         int scaled = width && height && (width != res->width0 || height != res->height0);
         if (scaled && (width > 8192 || height > 8192 || n > 256))
             return -EINVAL;
-        if (v && v[0] == '0' && !scaled)
+        if (dev.etna_in_step_off && !scaled)
             dx = dy = 0;
         if ((dx || dy || scaled) && n <= 256) {
             struct pipe_resource *in = etna_in_step(&c->scaled, pipe, res, dx, dy, scaled ? width : res->width0,
@@ -2076,8 +2198,6 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
            comes through a texture copied from its rows, and stays in its
            own byte order. Seen on the ARMX6 with 29test15: red and blue
            swapped with the swap) */
-        if (!p.format)
-            return -EINVAL;
         p.handle = es.handle;
         p.flags = es.flags;
         p.uif_height_or_stride = es.stride;
@@ -2090,7 +2210,7 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
            its next picture (ReelEGL: decodes the next frame); the next
            present waits for it first. The copy lands a few ms after the
            swap returns. V3DM$PresentWait: waited for now, to compare. */
-        if (getenv("V3DM$PresentWait")) {
+        if (dev.present_wait) {
             if (v3dm_etna_wait(dev.screen, p.out_sync))
                 return -EIO;
         } else {
@@ -2186,6 +2306,7 @@ void v3dm_end_frame(v3dm_context *c)
         return;
     gt_finish(c);
     c->gs_started = 0;
+    pipe_resource_reference(&c->gs_ready, NULL);    /* (20.3.5-30: not shown by a later GL-thread swap) */
     pipe_resource_reference(&c->gs_q[0], NULL);
     pipe_resource_reference(&c->gs_q[1], NULL);
     c->gs_nq = 0;
@@ -2224,6 +2345,7 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
     }
     gt_finish(c);
     c->gs_started = 0;                  /* (the newest frame is this one again) */
+    pipe_resource_reference(&c->gs_ready, NULL);    /* (20.3.5-30: not shown by a later GL-thread swap) */
     pipe_resource_reference(&c->gs_q[0], NULL);
     pipe_resource_reference(&c->gs_q[1], NULL);
     c->gs_nq = 0;
@@ -2524,6 +2646,8 @@ int v3dm_read(v3dm_context *c, void *pixels, int row_bytes, int top_first)
                                                    : c->fb->textures[ST_ATTACHMENT_FRONT_LEFT];
     if (c->fb->rotated && c->fb->other)
         res = c->fb->other;             /* (overlapped: the newest finished frame) */
+    if (c->gs_started && c->gs_ready)
+        res = c->gs_ready;              /* (20.3.5-30: V3DM$GLThread swaps: the frame last ended) */
     if (!res)
         return -1;
     w = c->fb->width;

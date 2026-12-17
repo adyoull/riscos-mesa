@@ -60,6 +60,7 @@
 
 static int fake = -1, trace, stats;
 static int poll_all;            /* V3DM$PollWaits 1: every thread on an MWC worker polls its GPU waits */
+static int poll_us = -1;       /* V3DM$WorkerPoll: a polled wait's pause, us (read in modes) */
 static int fences_want, fence_spin_ms;  /* V3DM$Fences, V3DM$FenceSpin (see drm_riscos_fence_wait) */
 static long refuse_after = -1;  /* V3DM$Refuse <n>: CREATE_BO refused after n more (testing) */
 
@@ -93,6 +94,14 @@ static void modes(void)
         {
             const char *v = getenv("V3DM$Refuse");
             refuse_after = v ? strtol(v, NULL, 10) : -1;
+        }
+        {
+            /* (20.3.5-30: here, at the first request, not first on a
+               worker thread) */
+            const char *v = getenv("V3DM$WorkerPoll");
+            poll_us = v ? atoi(v) : 100;
+            if (poll_us < 1)
+                poll_us = 1;
         }
     }
 }
@@ -203,9 +212,12 @@ int drm_riscos_open(void)
     return fd;
 }
 
+static void fences_forget(int fd);
+
 int drm_riscos_close(int fd)
 {
     modes();
+    fences_forget(fd);                  /* (20.3.5-30: a later file asks again) */
     if (fd > 0 && !fake && fd == program_file && program_context)
         _swix(RISC3D_Close, _IN(0), program_context);       /* closes the module's file too */
     if (fd == program_file)
@@ -749,7 +761,6 @@ static _kernel_oserror *wait_relative(int fd, unsigned long request, void *arg, 
 #define POLL_THREADS 8
 static pthread_t poll_thread[POLL_THREADS];
 static int poll_threads;                /* entries in use */
-static int poll_us = -1;
 
 void drm_riscos_poll_waits(unsigned long t, int on)
 {
@@ -772,10 +783,21 @@ static int on_worker(void)
     return v != 0;
 }
 
+/* (20.3.5-30) Polling is timed by the ARM generic timer (CNTVCT, CNTFRQ),
+   which the i.MX6's Cortex-A9 doesn't have (CNTFRQ there is an undefined
+   instruction): so never with EtnaRender, whose machine that is. The Pi 2,
+   3 and 4's cores have it. */
+static int has_generic_timer(void)
+{
+    return strcmp(device.name, "etnaviv") != 0;
+}
+
 static int polls_waits(void)
 {
     pthread_t self;
     int i;
+    if (!has_generic_timer())
+        return 0;
     if (poll_all)
         return on_worker();             /* (V3DM$PollWaits 1: any thread on a worker) */
     if (!poll_threads)
@@ -811,8 +833,10 @@ void drm_riscos_wait_for(const char *what)
 
 unsigned long long drm_riscos_now_ns(void)
 {
-    if ((poll_threads || poll_all) && on_worker())
-        return worker_ticks() * 1000 / (worker_ticks_per_s() / 1000000);
+    if ((poll_threads || poll_all) && has_generic_timer() && on_worker()) {
+        uint64_t t = worker_ticks(), hz = worker_ticks_per_s();
+        return t / hz * 1000000000ull + t % hz * 1000000000ull / hz;   /* (exact for any rate) */
+    }
     return (unsigned long long) clock_ns();
 }
 
@@ -898,12 +922,19 @@ static void stats_fences(void)
     fences_answered = fences_spun = fences_asked = 0;
 }
 
+/* (20.3.5-30) Set up once, under a lock, and published with release
+   ordering: a thread on another core that sees fences_state 1 also sees
+   the pointers. Reset when the file is closed (drm_riscos_close). */
+static pthread_mutex_t fences_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static int fences_on(int fd)
 {
-    if (!fences_state) {
+    int state = __atomic_load_n(&fences_state, __ATOMIC_ACQUIRE);
+    if (!state) {
+        pthread_mutex_lock(&fences_lock);
+        if (!fences_state) {
         struct drm_riscos_fences f;
-        int r = -1;
-        fences_state = -1;
+        int r = -1, now = -1;
         memset(&f, 0, sizeof f);
         if (fences_want && !fake && device.ioctl_swi && !strcmp(device.name, "v3d") &&
             !module_ioctl(fd, DRM_IOCTL_RISCOS_FENCES, &f, &r) && r == 0 && f.version >= 1 && f.base) {
@@ -915,7 +946,7 @@ static int fences_on(int fd)
             fences_nbo = f.bo_count;
             fences_bostride = f.bo_stride;
             fences_fd = fd;
-            fences_state = 1;
+            now = 1;
             fprintf(stderr, "riscos-mesa: V3DM$Fences 1: GPU waits answered from V3DRender's published fences"
                     " when done (%u syncobjs, %u buffers; V3DM$FenceSpin %d ms on MWC workers)%s\n",
                     (unsigned) fences_nsync, (unsigned) fences_nbo, fence_spin_ms,
@@ -923,8 +954,26 @@ static int fences_on(int fd)
         } else if (fences_want)
             fprintf(stderr, "riscos-mesa: V3DM$Fences 1: V3DRender has no published fences (0.59 or later), so"
                     " not used\n");
+        __atomic_store_n(&fences_state, now, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&fences_lock);
+        state = __atomic_load_n(&fences_state, __ATOMIC_ACQUIRE);
     }
-    return fences_state > 0 && fd == fences_fd && !fences_app_import;
+    return state > 0 && fd == fences_fd && !fences_app_import;
+}
+
+static void fences_forget(int fd)
+{
+    pthread_mutex_lock(&fences_lock);
+    if (fences_state && (fd == fences_fd || fences_state < 0)) {
+        __atomic_store_n(&fences_state, 0, __ATOMIC_RELEASE);
+        fences_fd = 0;
+        fences_done = NULL;
+        fences_sync = NULL;
+        fences_bo = NULL;
+        fences_nsync = fences_nbo = 0;
+    }
+    pthread_mutex_unlock(&fences_lock);
 }
 
 static int seq_done(uint32_t seq, uint32_t q)
@@ -934,7 +983,12 @@ static int seq_done(uint32_t seq, uint32_t q)
     if (q > 7)
         return 0;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* (DMB: the entry, then done[]) */
-    return (int32_t) (fences_done[q] - seq) >= 0;
+    int done = (int32_t) (fences_done[q] - seq) >= 0;
+    /* (20.3.5-30) and a DMB after: the caller's reads of what the job
+       wrote come after done[] was seen (a control dependency doesn't
+       order loads on ARM) */
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return done;
 }
 
 int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue)
@@ -1303,8 +1357,12 @@ int drmIoctl(int fd, unsigned long request, void *arg)
         r = -ENODEV;
     else if (fences_answer(fd, request, arg, &r))
         ;                               /* (V3DM$Fences: done, answered in user mode) */
-    else if (gpu_call(fd, request, arg, &r))
-        ;                               /* (RISC3D 0.16's GPU calls) */
+    else if (gpu_call(fd, request, arg, &r)) {
+        /* (RISC3D 0.16's GPU calls; 20.3.5-30: EINTR and EAGAIN made again,
+           as the requests below are) */
+        while (r == -4 || r == -11)
+            gpu_call(fd, request, arg, &r);
+    }
     else {
         /* As Linux's libdrm: a request answered EINTR or EAGAIN is made
            again with the same arguments. A GPU module's wait answers EINTR

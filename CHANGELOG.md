@@ -6,6 +6,60 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 
 ## 20.3.5-30 (in development)
 
+Fixes from an audit of the GPU library (libMesaGPU, Mesa 26.1.6) and its EGL side (17 Dec 2026):
+
+- **Drawing from several threads:**
+  - **A second thread's first `eglMakeCurrent`:** it no longer reads the first thread's GL context. Before, Mesa flushed the first thread's context from the second thread, and destroying a context from a thread with none current made the first thread's context current there too. A thread that ends with a context still set (Mesa's GL thread) also has its slot cleared.
+  - **The shader disk cache's entries waiting to be written** are kept under a lock. Two threads compiling shaders at once could lose entries, read freed memory or free them twice.
+- **Pi 4 (v3d): binning beside rendering** (20.3.5-28) waits for the GPU's writes in two cases it missed, which could give wrong geometry now and then:
+  - a vertex shader sampling a texture through its tiled shadow copy (raster textures and EGL images over the program's memory, copied by the GPU just before the draw);
+  - a texture written by a compute shader.
+- **Memory the GPU drew into in place:**
+  - When a surface's memory moves or is freed, the GPU library no longer keeps a frame mapping it as a spare, which could later be matched by address and drawn through.
+  - A context moved to another surface is pointed at the new memory before its size changes. Before, the old memory was mapped at the new surface's height, past its end.
+  - EGL lets go of the memory for the context that last drew there, even when it isn't current in the calling thread.
+  - `eglSurfaceAttrib` (`EGL_WINDOW_SCALE_RISCOS`, and `EGL_SWAP_BEHAVIOR` on a screen-banks surface) refuses with `EGL_BAD_ACCESS` a surface bound in another thread, whose buffer it would have freed under that thread's drawing.
+- **System variables read at every frame:**
+  - The GPU library's etnaviv present switches and EGL's lock-surface and overlay switches are read once, or with OS_ReadVarVal, not with UnixLib's getenv at every swap.
+  - UnixLib's getenv of a `$` name frees and remakes a shared buffer, which wasn't safe with other threads before UnixLib 5.0.3.14-rc8.
+- **i.MX6 (etnaviv):**
+  - **Uniform shadowing:** the uniforms written are forgotten at every flush, so a draw split by a full command stream gives the GPU its uniforms again. It's limited to GPUs without uniform buffers (the GC2000's kind).
+  - **After `eglDestroyImageKHR`:** memory a renderbuffer or texture still draws into is still made right for the CPU after `glFinish` and fence waits.
+  - **Fence waits:** the waits' image syncs run outside the images lock.
+  - **CPU-cached staging buffers** are always mapped synchronised, so the CPU's writes reach memory before the GPU reads them.
+  - **The KMS import case** is RISC OS only.
+  - **Unaligned image memory:** `EGL_RISCOS_image_memory` on the i.MX6 says why it refuses memory whose rows aren't a multiple of 64 bytes, or that has no room for the height rounded up to 4.
+- **Pi 4 (v3d), smaller:**
+  - TFU copies and the timestamp query are no longer given stand-in buffers (V3DRender out of memory). The TFU isn't used on imported memory that ends too close for its 64-byte read-ahead.
+  - The driver's start-up failure path no longer closes RISC3D's file number as a UnixLib descriptor.
+  - V3DM$Why's per-draw bookkeeping only runs when it's set.
+  - The `V3DM_THREADS` prototype knob is gone.
+- **libdrm layer:**
+  - **V3DM$Fences:** a read barrier after a published fence is seen done, safe set-up across cores, and reset when the module's file is closed.
+  - **Polled waits** (`V3DM$GLThread`, `V3DM$PollWaits`) are never used on the i.MX6, whose Cortex-A9 has no generic timer to time them. Before, they were an undefined instruction there.
+  - **RISC3D's GPU calls** are made again on EINTR or EAGAIN.
+  - **`V3DM$Dump`** recognises only v3d's requests (it crashed on vc4 and etnaviv).
+- **Test switches:**
+  - **`V3DM$CallTime`** no longer wraps EXT_vertex_array's `gl*PointerEXT` (an extra count argument) as the core functions.
+  - **`V3DM$GLThread`:**
+    - each context's GL thread runs its own end-of-frame calls (they were shared by all contexts);
+    - a read-back gives the frame last ended;
+    - an older frame is no longer shown once after a pause.
+- **Shader disk cache:**
+  - The index is written whole or not at all (written to a new file, then renamed).
+  - With no usable index, the size total is counted from the files, so the 64 MB limit holds after a crash or Alt+Break.
+  - Eviction no longer skips directories with one or two entries.
+- **Smaller fixes:**
+  - EGL's glFinish conversion buffer is each thread's own.
+  - Its `glGetString(GL_EXTENSIONS)` strings are kept for the program's life.
+  - Some leaks are gone on out-of-memory paths (the GL thread's batches, a cache freed at creation still on the exit list, driconf tables when Mesa refuses the GPU), and the GPU library doesn't ask a refused GPU again.
+- **Build and CI:**
+  - The Mesa patch is applied with no fuzz in a directory of its own, and applied again whenever the patch changes (the tree records its sha256).
+  - A build without `SHARED=1` removes an older build's shared libraries, so they can't be packaged as the new version.
+  - `build/ci.sh` builds the shared libraries too (libMesaGPU.so.1 and its import check), unless `SHARED` is set empty.
+  - The shader cache's identity covers the front end's sources and works in container builds.
+  - The docs no longer claim vc4 for the Pi 1 and Zero (the library is ARMv7).
+
 - New test program `gpu-regdraw` (in the mixed tests): a game-like GPU draw load (2,500 small draws a frame, uniforms and one or two vertex buffers), with the main thread's r0–r12, lr and condition flags checked between draws, while worker threads (on Multicore (MWC) worker cores, where UnixLib and MWC allow) wake each frame and make SWIs that core 0 runs for them. A changed register is reported with the value seen and whose value it was. Asked for by Multicore after 0 A.D.'s crashes on the ARMX6, where the main thread's registers or flags changed between two instructions in Mesa's draw code only with threads on the worker cores.
 
 ## 20.3.5-29: the i.MX6's Vivante GPU (etnaviv) presented by the GPU, and GPU presents for more of what programs show

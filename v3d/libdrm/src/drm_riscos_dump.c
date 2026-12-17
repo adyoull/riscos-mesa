@@ -64,22 +64,24 @@ static void u32(FILE *o, uint32_t v)
 
 void drm_riscos_dump_after(unsigned long request, void *arg, int result)
 {
-    unsigned n = (unsigned) (request & 0xff);
     start();
     if (!file || result != 0 || ((request >> 8) & 0xff) != DRM_IOCTL_BASE)
         return;
-    if (n == DRM_COMMAND_BASE + DRM_V3D_CREATE_BO) {
+    /* (20.3.5-30) whole request numbers (direction and size too), so
+       vc4's and etnaviv's requests with the same command numbers aren't
+       read as v3d's */
+    if (request == DRM_IOCTL_V3D_CREATE_BO) {
         struct drm_v3d_create_bo *a = arg;
         if (a->handle < MAX_BOS) {
             bos[a->handle].size = a->size;
             bos[a->handle].gpu = a->offset;
             bos[a->handle].cpu = NULL;
         }
-    } else if (n == DRM_COMMAND_BASE + DRM_V3D_MMAP_BO) {
+    } else if (request == DRM_IOCTL_V3D_MMAP_BO) {
         struct drm_v3d_mmap_bo *a = arg;
         if (a->handle < MAX_BOS)
             bos[a->handle].cpu = (void *) (uintptr_t) a->offset;
-    } else if (n == 0x09) {             /* GEM_CLOSE */
+    } else if (request == DRM_IOCTL_GEM_CLOSE) {
         struct drm_gem_close *a = arg;
         if (a->handle < MAX_BOS)
             memset(&bos[a->handle], 0, sizeof bos[0]);
@@ -93,8 +95,7 @@ void drm_riscos_dump_before(unsigned long request, void *arg)
     FILE *o;
     uint32_t i;
     start();
-    if (!file || jobs_left <= 0 || ((request >> 8) & 0xff) != DRM_IOCTL_BASE ||
-        (request & 0xff) != DRM_COMMAND_BASE + DRM_V3D_SUBMIT_CL)
+    if (!file || jobs_left <= 0 || request != DRM_IOCTL_V3D_SUBMIT_CL)
         return;
     o = fopen(file, "ab");
     if (!o)

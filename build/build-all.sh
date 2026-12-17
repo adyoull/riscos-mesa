@@ -24,6 +24,9 @@ mkdir -p "$STAGE/logs"
 STEPS="zlib mesa v3d glu sdl2 openal egl freeglut tests hello-pi ports"
 [ -n "${SKIP_ZLIB:-}" ] && STEPS=${STEPS#zlib }
 [ -n "${SHARED:-}" ] && STEPS="$STEPS shared"
+# (20.3.5-30) without SHARED=1, an older build's shared libraries and mixed
+# tests are removed, so package.sh can't zip them as this version's
+[ -z "${SHARED:-}" ] && rm -rf "$STAGE/shared" "$STAGE/tests-mixed"
 
 for s in $STEPS; do
     printf "%-10s " "$s"

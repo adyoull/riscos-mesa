@@ -64,6 +64,10 @@ fi
 echo "compiler: $("$GCCSDK_ENV/bin/arm-riscos-gnueabihf-gcc" --version | head -1)"
 echo "meson $(meson --version), Mako $(python3 -c 'import mako; print(mako.__version__)'); for the GPU library meson $($MESON --version)"
 
+# (20.3.5-30) the shared libraries too, libMesaGPU.so.1 and its import
+# check against build/mixed-imports included, unless SHARED is set empty
+: "${SHARED=1}"
+export SHARED
 "$R/build/build-all.sh" "$V"
 
 # riscos-crossdev's checks (static, stack probes, FPU level, UnixLib) on

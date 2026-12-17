@@ -20,30 +20,6 @@ diff -ruN a/meson.build b/meson.build
  else
    dep_thread = dependency('threads')
  endif
-diff -ruN a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
---- a/src/broadcom/compiler/vir.c
-+++ b/src/broadcom/compiler/vir.c
-@@ -560,6 +560,20 @@
-         c->debug_output_data = debug_output_data;
-         c->compilation_result = V3D_COMPILATION_SUCCEEDED;
-         c->min_threads_for_reg_alloc = strategy->min_threads;
-+#ifdef __riscos__
-+        /* riscos-mesa (v3d prototype): V3DM_THREADS 2 caps the threads
-+         * every shader is compiled for at 2, to look for a fault in thread
-+         * switching. (Not 1: fragment shaders compiled for one thread
-+         * lose their TLB writes on V3D 4.2.) */
-+        {
-+                const char *t = getenv("V3DM_THREADS");
-+                uint32_t n = t ? (uint32_t) atoi(t) : 0;
-+                if (n == 2) {
-+                        c->threads = MIN2(c->threads, n);
-+                        c->min_threads_for_reg_alloc = MIN2(c->min_threads_for_reg_alloc, n);
-+                }
-+        }
-+#endif
-         c->max_tmu_spills = strategy->max_tmu_spills;
-         c->fallback_scheduler = fallback_scheduler;
-         c->disable_general_tmu_sched = strategy->disable_general_tmu_sched;
 diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
 --- a/src/c11/impl/threads_posix.c
 +++ b/src/c11/impl/threads_posix.c
@@ -74,7 +50,7 @@ diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
  #define EMULATED_THREADS_USE_NATIVE_TIMEDLOCK
  #endif
  
-@@ -252,6 +263,29 @@
+@@ -252,6 +263,30 @@
      if (!pack) return thrd_nomem;
      pack->func = func;
      pack->arg = arg;
@@ -89,14 +65,15 @@ diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
 +        riscos_mesa_thread_on_worker = 0;
 +        if (pthread_attr_setmwc_np && pthread_attr_init && pthread_attr_destroy &&
 +            pthread_attr_init(&attr) == 0) {
-+            pthread_attr_setmwc_np(&attr, 1);
++            int asked = pthread_attr_setmwc_np(&attr, 1) == 0;
 +            r = pthread_create(thr, &attr, impl_thrd_routine, pack);
 +            pthread_attr_destroy(&attr);
 +            if (r != 0) {
 +                free(pack);
 +                return thrd_error;
 +            }
-+            riscos_mesa_thread_on_worker = -1;  /* (asked for: see v3dm.c) */
++            if (asked)
++                riscos_mesa_thread_on_worker = -1;  /* (asked for: see v3dm.c) */
 +            return thrd_success;
 +        }
 +    }
@@ -498,7 +475,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
          struct v3d_cl bcl;
          struct v3d_cl rcl;
          struct v3d_cl indirect;
-@@ -830,6 +864,20 @@
+@@ -830,6 +864,21 @@
  void v3d_job_add_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_add_tf_write_resource(struct v3d_job *job, struct pipe_resource *prsc);
  void v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job);
@@ -508,6 +485,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
 +struct v3d_riscos_why { const char *why; void *from; };
 +extern struct v3d_riscos_why v3d_riscos_why;
 +void v3d_riscos_why_restore(struct v3d_riscos_why *saved);
++int v3d_riscos_why_level(void);         /* V3DM$Why: 0, 1 or 2 (read once) */
 +#define V3D_RISCOS_WHY(w) \
 +        struct v3d_riscos_why why_saved__ __attribute__((cleanup(v3d_riscos_why_restore))) = v3d_riscos_why; \
 +        if (!v3d_riscos_why.why) { /* the outermost reason */ \
@@ -519,7 +497,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_context.h b/src/gallium/drivers/v3d/v3d_
  void v3d_flush_jobs_using_bo(struct v3d_context *v3d, struct v3d_bo *bo);
  void v3d_flush_jobs_writing_resource(struct v3d_context *v3d,
                                       struct pipe_resource *prsc,
-@@ -877,6 +925,9 @@
+@@ -877,6 +926,9 @@
  v3d_fence_unreference(struct v3d_fence **fence);
  
  struct v3d_fence *v3d_fence_create(struct v3d_context *v3d, int fd);
@@ -716,7 +694,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
                  struct v3d_resource *rsc = v3d_resource(zsbuf->texture);
                  if (rsc->separate_stencil) {
-@@ -622,6 +654,74 @@
+@@ -622,6 +654,81 @@
  /**
   * Submits the job to the kernel and then reinitializes it.
   */
@@ -731,14 +709,21 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
 +
 +/* V3DM$Why: one line on stderr per job submitted. Addresses are offsets
 +   from v3d_job_submit, for the build's link map. */
-+static void
-+v3d_riscos_print_why(struct v3d_job *job, void *caller)
++int
++v3d_riscos_why_level(void)
 +{
 +        static int on = -1;
 +        if (on < 0) {
 +                const char *v = getenv("V3DM$Why");
 +                on = v ? (atoi(v) >= 2 ? 2 : 1) : 0;
 +        }
++        return on;
++}
++
++static void
++v3d_riscos_print_why(struct v3d_job *job, void *caller)
++{
++        int on = v3d_riscos_why_level();
 +        if (!on)
 +                return;
 +        fprintf(stderr, "v3d: job %ux%u submitted: %s (from %+ld), by %+ld\n",
@@ -791,7 +776,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  void
  v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
  {
-@@ -632,6 +732,9 @@
+@@ -632,6 +739,9 @@
  
          if (!job->needs_flush)
                  goto done;
@@ -801,7 +786,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
  
          /* The GL_PRIMITIVES_GENERATED query is included with
           * OES_geometry_shader.
-@@ -660,7 +763,11 @@
+@@ -660,7 +770,11 @@
                  } else {
                     job->submit.in_sync_bcl = v3d->in_syncobj;
                  }
@@ -813,7 +798,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.
                  v3d->in_fence_fd = -1;
          } else {
                  /* While the RCL will implicitly depend on the last RCL to have
-@@ -708,6 +815,21 @@
+@@ -708,6 +822,21 @@
  
          v3d_clif_dump(v3d, job);
  
@@ -963,10 +948,22 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_s
  
          caps->clip_planes = 0;
          caps->depth_clip_disable = screen->devinfo.ver >= 71;
+@@ -876,7 +901,11 @@
+         return pscreen;
+ 
+ fail:
++#ifndef __riscos__
++        /* (riscos-mesa 20.3.5-30: fd is RISC3D's file, which the caller
++         * closes with drm_riscos_close; as vc4_screen.c) */
+         close(fd);
++#endif
+         ralloc_free(pscreen);
+         return NULL;
+ }
 diff -ruN a/src/mesa/glapi/glapi/glapi.h b/src/mesa/glapi/glapi/glapi.h
 --- a/src/mesa/glapi/glapi/glapi.h
 +++ b/src/mesa/glapi/glapi/glapi.h
-@@ -69,10 +69,31 @@
+@@ -69,10 +69,32 @@
  
  struct _glapi_table;
  
@@ -985,6 +982,7 @@ diff -ruN a/src/mesa/glapi/glapi/glapi.h b/src/mesa/glapi/glapi/glapi.h
 +_GLAPI_EXPORT extern int _mesa_glapi_riscos_threads;
 +_GLAPI_EXPORT struct _glapi_table *_mesa_glapi_riscos_dispatch(void);
 +_GLAPI_EXPORT void *_mesa_glapi_riscos_context(void);
++_GLAPI_EXPORT void _mesa_glapi_riscos_enter(void);
 +#else
 +#define _GLAPI_CURRENT_STORAGE __THREAD_INITIAL_EXEC
 +#endif
@@ -1004,7 +1002,7 @@ diff -ruN a/src/mesa/glapi/glapi/glapi.h b/src/mesa/glapi/glapi/glapi.h
 diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/core.c
 --- a/src/mesa/glapi/shared-glapi/core.c
 +++ b/src/mesa/glapi/shared-glapi/core.c
-@@ -148,9 +148,105 @@
+@@ -148,9 +148,153 @@
  #endif /* defined(_GLAPI_ENTRY_ARCH_TLS_H) */
  
  /* Current dispatch and current context variables */
@@ -1026,11 +1024,26 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
 +static pthread_t riscos_first;          /* the first thread to set either */
 +static int riscos_have_first;
 +
++static void riscos_thread_gone(void *value);
++static pthread_mutex_t riscos_slots_lock = PTHREAD_MUTEX_INITIALIZER;
++
 +static void
 +riscos_keys(void)
 +{
-+   pthread_key_create(&riscos_dispatch_key, NULL);
-+   pthread_key_create(&riscos_context_key, NULL);
++   /* (20.3.5-30) a thread that ends with a context or dispatch still set
++    * (glthread's GL thread, an OSMesa-route thread) has its slot cleared,
++    * so a later thread given the same pthread_t doesn't inherit them */
++   pthread_key_create(&riscos_dispatch_key, riscos_thread_gone);
++   pthread_key_create(&riscos_context_key, riscos_thread_gone);
++}
++
++/* (20.3.5-30) Each thread's own from now on. The store is ordered after
++ * everything before it (a DMB): a thread that sees the flag set also sees
++ * the slots and keys written before. */
++static void
++riscos_threads_on(void)
++{
++   __atomic_store_n(&_mesa_glapi_riscos_threads, 1, __ATOMIC_SEQ_CST);
 +}
 +
 +static void
@@ -1038,12 +1051,35 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
 +{
 +   pthread_t self = pthread_self();
 +   pthread_once(&riscos_once, riscos_keys);
++   pthread_mutex_lock(&riscos_slots_lock);
 +   if (!riscos_have_first) {
 +      riscos_first = self;
 +      riscos_have_first = 1;
 +   } else if (setting && !_mesa_glapi_riscos_threads && !pthread_equal(self, riscos_first)) {
-+      _mesa_glapi_riscos_threads = 1;   /* from now on, each thread's own */
++      riscos_threads_on();
 +   }
++   pthread_mutex_unlock(&riscos_slots_lock);
++}
++
++/* (20.3.5-30) Called where Mesa reads the current context before it sets
++ * one (_mesa_make_current, st_destroy_context): a thread other than the
++ * first must read its own (none, the first time), not the first thread's
++ * global, so the switch to per-thread is made here too. (Before, a second
++ * thread's first make-current flushed the first thread's context, and
++ * destroying a context from it made the first thread's context current
++ * on it as well.) */
++void
++_mesa_glapi_riscos_enter(void)
++{
++   pthread_t self;
++   if (__atomic_load_n(&_mesa_glapi_riscos_threads, __ATOMIC_ACQUIRE))
++      return;
++   self = pthread_self();
++   pthread_once(&riscos_once, riscos_keys);
++   pthread_mutex_lock(&riscos_slots_lock);
++   if (riscos_have_first && !_mesa_glapi_riscos_threads && !pthread_equal(self, riscos_first))
++      riscos_threads_on();
++   pthread_mutex_unlock(&riscos_slots_lock);
 +}
 +
 +/* (20.3.5-27) A slot per drawing thread (up to RISCOS_SLOTS), found by
@@ -1053,7 +1089,7 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
 + * alternating with libOSMesa's own): a GL call cost 175 ns with two
 + * threads drawing against 55 ns with one. A thread writes only its own
 + * slot's values; slots are added under the lock and never removed (a
-+ * thread that ends has made no context current: EGL releases it). The
++ * thread that ends has its values cleared by the keys' destructor). The
 + * keys stay the record, for threads past the slots. */
 +#define RISCOS_SLOTS 16
 +static struct riscos_slot {
@@ -1062,7 +1098,6 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
 +   void *context;
 +} riscos_slots[RISCOS_SLOTS];
 +static volatile int riscos_nslots;
-+static pthread_mutex_t riscos_slots_lock = PTHREAD_MUTEX_INITIALIZER;
 +
 +static inline struct riscos_slot *
 +riscos_slot_find(pthread_t self)
@@ -1094,6 +1129,17 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
 +   return s;
 +}
 +
++static void
++riscos_thread_gone(void *value)
++{
++   struct riscos_slot *s = riscos_slot_find(pthread_self());
++   (void) value;
++   if (s) {
++      s->dispatch = NULL;
++      s->context = NULL;
++   }
++}
++
 +struct _glapi_table *
 +_mesa_glapi_riscos_dispatch(void)
 +{
@@ -1112,7 +1158,7 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
  
  static int
  stub_compare(const void *key, const void *elem)
-@@ -238,6 +334,15 @@
+@@ -238,6 +382,15 @@
  void
  _mesa_glapi_set_context(void *ptr)
  {
@@ -1128,7 +1174,7 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
     _mesa_glapi_tls_Context = ptr;
  }
  
-@@ -249,6 +354,10 @@
+@@ -249,6 +402,10 @@
  void *
  _mesa_glapi_get_context(void)
  {
@@ -1139,7 +1185,7 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
     return _mesa_glapi_tls_Context;
  }
  
-@@ -263,6 +372,15 @@
+@@ -263,6 +420,15 @@
     static once_flag flag = ONCE_FLAG_INIT;
     call_once(&flag, entry_patch_public);
  
@@ -1155,7 +1201,7 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
     _mesa_glapi_tls_Dispatch =
        tbl ? tbl : (struct _glapi_table *)table_noop_array;
  }
-@@ -273,5 +391,9 @@
+@@ -273,5 +439,9 @@
  struct _glapi_table *
  _mesa_glapi_get_dispatch(void)
  {
@@ -1310,7 +1356,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.h b/src/gallium/drivers/v3d/v3d_s
 diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_draw.c
 --- a/src/gallium/drivers/v3d/v3dx_draw.c
 +++ b/src/gallium/drivers/v3d/v3dx_draw.c
-@@ -1110,6 +1110,31 @@
+@@ -1110,6 +1110,36 @@
          }
  }
  
@@ -1330,8 +1376,13 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_d
 +                return true;
 +        for (unsigned i = 0; i < t->num_textures; i++) {
 +                struct pipe_sampler_view *view = t->textures[i];
++                /* (20.3.5-30) the shadow too: a raster or imported texture
++                 * is sampled from a tiled copy that a GPU blit fills just
++                 * before the draw (v3d_update_shadow_texture) */
 +                if (view && view->texture &&
-+                    v3d_resource(view->texture)->riscos_gpu_written)
++                    (v3d_resource(view->texture)->riscos_gpu_written ||
++                     (v3d_sampler_view(view)->texture &&
++                      v3d_resource(v3d_sampler_view(view)->texture)->riscos_gpu_written)))
 +                        return true;
 +        }
 +        job->riscos_bin_free = true;
@@ -1342,7 +1393,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_d
  static void
  v3d_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
               unsigned drawid_offset,
-@@ -1179,8 +1204,22 @@
+@@ -1179,8 +1209,22 @@
           * on the last submitted render, rather than tracking the last
           * rendering to each texture's BO.
           */
@@ -1365,13 +1416,14 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_d
                  if (!warned) {
                          perf_debug("Blocking binner on last render due to "
                                     "vertex texturing or indirect drawing.\n");
-@@ -1388,6 +1427,40 @@
+@@ -1388,6 +1432,41 @@
          job->draw_calls_queued++;
          if (v3d->streamout.num_targets)
             job->tf_draw_calls_queued++;
 +#ifdef __riscos__
-+        /* riscos-mesa: V3DM$Why 2 lists what each job sampled */
-+        {
++        /* riscos-mesa: V3DM$Why 2 lists what each job sampled (only
++         * kept when it's set: 20.3.5-30) */
++        if (v3d_riscos_why_level() >= 2) {
 +                struct v3d_texture_stateobj *t = &v3d->tex[MESA_SHADER_FRAGMENT];
 +                for (unsigned i = 0; i < t->num_textures; i++) {
 +                        struct pipe_sampler_view *v = t->textures[i];
@@ -1406,7 +1458,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_d
  
          /* Increment the TF offsets by how many verts we wrote.
           *
-@@ -1577,6 +1650,11 @@
+@@ -1577,6 +1656,11 @@
  
          v3d->last_perfmon = v3d->active_perfmon;
  
@@ -1418,6 +1470,30 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_draw.c b/src/gallium/drivers/v3d/v3dx_d
          if (!V3D_DBG(NORAST)) {
                  int ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_SUBMIT_CSD,
                                      &submit);
+@@ -1604,6 +1688,7 @@
+                         v3d->ssbo[MESA_SHADER_COMPUTE].sb[i].buffer);
+                 rsc->writes++;
+                 rsc->compute_written = true;
++                rsc->riscos_gpu_written = true;   /* (20.3.5-30: binning waits for it) */
+         }
+ 
+         BITSET_FOREACH_SET(i,
+@@ -1613,6 +1698,7 @@
+                         v3d->shaderimg[MESA_SHADER_COMPUTE].si[i].base.resource);
+                 rsc->writes++;
+                 rsc->compute_written = true;
++                rsc->riscos_gpu_written = true;   /* (20.3.5-30: binning waits for it) */
+         }
+ 
+         util_dynarray_foreach(&v3d->global_buffers, struct pipe_resource *, res) {
+@@ -1621,6 +1707,7 @@
+                         continue;
+                 rsc->writes++;
+                 rsc->compute_written = true;
++                rsc->riscos_gpu_written = true;   /* (20.3.5-30: binning waits for it) */
+         }
+ 
+         v3d_bo_unreference(&uniforms.bo);
 diff -ruN a/src/gallium/drivers/v3d/v3d_program.c b/src/gallium/drivers/v3d/v3d_program.c
 --- a/src/gallium/drivers/v3d/v3d_program.c
 +++ b/src/gallium/drivers/v3d/v3d_program.c
@@ -1503,8 +1579,8 @@ diff -ruN a/src/mesa/main/format_utils.c b/src/mesa/main/format_utils.c
 +/* riscos-mesa: 8-bit to 8-bit swizzles (GL_RGB uploads padded to RGBX,
 + * BGR(A) to RGBA, luminance to RGBA...) 16 pixels at a time with NEON.
 + * The C loop above costs about 18 instructions a pixel for RGB to RGBX,
-+ * most of a GL_RGB texture upload's CPU time. This library runs only on a
-+ * Pi 4 (Cortex-A72), which always has NEON. Bit for bit the C loop's
++ * most of a GL_RGB texture upload's CPU time. This library runs only on
++ * machines whose GPUs it drives (Pi 2 to 4, i.MX6), all with NEON. Bit for bit the C loop's
 + * result, except a NONE channel (an X channel, as in RGBX: the C loop
 + * writes an uninitialised byte there), which gets the "one" value. The
 + * rest of a row (under 16 pixels) is done by the C loop. Returns the
@@ -1577,7 +1653,7 @@ diff -ruN a/src/mesa/main/format_utils.c b/src/mesa/main/format_utils.c
 diff -ruN a/src/mesa/vbo/vbo_minmax_index.c b/src/mesa/vbo/vbo_minmax_index.c
 --- a/src/mesa/vbo/vbo_minmax_index.c
 +++ b/src/mesa/vbo/vbo_minmax_index.c
-@@ -228,6 +228,74 @@
+@@ -228,6 +228,75 @@
  }
  
  
@@ -1586,7 +1662,8 @@ diff -ruN a/src/mesa/vbo/vbo_minmax_index.c b/src/mesa/vbo/vbo_minmax_index.c
 + * memory (or a buffer not yet in the cache) with NEON, 8 or 16 at a time.
 + * Mesa has an SSE4.1 version only; the C loops cost about 7 instructions an
 + * index, a third of the CPU time of glDrawElements from client arrays.
-+ * This library runs only on a Pi 4 (Cortex-A72), which always has NEON.
++ * This library runs only on machines whose GPUs it drives (Pi 2 to 4,
++ * i.MX6), all with NEON.
 + * The same result as the C loops; a count of 0 leaves them as they are. */
 +#include <arm_neon.h>
 +__attribute__((target("fpu=neon")))
@@ -1652,7 +1729,7 @@ diff -ruN a/src/mesa/vbo/vbo_minmax_index.c b/src/mesa/vbo/vbo_minmax_index.c
  void
  vbo_get_minmax_index_mapped(unsigned count, unsigned index_size,
                              unsigned restartIndex, bool restart,
-@@ -254,6 +322,10 @@
+@@ -254,6 +323,10 @@
           }
           else
  #endif
@@ -1663,7 +1740,7 @@ diff -ruN a/src/mesa/vbo/vbo_minmax_index.c b/src/mesa/vbo/vbo_minmax_index.c
              for (unsigned i = 0; i < count; i++) {
                 if (ui_indices[i] > max_ui) max_ui = ui_indices[i];
                 if (ui_indices[i] < min_ui) min_ui = ui_indices[i];
-@@ -276,6 +348,10 @@
+@@ -276,6 +349,10 @@
           }
        }
        else {
@@ -1819,7 +1896,7 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
     if (util_queue_is_initialized(&cache->cache_queue))
        return true;
  
-@@ -201,7 +231,18 @@
+@@ -201,13 +231,29 @@
     DRV_KEY_CPY(drv_key_blob, &driver_flags, driver_flags_size)
  
     /* Seed our rand function */
@@ -1838,7 +1915,18 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
  
     ralloc_free(local);
  
-@@ -223,7 +264,18 @@
+    return cache;
+ 
+  fail:
++#ifdef __riscos__
++   /* (20.3.5-30) off the exit handler's list before it's freed */
++   if (cache && cache->index_mmap)
++      disk_cache_destroy_mmap(cache);
++#endif
+    ralloc_free(cache);
+    ralloc_free(local);
+ 
+@@ -223,7 +269,18 @@
     uint64_t max_size = 0;
     const char *max_size_str;
  
@@ -1857,7 +1945,7 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
        cache_type = DISK_CACHE_SINGLE_FILE;
     } else if (debug_get_bool_option("MESA_DISK_CACHE_DATABASE", false)) {
        cache_type = DISK_CACHE_DATABASE;
-@@ -330,9 +382,14 @@
+@@ -330,9 +387,14 @@
                  cache->stats.misses);
     }
  
@@ -1872,7 +1960,7 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
  
        if (cache->foz_ro_cache)
           disk_cache_destroy(cache->foz_ro_cache);
-@@ -352,7 +409,9 @@
+@@ -352,7 +414,9 @@
  void
  disk_cache_wait_for_idle(struct disk_cache *cache)
  {
@@ -1882,7 +1970,7 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
  }
  
  void
-@@ -477,6 +536,88 @@
+@@ -477,6 +541,108 @@
     }
  }
  
@@ -1902,6 +1990,15 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
 +
 +#define RISCOS_PENDING_MAX (8 * 1024 * 1024)
 +
++/* (20.3.5-30) One cache serves every context of the screen, and contexts
++ * may be current in several threads (and on several cores with MWC): the
++ * list is only touched under riscos_pending_lock, and the entries taken off
++ * it are written under riscos_write_lock, so two flushes don't update the
++ * cache's files and index at once. */
++#include <pthread.h>
++static pthread_mutex_t riscos_pending_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_mutex_t riscos_write_lock = PTHREAD_MUTEX_INITIALIZER;
++
 +static void
 +riscos_put_now(struct disk_cache_put_job *job, bool nocopy)
 +{
@@ -1915,9 +2012,13 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
 +void
 +riscos_disk_cache_flush(struct disk_cache *cache)
 +{
-+   struct riscos_pending *p = cache->riscos_pending, *rev = NULL;
++   struct riscos_pending *p, *rev = NULL;
++   pthread_mutex_lock(&riscos_write_lock);
++   pthread_mutex_lock(&riscos_pending_lock);
++   p = cache->riscos_pending;
 +   cache->riscos_pending = NULL;
 +   cache->riscos_pending_bytes = 0;
++   pthread_mutex_unlock(&riscos_pending_lock);
 +   /* oldest first */
 +   while (p) {
 +      struct riscos_pending *next = p->next;
@@ -1931,6 +2032,7 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
 +      free(rev);
 +      rev = next;
 +   }
++   pthread_mutex_unlock(&riscos_write_lock);
 +}
 +
 +static void
@@ -1943,35 +2045,41 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
 +   }
 +   p->job = job;
 +   p->nocopy = nocopy;
++   pthread_mutex_lock(&riscos_pending_lock);
 +   p->next = cache->riscos_pending;
 +   cache->riscos_pending = p;
 +   cache->riscos_pending_bytes += job->size;
-+   if (cache->riscos_pending_bytes > RISCOS_PENDING_MAX)
++   bool full = cache->riscos_pending_bytes > RISCOS_PENDING_MAX;
++   pthread_mutex_unlock(&riscos_pending_lock);
++   if (full)
 +      riscos_disk_cache_flush(cache);
 +}
 +
 +static void *
 +riscos_pending_get(struct disk_cache *cache, const cache_key key, size_t *size)
 +{
++   void *d = NULL;
++   pthread_mutex_lock(&riscos_pending_lock);
 +   for (struct riscos_pending *p = cache->riscos_pending; p; p = p->next) {
 +      if (memcmp(p->job->key, key, sizeof(cache_key)) == 0) {
-+         void *d = malloc(p->job->size);
++         d = malloc(p->job->size);
 +         if (d) {
 +            memcpy(d, p->job->data, p->job->size);
 +            if (size)
 +               *size = p->job->size;
 +         }
-+         return d;
++         break;
 +      }
 +   }
-+   return NULL;
++   pthread_mutex_unlock(&riscos_pending_lock);
++   return d;
 +}
 +#endif
 +
  struct blob_cache_entry {
     uint32_t uncompressed_size;
     uint8_t compressed_data[];
-@@ -565,6 +706,15 @@
+@@ -565,6 +731,15 @@
                 const void *data, size_t size,
                 struct cache_item_metadata *cache_item_metadata)
  {
@@ -1987,7 +2095,7 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
     if (!util_queue_is_initialized(&cache->cache_queue))
        return;
  
-@@ -583,6 +733,19 @@
+@@ -583,6 +758,19 @@
                        void *data, size_t size,
                        struct cache_item_metadata *cache_item_metadata)
  {
@@ -2007,7 +2115,7 @@ diff -ruN a/src/util/disk_cache.c b/src/util/disk_cache.c
     if (!util_queue_is_initialized(&cache->cache_queue)) {
        free(data);
        return;
-@@ -609,6 +772,11 @@
+@@ -609,6 +797,11 @@
     if (cache->foz_ro_cache)
        buf = disk_cache_load_item_foz(cache->foz_ro_cache, key, size);
  
@@ -2298,7 +2406,23 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
  /* Is entry a regular file, and not having a name with a trailing
   * ".tmp"
-@@ -784,7 +1024,16 @@
+@@ -426,8 +666,15 @@
+    closedir(dir);
+ 
+    /* If dir only contains '.' and '..' it must be empty */
++#ifdef __riscos__
++   /* (20.3.5-30: RISC OS lists no '.' and '..', so a directory with one
++    * or two entries isn't empty) */
++   if (subdir_entries == 0)
++      return false;
++#else
+    if (subdir_entries <= 2)
+       return false;
++#endif
+ 
+    return true;
+ }
+@@ -784,7 +1031,16 @@
     if (asprintf(&filename_tmp, "%s.tmp", filename) == -1)
        goto done;
  
@@ -2316,7 +2440,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
     /* Make the two-character subdirectory within the cache as needed. */
     if (fd == -1) {
-@@ -793,7 +1042,7 @@
+@@ -793,7 +1049,7 @@
  
        make_cache_file_directory(dc_job->cache, dc_job->key);
  
@@ -2325,7 +2449,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
        if (fd == -1)
           goto done;
     }
-@@ -803,7 +1052,9 @@
+@@ -803,7 +1059,9 @@
      * open with the flock held. So just let that file be responsible
      * for writing the file.
      */
@@ -2336,7 +2460,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     int err = flock(fd, LOCK_EX | LOCK_NB);
  #else
     struct flock lock = {
-@@ -848,6 +1099,11 @@
+@@ -848,6 +1106,11 @@
        goto done;
     }
  
@@ -2348,7 +2472,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     ret = rename(filename_tmp, filename);
     if (ret == -1) {
        unlink(filename_tmp);
-@@ -920,6 +1176,27 @@
+@@ -920,6 +1183,27 @@
                   "use MESA_SHADER_CACHE_DIR instead ***\n");
     }
  
@@ -2376,7 +2500,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     if (path) {
        path = concatenate_and_mkdir(mem_ctx, path, cache_dir_name, mkdir);
        if (!path)
-@@ -951,6 +1228,7 @@
+@@ -951,6 +1235,7 @@
        }
     }
  
@@ -2384,7 +2508,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
     if (!path) {
        char *buf;
        size_t buf_size;
-@@ -985,6 +1263,7 @@
+@@ -985,6 +1270,7 @@
        if (!path)
           return NULL;
     }
@@ -2392,7 +2516,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  
     if (cache_type == DISK_CACHE_SINGLE_FILE) {
        path = concatenate_and_mkdir(mem_ctx, path, driver_id, mkdir);
-@@ -1101,6 +1380,124 @@
+@@ -1101,6 +1387,185 @@
     free(marker_path);
  }
  
@@ -2403,7 +2527,8 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 + * at exit for a program that never destroys its screen, if it changed.
 + * The entries waiting to be written (disk_cache.c) are written first.
 + * Several programs at once: the last to finish writes its copy, which can
-+ * only lose "seen" hints and leave the size total approximate. */
++ * only lose "seen" hints and leave the size total approximate; with no
++ * usable index the total is counted from the files (riscos_count_cache). */
 +#include <stdlib.h>
 +
 +static struct disk_cache *riscos_live_caches[4];
@@ -2419,6 +2544,11 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   return (b << 16) | a;
 +}
 +
++/* (20.3.5-30) The index is written to "index-new" and renamed over
++ * "index" only when it was written whole, so a crash, Alt+Break or a full
++ * disc while writing leaves the old index rather than a short one (which
++ * would set the size total back to 0 and let the cache grow past its
++ * limit). */
 +static void
 +riscos_write_index(struct disk_cache *cache)
 +{
@@ -2427,12 +2557,62 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   uint32_t sum = riscos_index_sum(cache->index_mmap, cache->index_mmap_size);
 +   if (sum == cache->riscos_index_sum)
 +      return;
-+   int fd = open(cache->riscos_index_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-+   if (fd == -1)
++   char *tmp = ralloc_asprintf(cache, "%s-new", cache->riscos_index_path);
++   if (!tmp)
 +      return;
-+   if (write_all(fd, cache->index_mmap, cache->index_mmap_size) == 0)
-+      cache->riscos_index_sum = sum;
++   int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++   if (fd == -1) {
++      ralloc_free(tmp);
++      return;
++   }
++   bool whole = write_all(fd, cache->index_mmap, cache->index_mmap_size) == 0;
 +   close(fd);
++   if (whole) {
++      unlink(cache->riscos_index_path);      /* (RISC OS won't rename over a file) */
++      if (rename(tmp, cache->riscos_index_path) == 0)
++         cache->riscos_index_sum = sum;
++   } else {
++      unlink(tmp);
++   }
++   ralloc_free(tmp);
++}
++
++/* (20.3.5-30) With no usable index (none, another build's, or a short
++ * one), the size total is counted from the cache's files, so files left by
++ * a program that didn't write its index back (Alt+Break, a crash) still
++ * count towards the limit. The cache is two levels: <path>.<xx>.<file>. */
++static uint64_t
++riscos_count_cache(const char *path)
++{
++   uint64_t total = 0;
++   DIR *dir = opendir(path);
++   struct dirent *d;
++   if (!dir)
++      return 0;
++   while ((d = readdir(dir)) != NULL) {
++      if (d->d_type != DT_DIR || strlen(d->d_name) != 2)
++         continue;
++      char *sub;
++      if (asprintf(&sub, "%s/%s", path, d->d_name) == -1)
++         continue;
++      DIR *sd = opendir(sub);
++      if (sd) {
++         struct dirent *f;
++         while ((f = readdir(sd)) != NULL) {
++            struct stat sb;
++            char *file;
++            if (f->d_type == DT_DIR || asprintf(&file, "%s/%s", sub, f->d_name) == -1)
++               continue;
++            if (stat(file, &sb) == 0)
++               total += (uint64_t) sb.st_blocks * 512;   /* (as cache_put counts) */
++            free(file);
++         }
++         closedir(sd);
++      }
++      free(sub);
++   }
++   closedir(dir);
++   return total;
 +}
 +
 +static void
@@ -2467,6 +2647,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +
 +   /* A file of another size (another build's index) is ignored and
 +    * replaced. */
++   bool read_whole = false;
 +   int fd = open(cache->riscos_index_path, O_RDONLY | O_CLOEXEC);
 +   if (fd != -1) {
 +      struct stat sb;
@@ -2480,6 +2661,8 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +         }
 +         if (got != size)
 +            memset(mem, 0, size);
++         else
++            read_whole = true;
 +      }
 +      close(fd);
 +   }
@@ -2488,7 +2671,9 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 +   cache->index_mmap_size = size;
 +   cache->size = (p_atomic_uint64_t *) cache->index_mmap;
 +   cache->stored_keys = cache->index_mmap + sizeof(uint64_t);
-+   cache->riscos_index_sum = fd == -1 ? 0 : riscos_index_sum(mem, size);
++   cache->riscos_index_sum = read_whole ? riscos_index_sum(mem, size) : 0;
++   if (!read_whole)
++      cache->size->value = riscos_count_cache(cache->path);
 +
 +   for (unsigned i = 0; i < ARRAY_SIZE(riscos_live_caches); i++) {
 +      if (!riscos_live_caches[i]) {
@@ -2517,7 +2702,7 @@ diff -ruN a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
  bool
  disk_cache_mmap_cache_index(void *mem_ctx, struct disk_cache *cache)
  {
-@@ -1182,6 +1579,7 @@
+@@ -1182,6 +1647,7 @@
  {
     munmap(cache->index_mmap, cache->index_mmap_size);
  }
@@ -2795,13 +2980,15 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  
  	if (bo->handle) {
  		struct drm_gem_close req = {
-@@ -299,6 +303,22 @@
+@@ -299,6 +303,25 @@
  	return bo;
  }
  
++#ifdef __riscos__
 +/* RISC OS: a BO by its handle (riscos-mesa's imports of the program's
 +   memory through GEM_USERPTR, which the frontend makes); size 0 looks up
-+   one already known */
++   one already known. NULL with a size: no memory for the BO, and the
++   handle has been closed (bo_from_handle) */
 +struct etna_bo *etna_bo_from_handle_riscos(struct etna_device *dev, uint32_t handle, uint32_t size)
 +{
 +	struct etna_bo *bo;
@@ -2814,11 +3001,12 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
 +
 +	return bo;
 +}
++#endif
 +
  /* destroy a buffer object */
  void etna_bo_del(struct etna_bo *bo)
  {
-@@ -398,15 +418,25 @@
+@@ -398,15 +421,25 @@
  		if (ret)
  			return NULL;
  
@@ -2894,13 +3082,15 @@ diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
  
  
  /* pipe functions:
-@@ -133,6 +136,9 @@
+@@ -133,6 +136,11 @@
  		uint32_t size, uint32_t flags);
  struct etna_bo *etna_bo_from_name(struct etna_device *dev, uint32_t name);
  struct etna_bo *etna_bo_from_dmabuf(struct etna_device *dev, int fd);
++#ifdef __riscos__
 +/* RISC OS: a BO by its handle (riscos-mesa's imports of the program's
 +   memory, GEM_USERPTR), size bytes; size 0: only one already known */
 +struct etna_bo *etna_bo_from_handle_riscos(struct etna_device *dev, uint32_t handle, uint32_t size);
++#endif
  struct etna_bo *etna_bo_ref(struct etna_bo *bo);
  void etna_bo_del(struct etna_bo *bo);
  int etna_bo_get_name(struct etna_bo *bo, uint32_t *name);
@@ -2923,7 +3113,21 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     ctx->alpha_coverage_dither_emitted = false;
  }
  
-@@ -726,6 +728,8 @@
+@@ -666,6 +668,13 @@
+    _mesa_hash_table_clear(ctx->pending_resources, NULL);
+ 
+    ctx->needs_gpu_state_reset = true;
++#ifdef __riscos__
++   /* (riscos-mesa 20.3.5-30) the uniforms shadowed are those of the stream
++    * just submitted: a flush inside a draw (the stream full, at its first
++    * reserve) goes on in a new submit before the reset at the next draw,
++    * and another program's submit may come between */
++   ctx->riscos_uniform_count[0] = ctx->riscos_uniform_count[1] = -1;
++#endif
+ }
+ 
+ static void
+@@ -726,6 +735,8 @@
     pctx = &ctx->base;
     pctx->priv = ctx;
     pctx->screen = pscreen;
@@ -2943,14 +3147,15 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
  #include "etnaviv_emit.h"
  
  #include "etnaviv_blend.h"
-@@ -238,6 +239,40 @@
+@@ -238,6 +239,43 @@
   * state blocks under the context into one device register state. Parts of
   * this state that are changed since last call (dirty) will be uploaded as
   * state changes in the command buffer. */
 +
 +/* RISC OS (riscos-mesa): a stage's new uniform values worked out into
 + * riscos_uniform_new; returns 1 if they differ from those last written in
-+ * this command stream (or those aren't known), 0 if they're the same, -1
++ * this command stream (or those aren't known: reset at every flush), 0 if
++ * they're the same, -1
 + * if they can't be worked out here (a buffer's address: write as before) */
 +static int
 +riscos_uniforms_differ(struct etna_context *ctx, int stage,
@@ -2958,7 +3163,9 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
 +                       struct pipe_constant_buffer *cb)
 +{
 +   uint32_t n = sobj->uniforms.count;
-+   if (ctx->riscos_uniforms_all ||
++   /* (20.3.5-30) only on GPUs without uniform buffers (halti < 2, the
++    * GC2000's kind), the ones it was made and tested for */
++   if (ctx->riscos_uniforms_all || ctx->screen->info->halti >= 2 ||
 +       !etna_uniforms_values(ctx, sobj, cb, ctx->riscos_uniform_new[stage]))
 +      return -1;
 +   return ctx->riscos_uniform_count[stage] != (int)n ||
@@ -2984,7 +3191,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
  void
  etna_emit_state(struct etna_context *ctx)
  {
-@@ -253,6 +288,23 @@
+@@ -253,6 +291,23 @@
  
     uint32_t dirty = ctx->dirty;
  
@@ -3008,7 +3215,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
     /* Pre-processing: see what caches we need to flush before making state changes. */
     uint32_t to_flush = 0, to_flush_separate = 0;
     bool stall_before_flush = false;
-@@ -794,12 +846,18 @@
+@@ -794,12 +849,18 @@
        if (need_steering)
           etna_set_state(stream, VIVS_SH_CONTROL, 0x0);
  
@@ -3029,7 +3236,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
  
        if (screen->info->halti >= 5) {
           /* HALTI5 needs to be prompted to pre-fetch shaders */
-@@ -809,15 +867,25 @@
+@@ -809,15 +870,25 @@
        }
     } else {
        if (dirty & (ETNA_DIRTY_CONSTBUF | ctx->shader.vs->uniforms_dirty_bits)) {
@@ -3072,13 +3279,14 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.h b/src/gallium/drivers
  #include <stdint.h>
  
  struct etna_context;
-@@ -41,4 +42,17 @@
+@@ -41,4 +42,18 @@
  void
  etna_set_shader_uniforms_dirty_flags(struct etna_shader_variant *sobj);
  
 +/* RISC OS (riscos-mesa): sobj's uniform values, as etna_uniforms_write
-+ * would write them, into vals; false if one is a buffer's address (then
-+ * etna_uniforms_write). etna_uniforms_write_values writes them. */
++ * would write them, into vals; false if one is a buffer's address, there
++ * are more than 2048 or a kind it doesn't know (then etna_uniforms_write).
++ * etna_uniforms_write_values writes them. */
 +bool
 +etna_uniforms_values(const struct etna_context *ctx,
 +                     const struct etna_shader_variant *sobj,
@@ -3093,7 +3301,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.h b/src/gallium/drivers
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.c b/src/gallium/drivers/etnaviv/etnaviv_uniforms.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_uniforms.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_uniforms.c
-@@ -198,6 +198,76 @@
+@@ -198,6 +198,79 @@
        etna_cmd_stream_emit(stream, 0);
  }
  
@@ -3116,6 +3324,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.c b/src/gallium/drivers
 +         vals[i] = val;
 +         break;
 +      case ETNA_UNIFORM_UNIFORM:
++         assert(cb->user_buffer && val * 4 < cb->buffer_size);
 +         vals[i] = ((uint32_t*) cb->user_buffer)[val];
 +         break;
 +      case ETNA_UNIFORM_TEXRECT_SCALE_X:
@@ -3137,6 +3346,8 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.c b/src/gallium/drivers
 +      case ETNA_UNIFORM_UNUSED:
 +         vals[i] = 0;
 +         break;
++      default:
++         return false;          /* (a kind added upstream: written the usual way) */
 +      }
 +   }
 +   return true;
@@ -3173,7 +3384,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_uniforms.c b/src/gallium/drivers
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.h b/src/gallium/drivers/etnaviv/etnaviv_context.h
 --- a/src/gallium/drivers/etnaviv/etnaviv_context.h
 +++ b/src/gallium/drivers/etnaviv/etnaviv_context.h
-@@ -259,6 +259,16 @@
+@@ -259,6 +259,17 @@
      * pipe_blit_info has no driver-private field to carry this through. */
     bool blit_rb_swap;
     bool needs_gpu_state_reset;
@@ -3181,7 +3392,8 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.h b/src/gallium/drivers/
 +   /* RISC OS (riscos-mesa): each stage's uniforms (0 vertex, 1 fragment)
 +    * as last written into this command stream, so a draw whose uniforms
 +    * are the same isn't given them (and the FE/PE stall before them)
-+    * again; count -1: not known. riscos_uniforms_all: V3DM$EtnaUniformsAll,
++    * again; count -1: not known (set at every flush and GPU state reset).
++    * GPUs without uniform buffers only. riscos_uniforms_all: V3DM$EtnaUniformsAll,
 +    * every change written as upstream does, to compare. */
 +   int riscos_uniform_count[2];
 +   bool riscos_uniforms_all;
@@ -3313,7 +3525,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
     struct glthread_batch *batch = (struct glthread_batch*)job;
     struct gl_context *ctx = batch->ctx;
     unsigned pos = 0;
-@@ -218,10 +253,35 @@
+@@ -218,10 +253,36 @@
         !screen->caps.allow_mapped_buffers_during_execution)
        return;
  
@@ -3322,8 +3534,9 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
 +   unsigned max_jobs = MARSHAL_MAX_BATCHES - 2;
 +   {
 +      const char *v = getenv("V3DM$GLQueue");
-+      if (v && atoi(v) > 0)
-+         max_jobs = atoi(v);
++      int q = v ? atoi(v) : 0;          /* (read once: 20.3.5-30) */
++      if (q > 0)
++         max_jobs = q;
 +      if (max_jobs < 2)
 +         max_jobs = 2;
 +      if (max_jobs > MARSHAL_MAX_BATCHES - 2)
@@ -3349,7 +3562,18 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
  
     _mesa_InitHashTable(&glthread->VAOs);
     _mesa_glthread_reset_vao(&glthread->DefaultVAO);
-@@ -282,6 +342,10 @@
+@@ -231,6 +292,10 @@
+    if (!ctx->MarshalExec) {
+       _mesa_DeinitHashTable(&glthread->VAOs, NULL, NULL);
+       util_queue_destroy(&glthread->queue);
++#ifdef __riscos__
++      free(glthread->batches[0].buffer);        /* (20.3.5-30: all of them, one block) */
++      glthread->batches[0].buffer = NULL;
++#endif
+       return;
+    }
+ 
+@@ -282,6 +347,10 @@
  
        for (unsigned i = 0; i < MARSHAL_MAX_BATCHES; i++)
           util_queue_fence_destroy(&glthread->batches[i].fence);
@@ -3360,7 +3584,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
  
        _mesa_DeinitHashTable(&glthread->VAOs, free_vao, NULL);
        _mesa_glthread_release_upload_buffer(ctx, false);
-@@ -373,12 +437,67 @@
+@@ -373,12 +442,61 @@
  
     struct glthread_batch *next = glthread->next_batch;
  
@@ -3391,16 +3615,10 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
 +   _mesa_glthread_finish waits for it too). The frontend uses it to end a
 +   frame (flush, swap colour buffers) without the program's thread
 +   waiting for the GL thread. */
-+struct riscos_call {
-+   void (*fn)(void *);
-+   void *data;
-+};
-+static struct riscos_call riscos_calls[MARSHAL_MAX_BATCHES];   /* (one context with calls at a time) */
-+
 +static void
 +glthread_riscos_call(void *job, void *gdata, int thread_index)
 +{
-+   struct riscos_call *c = (struct riscos_call *)job;
++   struct glthread_riscos_call *c = (struct glthread_riscos_call *)job;
 +   c->fn(c->data);
 +}
 +
@@ -3415,7 +3633,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
 +      return;
 +   }
 +   struct glthread_batch *next = glthread->next_batch;
-+   struct riscos_call *c = &riscos_calls[glthread->next];
++   struct glthread_riscos_call *c = &glthread->riscos_calls[glthread->next];
 +   c->fn = fn;
 +   c->data = data;
 +   util_queue_add_job(&glthread->queue, c, &next->fence,
@@ -3428,7 +3646,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
  
  /**
   * Waits for all pending batches have been unmarshaled.
-@@ -406,7 +525,14 @@
+@@ -406,7 +524,14 @@
     bool synced = false;
  
     if (!util_queue_fence_is_signalled(&last->fence)) {
@@ -3443,7 +3661,7 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
        synced = true;
     }
  
-@@ -419,7 +545,7 @@
+@@ -419,7 +544,7 @@
         * restore it after it's done.
         */
        struct _glapi_table *dispatch = GET_DISPATCH();
@@ -3455,7 +3673,20 @@ diff -ruN a/src/mesa/main/glthread.c b/src/mesa/main/glthread.c
 diff -ruN a/src/gallium/drivers/v3d/v3d_query.c b/src/gallium/drivers/v3d/v3d_query.c
 --- a/src/gallium/drivers/v3d/v3d_query.c
 +++ b/src/gallium/drivers/v3d/v3d_query.c
-@@ -286,6 +286,9 @@
+@@ -259,6 +259,12 @@
+ 
+         /* check for a valid bo to store the timestamp result */
+         assert(bo);
++#ifdef __riscos__
++        /* (20.3.5-30) never give the GPU a stand-in buffer (handle 0,
++         * address 0: V3DRender refused the memory); the query reads 0 */
++        if (bo->riscos_stand_in)
++                return;
++#endif
+ 
+         /* check for a valid syncobj */
+         assert(sync);
+@@ -286,6 +292,9 @@
  
          submit.bo_handle_count = 1;
          submit.bo_handles = (uintptr_t)(void *)&bo->handle;
@@ -3478,11 +3709,24 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tf
          struct v3d_resource_slice *src_base_slice = &src->slices[src_level];
          struct v3d_resource_slice *dst_base_slice = &dst->slices[base_level];
          int msaa_scale = pdst->nr_samples > 1 ? 2 : 1;
-@@ -91,6 +94,9 @@
+@@ -91,6 +94,22 @@
          v3d_flush_jobs_writing_resource(v3d, psrc, V3D_FLUSH_DEFAULT, false);
          v3d_flush_jobs_reading_resource(v3d, pdst, V3D_FLUSH_DEFAULT, false);
  
 +#ifdef __riscos__
++        /* (20.3.5-30) a stand-in buffer (V3DRender refused the memory:
++         * handle 0, GPU address 0) is never given to the GPU, as CL and CSD
++         * jobs aren't (v3d_job.c): the caller falls back to a blit */
++        if (dst->bo->riscos_stand_in || src->bo->riscos_stand_in)
++                return false;
++        /* (20.3.5-30) the TFU reads up to 64 bytes past its source (Mesa
++         * pads its own buffers for it: V3D_TFU_READAHEAD_SIZE); an imported
++         * buffer (the program's memory, an EGL image) has no such slack,
++         * so one that ends too close is copied by a blit instead */
++        if (!src->bo->private &&
++            v3d_layer_offset(psrc, src_level, src_layer) + src->slices[src_level].size + V3D_TFU_READAHEAD_SIZE >
++            src->bo->size)
++                return false;
 +        dst->bo->riscos_gpu_used = src->bo->riscos_gpu_used = true;     /* (v3d_bufmgr.h) */
 +#endif
          struct drm_v3d_submit_tfu tfu = {
@@ -3520,7 +3764,31 @@ diff -ruN a/src/mesa/main/glthread.h b/src/mesa/main/glthread.h
  };
  
  struct glthread_client_attrib {
-@@ -329,6 +342,9 @@
+@@ -195,10 +208,23 @@
+    M_NUM_MATRIX_STACKS,
+ } gl_matrix_index;
+ 
++#ifdef __riscos__
++/* riscos-mesa: a function the GL thread runs in a batch slot of its own
++ * (_mesa_glthread_riscos_call) */
++struct glthread_riscos_call {
++   void (*fn)(void *);
++   void *data;
++};
++#endif
++
+ struct glthread_state
+ {
+    /** Multithreaded queue. */
+    struct util_queue queue;
++#ifdef __riscos__
++   /* (20.3.5-30) per context: each context's GL thread runs its own */
++   struct glthread_riscos_call riscos_calls[MARSHAL_MAX_BATCHES];
++#endif
+ 
+    /** This is sent to the driver for framebuffer overlay / HUD. */
+    struct util_queue_monitoring stats;
+@@ -329,6 +355,9 @@
  void _mesa_glthread_disable(struct gl_context *ctx);
  void _mesa_glthread_flush_batch(struct gl_context *ctx);
  void _mesa_glthread_finish(struct gl_context *ctx);
@@ -3574,7 +3842,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c b/src/gallium/dri
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers/etnaviv/etnaviv_resource.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_resource.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_resource.c
-@@ -517,7 +517,15 @@
+@@ -517,7 +517,18 @@
        if (unlikely(!rsc->bo))
           goto free_rsc;
     } else {
@@ -3588,13 +3856,32 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
 +      uint32_t cache = templat->usage == PIPE_USAGE_STAGING ? DRM_ETNA_GEM_CACHE_CACHED
 +                                                            : DRM_ETNA_GEM_CACHE_WC;
 +      rsc->bo = etna_bo_new(screen->dev, size, cache);
++#ifdef __riscos__
++      rsc->riscos_cached = cache == DRM_ETNA_GEM_CACHE_CACHED;
++#endif
        if (unlikely(!rsc->bo)) {
           BUG("Problem allocating video memory for resource");
           goto free_rsc;
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_transfer.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
-@@ -376,6 +376,8 @@
+@@ -307,6 +307,15 @@
+ 
+    assert(level <= prsc->last_level);
+ 
++#ifdef __riscos__
++   /* riscos-mesa (20.3.5-30): a CPU-cached buffer (a staging resource) is
++    * always mapped synchronized, so its CPU_PREP/CPU_FINI clean the CPU's
++    * writes out to memory before the GPU reads it (an unsynchronized map
++    * of it would leave them in the cache) */
++   if (rsc->riscos_cached)
++      usage &= ~PIPE_MAP_UNSYNCHRONIZED;
++#endif
++
+    /* Upgrade DISCARD_RANGE to WHOLE_RESOURCE if the whole resource is
+     * being mapped. If we add buffer reallocation to avoid CPU/GPU sync this
+     * check needs to be extended to coherent mappings and shared resources.
+@@ -376,6 +385,8 @@
        templ.height0 = res_level->height;
        templ.nr_samples = 0;
        templ.bind = PIPE_BIND_RENDER_TARGET;
@@ -3606,13 +3893,54 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/etnaviv/etnaviv_screen.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_screen.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_screen.c
-@@ -986,6 +986,9 @@
+@@ -986,6 +986,11 @@
        bo = etna_bo_from_name(screen->dev, whandle->handle);
     } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
        bo = etna_bo_from_dmabuf(screen->dev, whandle->handle);
++#ifdef __riscos__
 +   } else if (whandle->type == WINSYS_HANDLE_TYPE_KMS) {
 +      /* RISC OS: a BO riscos-mesa made by its handle first */
 +      bo = etna_bo_from_handle_riscos(screen->dev, whandle->handle, 0);
++#endif
     } else {
        DBG("Attempt to import unsupported handle type %d", whandle->type);
        return NULL;
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.h b/src/gallium/drivers/etnaviv/etnaviv_resource.h
+--- a/src/gallium/drivers/etnaviv/etnaviv_resource.h
++++ b/src/gallium/drivers/etnaviv/etnaviv_resource.h
+@@ -215,6 +215,9 @@
+ struct etna_resource {
+    struct pipe_resource base;
+    struct renderonly_scanout *scanout;
++#ifdef __riscos__
++   bool riscos_cached;  /* riscos-mesa: its BO is CPU-cached (a staging resource) */
++#endif
+ 
+    /* only lod 0 used for non-texture buffers */
+    /* Layout for surface (tiled, multitiled, split tiled, ...) */
+diff -ruN a/src/mesa/main/context.c b/src/mesa/main/context.c
+--- a/src/mesa/main/context.c
++++ b/src/mesa/main/context.c
+@@ -1431,6 +1431,9 @@
+                     struct gl_framebuffer *drawBuffer,
+                     struct gl_framebuffer *readBuffer )
+ {
++#ifdef __riscos__
++   _mesa_glapi_riscos_enter();     /* (riscos-mesa: read this thread's own) */
++#endif
+    GET_CURRENT_CONTEXT(curCtx);
+ 
+    if (MESA_VERBOSE & VERBOSE_API)
+diff -ruN a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_context.c
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -922,6 +922,9 @@
+    struct gl_framebuffer *save_readbuffer;
+ 
+    /* Save the current context and draw/read buffers*/
++#ifdef __riscos__
++   _mesa_glapi_riscos_enter();     /* (riscos-mesa: read this thread's own) */
++#endif
+    GET_CURRENT_CONTEXT(save_ctx);
+    if (save_ctx) {
+       save_drawbuffer = save_ctx->WinSysDrawBuffer;

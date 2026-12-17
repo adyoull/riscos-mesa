@@ -274,6 +274,7 @@ typedef struct egl_surface {
     int r3d_place[5];           /* x, y, w, h (pixels) placed or refused at; screen width */
     /* the GPU's present (V3DRender 0.31, parts/risc3d.c) */
     int r3d_pres;               /* drawn in the GPU's tiles, shown by its copy into the screen */
+    struct r3d_context *r3d_into;   /* the RISC3D context last drawing into its pixels in place (20.3.5-30) */
     int r3d_pres_no;            /* the screen (r3dw_mode_key) the present was refused for; 0 none */
     int r3d_pres_drop;          /* refused: go back to plotting at the end of this swap */
     int r3d_pres_ovl_asked;     /* the present asked for once after the overlay was refused */
@@ -369,6 +370,8 @@ typedef struct egl_thread {
     egl_context *ctx[2];        /* current context for OpenGL [0] and OpenGL ES [1] */
     egl_context *active;        /* the one drawing: OSMesa's or RISC3D's (see current.c) */
     EGLLabelKHR label;          /* EGL_KHR_debug: eglLabelObjectKHR(THREAD) */
+    unsigned int *frame_tmp;    /* r3dw_frame_into's conversion buffer (20.3.5-30: */
+    size_t frame_tmp_words;     /*   each thread's own, as glFinish reaches it unlocked) */
 } egl_thread;
 #define API_SLOT(api) ((api) == EGL_OPENGL_API ? 0 : 1)
 

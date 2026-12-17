@@ -89,11 +89,15 @@ static void image_target(int renderbuffer, unsigned target, void *image)
 {
     static void (*texture)(unsigned, void *), (*storage)(unsigned, void *);
     void (*fn)(unsigned, void *);
-    if (!texture) {
-        storage = (void (*)(unsigned, void *)) _mesa_glapi_get_proc_address("glEGLImageTargetRenderbufferStorageOES");
-        texture = (void (*)(unsigned, void *)) _mesa_glapi_get_proc_address("glEGLImageTargetTexture2DOES");
-    }
-    fn = renderbuffer ? storage : texture;
+    /* (20.3.5-30) each looked up for itself, so a thread can't see one set
+       and the other not yet (it would skip the call) */
+    if (renderbuffer && !__atomic_load_n(&storage, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&storage, (void (*)(unsigned, void *))
+                         _mesa_glapi_get_proc_address("glEGLImageTargetRenderbufferStorageOES"), __ATOMIC_RELEASE);
+    if (!renderbuffer && !__atomic_load_n(&texture, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&texture, (void (*)(unsigned, void *))
+                         _mesa_glapi_get_proc_address("glEGLImageTargetTexture2DOES"), __ATOMIC_RELEASE);
+    fn = renderbuffer ? __atomic_load_n(&storage, __ATOMIC_ACQUIRE) : __atomic_load_n(&texture, __ATOMIC_ACQUIRE);
     if (fn)
         fn(target, image);
 }

@@ -1,8 +1,8 @@
 #!/bin/bash
 # The GPU library, libMesaGPU: Mesa 26.1.6 with its v3d gallium driver for
 # the Raspberry Pi 4's GPU on native RISC OS (V3DRender, reached only
-# through RISC3D), and (20.3.5-27) vc4 for the Pi 1-3 and Zero
-# (VC4Render) and etnaviv for the i.MX6 (EtnaRender), behind riscos-mesa's EGL and OSMesa (RISC3D's "two
+# through RISC3D), and (20.3.5-27) vc4 for the Pi 2 and 3 (VC4Render;
+# the build is ARMv7, so not the Pi 1 or Zero) and etnaviv for the i.MX6 (EtnaRender), behind riscos-mesa's EGL and OSMesa (RISC3D's "two
 # Mesas": Mesa 20.3.5 stays the software renderer). Also the test programs
 # v3dtri and v3dgles2.
 #
@@ -43,11 +43,27 @@ MESON=${MESON:-meson}         # 1.4 or later
 mkdir -p "$O" "$O/pc" "$O/lib" "$O/zinc" "$SRC" "$R/build-v3d"
 
 # ---- source ----
+# (20.3.5-30) The patched tree records the patch's sha256 (.riscos-patch):
+# a tree patched from another version of the patch (or from before the
+# record) is extracted and patched again. The patch is applied with no
+# fuzz in a directory of its own and moved into place only once it has
+# applied whole, so a failed hunk leaves no half-patched tree behind.
+PATCH="$R/v3d/patches/mesa-$V-riscos-v3d.patch"
+PSUM=$(sha256sum "$PATCH" | cut -d' ' -f1)
+if [ -d "$M" ] && [ "$(cat "$M/.riscos-patch" 2>/dev/null)" != "$PSUM" ]; then
+  echo "build-v3d: $(basename "$PATCH") isn't the one $M was patched with: extracting and patching again" >&2
+  rm -rf "$M"
+fi
 if [ ! -d "$M" ]; then
   [ -f "$SRC/mesa_$V.orig.tar.xz" ] || fetch_verified "$URL" "$SHA" "$SRC/mesa_$V.orig.tar.xz"
   echo "$SHA  $SRC/mesa_$V.orig.tar.xz" | sha256sum -c --status
-  tar -xJf "$SRC/mesa_$V.orig.tar.xz" -C "$R/build-v3d"
-  (cd "$M" && patch -p1 < "$R/v3d/patches/mesa-$V-riscos-v3d.patch")
+  rm -rf "$R/build-v3d"/.extract.*
+  T=$(mktemp -d "$R/build-v3d/.extract.XXXXXX")
+  tar -xJf "$SRC/mesa_$V.orig.tar.xz" -C "$T"
+  (cd "$T/mesa-$V" && patch -p1 --fuzz=0 --no-backup-if-mismatch --quiet < "$PATCH")
+  echo "$PSUM" > "$T/mesa-$V/.riscos-patch"
+  mv "$T/mesa-$V" "$M"
+  rmdir "$T"
 fi
 
 # ---- the libdrm layer ----
@@ -135,8 +151,10 @@ FLAGS=$(mesa_flags state_tracker/st_manager.c)
 # (v3dm_etna.c: etnaviv's headers, with etnaviv's own flags)
 ETNA_FLAGS=$(mesa_flags drivers/etnaviv/etnaviv_resource.c)
 eval "$CC $FLAGS -I$M/src/gallium/drivers -I$M/src/broadcom -I$MB/src/broadcom -I$R/v3d/frontend -c $R/v3d/frontend/v3dm.c -o $O/v3dm.o"
-# (the shader cache's identity: Mesa's version, the RISC OS patch, the commit)
-CACHE_ID="riscos-mesa-$V-$(sha1sum "$R/v3d/patches/mesa-$V-riscos-v3d.patch" | cut -c1-12)-$(git -C "$R" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
+# (the shader cache's identity: Mesa's version, the RISC OS patch, the
+# front end's sources, the commit; 20.3.5-30: git asked to trust the tree,
+# as a container build's root over the host's files is refused otherwise)
+CACHE_ID="riscos-mesa-$V-$(sha1sum "$R/v3d/patches/mesa-$V-riscos-v3d.patch" | cut -c1-12)-$(cat "$R"/v3d/frontend/*.c | sha1sum | cut -c1-8)-$(git -c safe.directory="$R" -C "$R" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
 $CC $RO_CFLAGS -Wall "-DRISCOS_MESA_CACHE_ID=\"$CACHE_ID\"" -c "$R/v3d/frontend/v3dm_stubs.c" -o "$O/v3dm_stubs.o"
 eval "$CC $ETNA_FLAGS -I$M/src/gallium/drivers -I$M/src/etnaviv -I$R/v3d/frontend -c $R/v3d/frontend/v3dm_etna.c -o $O/v3dm_etna.o"
 rm -f "$O/libv3dm.a"; $AR rcs "$O/libv3dm.a" "$O/v3dm.o" "$O/v3dm_etna.o" "$O/v3dm_stubs.o"

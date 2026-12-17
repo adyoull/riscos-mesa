@@ -25,7 +25,8 @@
  * - A program that writes into its buffer between frames itself would see
  *   that overwritten at the next copy; LIBGL_ALWAYS_SOFTWARE or
  *   RISC3D$Disable keep it in software.
- * - One thread draws: RISC3D's current context is global.
+ * - OSMesa contexts on the GPU route: one thread at a time (this file's
+ *   current context is one for the program), unlike EGL's.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
