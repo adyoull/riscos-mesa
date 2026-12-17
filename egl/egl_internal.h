@@ -493,6 +493,7 @@ static egl_context *cur_context(void);
 static int activate(egl_thread *t, egl_context *c);
 static int surface_changed(egl_surface *s);
 static void release_slot(egl_display *d, egl_thread *t, int slot);
+static void release_ended(egl_display *d, egl_thread *t, int slot);
 static int make_current(egl_display *d, egl_thread *t, egl_context *c,
                         egl_surface *draw, egl_surface *read);
 

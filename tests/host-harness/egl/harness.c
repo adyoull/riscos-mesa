@@ -2794,6 +2794,84 @@ static void *leaves_current(void *arg)
     return NULL;
 }
 
+/* (20.3.5-30) A thread that ends holding a context and surface that
+   another thread destroyed meanwhile (OpenJDK's JOGL): the thread's end
+   only updates EGL's records (UnixLib has taken its other keys away by
+   then, so GL can't be called), and the next EGL call elsewhere destroys
+   them. */
+static pthread_mutex_t ends_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ends_cond = PTHREAD_COND_INITIALIZER;
+static int ends_stage;
+static EGLContext ends_ctx;
+static EGLSurface ends_surf;
+
+/* (linked with --wrap: run-all.sh) GL and OSMesa calls a thread makes
+   after its function has returned, that is from its key destructors */
+static __thread int returned;
+static int calls_after_return;
+void __real_glFlush(void);
+void __wrap_glFlush(void)
+{
+    if (returned)
+        calls_after_return++;
+    __real_glFlush();
+}
+GLboolean __real_OSMesaMakeCurrent(OSMesaContext c, void *b, GLenum t, GLsizei w, GLsizei h);
+GLboolean __wrap_OSMesaMakeCurrent(OSMesaContext c, void *b, GLenum t, GLsizei w, GLsizei h)
+{
+    if (returned)
+        calls_after_return++;
+    return __real_OSMesaMakeCurrent(c, b, t, w, h);
+}
+
+static void *ends_holding(void *arg)
+{
+    (void) arg;
+    eglBindAPI(EGL_OPENGL_API);
+    th.ok[0] = eglMakeCurrent(dpy, ends_surf, ends_surf, ends_ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pthread_mutex_lock(&ends_lock);
+    ends_stage = 1;
+    pthread_cond_broadcast(&ends_cond);
+    while (ends_stage != 2)
+        pthread_cond_wait(&ends_cond, &ends_lock);
+    pthread_mutex_unlock(&ends_lock);
+    th.ok[1] = eglGetCurrentContext() == ends_ctx;      /* still current here */
+    returned = 1;
+    return NULL;
+}
+
+static void test_thread_ends_destroyed(EGLConfig cfg, pthread_attr_t *attr)
+{
+    EGLint pa[] = { EGL_WIDTH, 8, EGL_HEIGHT, 8, EGL_NONE };
+    EGLint v;
+    pthread_t t;
+
+    ends_surf = eglCreatePbufferSurface(dpy, cfg, pa);
+    ends_ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    th.ok[0] = th.ok[1] = 0;
+    ends_stage = 0;
+    pthread_create(&t, attr, ends_holding, NULL);
+    pthread_mutex_lock(&ends_lock);
+    while (ends_stage != 1)
+        pthread_cond_wait(&ends_cond, &ends_lock);
+    pthread_mutex_unlock(&ends_lock);
+    CHECK(eglDestroyContext(dpy, ends_ctx), "context destroyed while current in another thread");
+    CHECK(eglDestroySurface(dpy, ends_surf), "its surface too");
+    pthread_mutex_lock(&ends_lock);
+    ends_stage = 2;
+    pthread_cond_broadcast(&ends_cond);
+    pthread_mutex_unlock(&ends_lock);
+    pthread_join(t, NULL);
+    CHECK(th.ok[0] && th.ok[1], "the other thread kept them current until it ended");
+    CHECK(calls_after_return == 0, "its end called no GL or OSMesa (%d calls)", calls_after_return);
+    CHECK(!eglQuerySurface(dpy, ends_surf, EGL_WIDTH, &v) && eglGetError() == EGL_BAD_SURFACE,
+          "after it ended: the surface is gone");
+    CHECK(!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ends_ctx) && eglGetError() == EGL_BAD_CONTEXT,
+          "and the context");
+    CHECK(eglGetCurrentContext() == EGL_NO_CONTEXT, "nothing current here");
+}
+
 static void test_threads(void)
 {
     EGLint pa[] = { EGL_WIDTH, 8, EGL_HEIGHT, 8, EGL_NONE };
@@ -2837,6 +2915,7 @@ static void test_threads(void)
     CHECK(eglMakeCurrent(dpy, th.busy_surf, th.busy_surf, th.busy),
           "usable here after that thread ended without releasing it");
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    test_thread_ends_destroyed(th.cfg, &attr);
     munmap(stack, stack_size);
     eglDestroyContext(dpy, th.busy);
     eglDestroySurface(dpy, th.busy_surf);

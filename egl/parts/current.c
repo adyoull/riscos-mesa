@@ -147,6 +147,54 @@ static void release_slot(egl_display *d, egl_thread *t, int slot)
         unlink_context(d, c);
 }
 
+/* Thread t has ended (its key's destructor, egl_riscos.c): its contexts
+   and their surfaces stop being current in EGL's records alone. Nothing
+   here calls GL, OSMesa or RISC3D: the thread's state in those libraries
+   is already gone, and it ends with the thread. What was waiting to be
+   destroyed is destroyed by the next EGL call in a running thread. */
+static void release_ended(egl_display *d, egl_thread *t, int slot)
+{
+    egl_context *c = t->ctx[slot];
+    egl_surface *s[2];
+    int i;
+    (void) d;
+    if (!c)
+        return;
+    t->ctx[slot] = NULL;
+    if (t->active == c)
+        t->active = NULL;
+    c->thread = NULL;
+    s[0] = c->draw;
+    s[1] = c->read;
+    c->draw = c->read = NULL;
+    for (i = 0; i < 2; i++)
+        if (s[i] && --s[i]->bound == 0) {
+            s[i]->thread = NULL;
+            if (s[i]->destroy_pending)
+                egl_reap_pending = 1;
+        }
+    if (c->destroy_pending)
+        egl_reap_pending = 1;
+}
+
+/* Destroy what ended threads left waiting (under the lock, egl_enter) */
+static void reap_ended(egl_display *d)
+{
+    egl_surface *s, *sn;
+    egl_context *c, *cn;
+    egl_reap_pending = 0;
+    for (c = d->contexts; c; c = cn) {
+        cn = c->next;
+        if (c->destroy_pending && !c->thread)
+            unlink_context(d, c);
+    }
+    for (s = d->surfaces; s; s = sn) {
+        sn = s->next;
+        if (s->destroy_pending && !s->bound)
+            unlink_surface(d, s);
+    }
+}
+
 /* eglMakeCurrent's work, once everything has been checked */
 static int make_current(egl_display *d, egl_thread *t, egl_context *c,
                         egl_surface *draw, egl_surface *read)

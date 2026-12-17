@@ -6,6 +6,8 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 
 ## 20.3.5-30 (in development)
 
+- **EGL, a thread ending with a context current (reported by the OpenJDK port):** every JOGL program crashed at exit (pc 0). JOGL had destroyed its context from another thread, and the native thread that still had it current then ended. EGL's thread-exit handler flushed that context, but by then UnixLib had already taken the thread's other keys away, so OSMesa's dispatch read as none and glFlush jumped to address 0. A thread's end now only updates EGL's records, with no call into GL, OSMesa or RISC3D. Contexts and surfaces that were waiting to be destroyed go at the next EGL call from a running thread. The host harness checks this, with GL and OSMesa calls counted after the thread returns.
+
 Fixes from an audit of the GPU library (libMesaGPU, Mesa 26.1.6) and its EGL side (17 Dec 2026):
 
 - **Drawing from several threads:**

@@ -74,18 +74,29 @@ static void egl_atexit(void)
     egl_exiting = 1;
 }
 
-/* A thread that ends with contexts current releases them (as
-   eglReleaseThread), so other threads can use them and their surfaces.
-   Not once the program is exiting: nothing will use them, and the GL
-   libraries may already be gone. */
+/* Set when a thread ended holding contexts or surfaces that were waiting
+   to be destroyed: the next EGL call, in a thread that is still running,
+   destroys them (reap_ended, parts/current.c). */
+static int egl_reap_pending;
+static void reap_ended(egl_display *d);
+
+/* A thread that ends with contexts current releases them, so other
+   threads can use them and their surfaces: EGL's records only, with no
+   call into GL, OSMesa or RISC3D (release_ended). By the time a key's
+   destructor runs, UnixLib has taken the thread's other keys away, so
+   the GL libraries' per-thread state reads as none there: from 20.3.5-30,
+   as OpenJDK found with JOGL (a native thread ending after JOGL had
+   destroyed its context from another thread: glFlush through a dispatch
+   table read as NULL, pc 0). Not once the program is exiting: nothing
+   will use them, and the GL libraries may already be gone. */
 static void thread_exit(void *p)
 {
     egl_thread *t = (egl_thread *) p;
     if (egl_exiting)
         return;
     pthread_mutex_lock(&egl_mutex);
-    release_slot(&display, t, 0);
-    release_slot(&display, t, 1);
+    release_ended(&display, t, 0);
+    release_ended(&display, t, 1);
     pthread_mutex_unlock(&egl_mutex);
     if (t != &first_thread) {
         free(t->frame_tmp);
@@ -141,6 +152,8 @@ static int egl_enter(const char *cmd)
 {
     pthread_once(&egl_once, egl_once_init);
     pthread_mutex_lock(&egl_mutex);
+    if (egl_reap_pending)
+        reap_ended(&display);
     egl_cmd = cmd;
     egl_obj_label = NULL;
     return 1;

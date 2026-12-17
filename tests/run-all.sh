@@ -116,7 +116,7 @@ egl_harness() {
     gcc $F -D__riscos__ -c "$X/bcm_host.c" -o "$OUT/bcm_host.o" &&
     gcc -no-pie -O1 -w -std=gnu99 -I"$H/ovl/fake" -I. -Ifake -c "$H/ovl/fake_ovl.c" -o "$OUT/fake_ovl.o" &&
     gcc $F harness.c harness_ovl.c fake_riscos.c "$OUT/fake_ovl.o" "$R/egl/egl_riscos.c" "$R/osmesa/pick.c" "$R/risc3d/lib/r3d_hud.c" "$OUT/harness_es.o" "$OUT/bcm_host.o" \
-        -o "$OUT/egl-harness" -L"$O" -lOSMesa -lpthread -Wl,-rpath,"$O" &&
+        -o "$OUT/egl-harness" -L"$O" -lOSMesa -lpthread -Wl,-rpath,"$O" -Wl,--wrap=glFlush,--wrap=OSMesaMakeCurrent &&
     "$OUT/egl-harness" | tee "$OUT/egl.out" | tail -1 && grep -q "ALL PASS" "$OUT/egl.out"
 }
 
