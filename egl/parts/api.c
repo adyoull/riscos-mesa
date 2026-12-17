@@ -1195,7 +1195,7 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
             s->swap_cs = now;
             s->swapped = 1;
             r3d_end_frame_shown(animating && n_given == 0 && !s->age_queried &&
-                                s->swap_behavior != EGL_BUFFER_PRESERVED);
+                                s->swap_behavior != EGL_BUFFER_PRESERVED && !s->r3d_pres_sprite);
         } else
             r3d_end_frame();
         plane = r3dw_overlay_frame(d, c, s, &scr);
@@ -1204,6 +1204,8 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
                 est.in_swap = 0;
                 return fail(EGL_BAD_SURFACE);
             }
+            if (s->r3d_pres && s->r3d_pres_sprite)
+                r3dw_frame_into(s, 0);  /* (for its replots from another thread) */
             r3dw_present_vsync(s);      /* (the GPU's present: nothing read back) */
             if (plane < 0)
                 n = 0;                  /* was on the plane: show all of it */

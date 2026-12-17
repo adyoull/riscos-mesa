@@ -280,6 +280,8 @@ typedef struct egl_surface {
     int r3d_pres_ovl_asked;     /* the present asked for once after the overlay was refused */
     int r3d_lpres;              /* r3d_pres for a picture the program writes (EGL_KHR_lock_surface, no context) */
     int r3d_lpres_new;          /* this swap's picture not yet given to the GPU */
+    int r3d_pres_sprite;        /* also read back into its sprite at each swap: the program
+                                   replots it from a thread its context isn't current in (20.3.5-30) */
     /* pbuffer */
     void *mem;
     /* buffer age (EGL_EXT_buffer_age), partial update, locking */

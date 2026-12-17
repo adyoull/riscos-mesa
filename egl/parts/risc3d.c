@@ -646,6 +646,26 @@ static void r3dw_present_collected(egl_display *d)
     s->r3d_pres = 1;
 }
 
+/* eglPlotSurfaceRISCOS from a thread other than the one s's context is
+   current in (OpenJDK: Java's Wimp thread redraws, its event thread draws
+   and swaps). The present needs the context, so here the sprite is
+   plotted, and a presented surface's sprite had no picture (WorldWind's
+   globe showed black). From then on, each swap also reads the frame back
+   into the sprite, as an unpresented one does (from 20.3.5-30). */
+static void r3dw_replot_elsewhere(egl_display *d, egl_surface *s)
+{
+    egl_context *c;
+    egl_thread *t;
+    if (!s->r3d_pres || s->r3d_lpres || s->r3d_pres_sprite)
+        return;
+    t = thr();
+    for (c = d->contexts; c; c = c->next)
+        if (c->r3d && c->draw == s && c->thread && c->thread != t) {
+            s->r3d_pres_sprite = 1;
+            return;
+        }
+}
+
 /* eglPlotSurfaceRISCOS (the program's own redraw loop): one rectangle of
    a surface the GPU presents, copied by the GPU at once, as the program
    may draw other things there next. 0: not presented (the context isn't

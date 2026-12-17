@@ -803,6 +803,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglPlotSurfaceRISCOS(EGLDisplay dpy, EGLSurface su
         os_rect clip = redraw_clip(block);
         /* a surface the GPU presents has no picture in its sprite: the GPU
            copies this rectangle now (20.3.5-27) */
+        r3dw_replot_elsewhere(d, s);
         if (!r3dw_present_now(s, block, &scr, clip))
             plot_rectangle(s, block, &scr, &clip);
     }

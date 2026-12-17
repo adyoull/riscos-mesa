@@ -993,6 +993,28 @@ static void test_risc3d_plane(void)
     fake_r3d_on = 0;
 }
 
+/* a thread running a Wimp redraw loop of its own over one surface */
+static struct { EGLSurface surf; int handle, plotted; } replot;
+static void *replot_thread(void *arg)
+{
+    static int block[64];               /* (static: the fake SWIs take 32-bit addresses) */
+    _kernel_swi_regs rr;
+    int more;
+    (void) arg;
+    replot.plotted = 0;
+    block[0] = replot.handle;
+    rr.r[1] = (int) (long) block;
+    _kernel_swi(0x400C8, &rr, &rr);             /* Wimp_RedrawWindow */
+    more = rr.r[0];
+    while (more) {
+        replot.plotted += eglPlotSurfaceRISCOS(dpy, replot.surf, block) == EGL_TRUE;
+        rr.r[1] = (int) (long) block;
+        _kernel_swi(0x400CA, &rr, &rr);         /* Wimp_GetRectangle */
+        more = rr.r[0];
+    }
+    return NULL;
+}
+
 /* The GPU's present (V3DRender 0.31): a visible-area window surface drawn
    in the GPU's tiles and copied into the Wimp's rectangles by the GPU,
    nothing read back; refusals plotted as before */
@@ -1098,6 +1120,59 @@ static void test_risc3d_present(void)
     block[0] = 0x3100;
     CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_presents == pres + 1 && fake_r3d_swaps == swaps &&
           box_is(100, 250, 100, 80, BLUE_TBGR), "redraw: presented again");
+
+    {
+        /* (20.3.5-30) the program's redraw loop in another thread (OpenJDK:
+           the Wimp thread replots, the event thread draws and swaps): the
+           present needs the context, so the sprite is plotted there, and
+           from then on each swap also reads the frame back into it (before,
+           the presented surface's sprite was empty: WorldWind black) */
+        pthread_t pt;
+        pthread_attr_t pa;
+        int ov;
+        extern int fake_r3d_overlap_asked;
+        size_t ss = 1 << 20;
+        /* (a stack the fake SWIs' 32-bit addresses can reach) */
+        void *st = mmap((void *) 0x63000000, ss, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        CHECK(st != MAP_FAILED, "replot thread stack");
+        long long keep = fake_time_us;
+        EGLSurface ws3;
+        pthread_attr_init(&pa);
+        pthread_attr_setstack(&pa, st, ss);
+        fake_open_window(0x3102, 200, 300, 400, 460, 0, 0);   /* (over ws's place) */
+        ws3 = eglCreateWindowSurface(dpy, cfg, 0x3102, NULL);
+        eglMakeCurrent(dpy, ws3, ws3, r);
+        clear(0, 0, 1);
+        eglSwapBuffers(dpy, ws3);
+        replot.surf = ws3;
+        replot.handle = 0x3102;
+        pthread_create(&pt, &pa, replot_thread, NULL);
+        pthread_join(pt, NULL);
+        CHECK(replot.plotted > 0, "another thread's redraw loop: plotted");
+        swaps = fake_r3d_swaps; pres = fake_r3d_presents; ov = fake_r3d_overlap_asked;
+        fake_time_us += 20000;
+        clear(0, 0, 1);
+        eglSwapBuffers(dpy, ws3);
+        CHECK(fake_r3d_presents == pres + 1 && fake_r3d_swaps == swaps + 1 && fake_r3d_overlap_asked == ov,
+              "then each swap: presented, read back into the sprite too, not overlapped");
+        memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+        pres = fake_r3d_presents;
+        pthread_create(&pt, &pa, replot_thread, NULL);
+        pthread_join(pt, NULL);
+        CHECK(replot.plotted > 0 && fake_r3d_presents == pres && box_is(100, 250, 100, 80, BLUE_TBGR),
+              "another thread's redraw then shows the frame (plotted from the sprite)");
+        munmap(st, ss);
+        eglMakeCurrent(dpy, ws, ws, r);
+        eglDestroySurface(dpy, ws3);
+        {
+            static int del[1] = { 0x3102 };
+            _kernel_swi_regs dr;
+            dr.r[1] = (int) (long) del;
+            _kernel_swi(0x400C3, &dr, &dr);     /* Wimp_DeleteWindow */
+        }
+        fake_time_us = keep;
+    }
 
     /* EBUSY: plotted this time, presented next time */
     fake_r3d_present_err = -EBUSY;
