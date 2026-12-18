@@ -4,6 +4,8 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-31 (in development)
+
 ## 20.3.5-30: Mesa's panfrost driver for the RK3399's Mali GPU (PanRender), fixes from an audit of the GPU library, and two OpenJDK fixes
 
 The GPU library `libMesaGPU` (Mesa 26.1.6) gains Mesa's panfrost driver, so programs can draw on the RK3399's Arm Mali-T860 (Pinebook Pro, RockPro64, Rock Pi 4) through RISC3D and PanRender. It hasn't been run on an RK3399 yet: a test kit has gone out. An audit of the GPU library fixed threading, memory-lifetime and Pi 4 binning problems. For OpenJDK, JOGL programs no longer crash at exit, and a GPU-shown window redrawn from another thread (NASA WorldWind) is no longer black.
