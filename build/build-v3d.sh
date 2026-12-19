@@ -102,15 +102,24 @@ EOF
 # LLVMSPIRVLib on the build machine (Ubuntu: llvm-18-dev libclang-18-dev
 # libclang-cpp18-dev libclc-18-dev libllvmspirvlib-18-dev spirv-tools).
 # (kept across patch changes: the RISC OS patch doesn't change them)
+# (20.3.5-32) -Dinstall-mesa-clc and -Dinstall-precomp-compiler: without
+# them a build without drivers defines no mesa_clc or panfrost_compile
+# targets at all. The tools here had been set up by hand with them, so
+# only a fresh build (GitHub's CI) failed. meson's output goes to
+# build-v3d/native-tools.log, and its end is shown if it fails.
 NT=$R/build-v3d/native-tools
-NTV="$V-1"
+NTV="$V-2"   # (-2: 20.3.5-32, the install options below)
 if [ ! -x "$NT/src/panfrost/clc/panfrost_compile" ] || [ "$(cat "$NT/.tools-version" 2>/dev/null)" != "$NTV" ]; then
   rm -rf "$NT"
+  # (the build machine's compilers and pkg-config, not env.sh's RISC OS ones)
+  env -u CC -u CXX -u AR -u RANLIB -u STRIP -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
   PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON setup "$NT" "$M" --buildtype=release \
     -Dplatforms= -Dgallium-drivers= -Dvulkan-drivers= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled -Dmesa-clc=enabled \
-    -Dprecomp-compiler=enabled -Dtools=panfrost -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled \
-    -Dxmlconfig=disabled -Dbuild-tests=false -Dshader-cache=disabled -Dvideo-codecs= -Dgallium-va=disabled >/dev/null
+    -Dprecomp-compiler=enabled -Dinstall-mesa-clc=true -Dinstall-precomp-compiler=true -Dtools=panfrost \
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled \
+    -Dxmlconfig=disabled -Dbuild-tests=false -Dshader-cache=disabled -Dvideo-codecs= -Dgallium-va=disabled \
+    > "$R/build-v3d/native-tools.log" 2>&1 || { tail -30 "$R/build-v3d/native-tools.log"; exit 1; }
   PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" ninja -C "$NT" src/compiler/clc/mesa_clc \
     src/compiler/spirv/vtn_bindgen2 src/panfrost/clc/panfrost_compile
   echo "$NTV" > "$NT/.tools-version"
