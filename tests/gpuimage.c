@@ -14,8 +14,10 @@
  * order, row 0 GL's bottom row; glReadPixels agreeing; the image as a
  * texture drawn into the other; a fence; eglDestroyImageKHR. Then the time
  * for a 1024x768 frame drawn into memory against drawn and read back with
- * glReadPixels. With V3DM$Fake set nothing is drawn: the pictures aren't
- * checked.
+ * glReadPixels. Then a compositor's frames (from 20.3.5-32): each drawn
+ * with a quad into the same image, finished, and found in the memory, at
+ * 1536x921 with the image's height real and padded, and 1024x768. With
+ * V3DM$Fake set nothing is drawn: the pictures aren't checked.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
@@ -104,6 +106,85 @@ static GLuint program(void)
     glBindAttribLocation(p, 0, "p");
     glLinkProgram(p);
     return p;
+}
+
+/* a quad in one colour (uniform c) */
+static GLuint colour_program(GLint *loc)
+{
+    static const char *vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }\n";
+    static const char *fs = "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }\n";
+    GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER), p = glCreateProgram();
+    glShaderSource(v, 1, &vs, NULL);
+    glCompileShader(v);
+    glShaderSource(f, 1, &fs, NULL);
+    glCompileShader(f);
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glBindAttribLocation(p, 0, "p");
+    glLinkProgram(p);
+    *loc = glGetUniformLocation(p, "c");
+    return p;
+}
+
+/* (20.3.5-32) a compositor's frames, as a browser draws them: an image of
+   w x h over memory with room for mem_h rows (rows w * 4 bytes), image
+   height img_h; frames drawn with a quad each (no clear), in a colour
+   that changes each frame, each finished and read from the memory at
+   three rows. Checks that the image is taken and every frame reaches the
+   memory: the first, and the ones after it with nothing rebound. */
+static void compositor(int w, int h, int img_h, int mem_h, int frames, const GLfloat *quad)
+{
+    static const unsigned char colours[4][3] = { { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 0 } };
+    int rb = w * 4, i, ok = 0, first_bad = -1, y[3];
+    unsigned char *mem = pages((size_t) rb * mem_h);
+    EGLImageKHR img;
+    GLuint rbo, fbo, prog;
+    GLint loc;
+    unsigned got = 0, want = 0;
+    if (!mem)
+        return;
+    img = image(mem, w, img_h, rb, FOURCC_AB24);
+    CHECK(img != EGL_NO_IMAGE_KHR, "compositor %dx%d (image height %d, memory for %d rows): image taken (error %x)",
+          w, h, img_h, mem_h, eglGetError());
+    if (img == EGL_NO_IMAGE_KHR) {
+        free(mem);
+        return;
+    }
+    fbo = framebuffer(img, &rbo);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "compositor: framebuffer complete");
+    prog = colour_program(&loc);
+    glUseProgram(prog);
+    glViewport(0, 0, w, h);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glEnableVertexAttribArray(0);
+    y[0] = 0;
+    y[1] = h / 2;
+    y[2] = h - 1;
+    for (i = 0; i < frames; i++) {
+        const unsigned char *c = colours[i & 3];
+        int j, frame_ok = 1;
+        glUniform4f(loc, c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, 1.0f);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glFinish();
+        want = (unsigned) c[0] << 24 | c[1] << 16 | c[2] << 8 | 0xFF;
+        for (j = 0; j < 3; j++)
+            if ((got = at(mem, rb, w / 2, y[j])) != want)
+                frame_ok = 0;
+        if (frame_ok)
+            ok++;
+        else if (first_bad < 0)
+            first_bad = i;
+    }
+    if (drawn)
+        CHECK(ok == frames, "compositor: %d of %d frames in the memory (first wrong: %d; last read %08x, wanted %08x)",
+              ok, frames, first_bad, got, want);
+    CHECK(glGetError() == GL_NO_ERROR, "compositor: no GL errors");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rbo);
+    glDeleteProgram(prog);
+    destroy_image(dpy, img);
+    free(mem);
 }
 
 int main(int argc, char **argv)
@@ -289,6 +370,13 @@ int main(int argc, char **argv)
         glDeleteRenderbuffers(1, &rba);
         destroy_image(dpy, a);
     }
+
+    /* (20.3.5-32) a browser's compositor: 1536x921 (a height that isn't a
+       multiple of 4), the image's height the real one and padded, and a
+       height that is */
+    compositor(1536, 921, 921, 924, 20, quad);
+    compositor(1536, 921, 928, 928, 20, quad);
+    compositor(1024, 768, 768, 768, 20, quad);
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);

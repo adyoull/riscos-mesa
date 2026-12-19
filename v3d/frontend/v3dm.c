@@ -519,13 +519,19 @@ static v3dm_image *image_make(void *pixels, int row_bytes, unsigned width, unsig
     im.size = ((size_t) row_bytes * height + 4095) & ~4095u;
     if (dev.kind == KIND_ETNAVIV) {
         /* (20.3.5-30) Mesa's etnaviv takes linear memory with rows a
-           multiple of 64 bytes (16 pixels) and whole groups of 4 rows:
-           said here rather than as a refusal later */
-        if ((row_bytes & 63) || (size_t) row_bytes * ((height + 3) & ~3u) > im.size) {
+           multiple of 64 bytes (16 pixels) and whole groups of 4 rows
+           (the resolve engine writes them): said here rather than as a
+           refusal later. (20.3.5-32) The memory mapped is the height
+           rounded up to 4, as EGL's guide asks the program to have room
+           for, so an image needn't say a padded height: before, an
+           image whose height wasn't a multiple of 4 was always refused,
+           as only the rows it named were mapped */
+        if (row_bytes & 63) {
             snprintf(dev.error, sizeof dev.error, "memory for the i.MX6's GPU: rows a multiple of 64 bytes, "
                      "and room for a height rounded up to a multiple of 4");
             return NULL;
         }
+        im.size = ((size_t) row_bytes * ((height + 3) & ~3u) + 4095) & ~4095u;
         if (!etna_fence_finish && dev.screen->fence_finish) {
             etna_fence_finish = dev.screen->fence_finish;
             dev.screen->fence_finish = image_fence_finish;
