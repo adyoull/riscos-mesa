@@ -16,7 +16,8 @@
  * for a 1024x768 frame drawn into memory against drawn and read back with
  * glReadPixels. Then a compositor's frames (from 20.3.5-32): each drawn
  * with a quad into the same image, finished, and found in the memory, at
- * 1536x921 with the image's height real and padded, and 1024x768. With
+ * 1536x921 with the image's height real and padded, and 1024x768; and a
+ * texture given a smaller size with glTexImage2D after it was drawn. With
  * V3DM$Fake set nothing is drawn: the pictures aren't checked.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
@@ -185,6 +186,74 @@ static void compositor(int w, int h, int img_h, int mem_h, int frames, const GLf
     glDeleteProgram(prog);
     destroy_image(dpy, img);
     free(mem);
+}
+
+/* (20.3.5-32) a texture given a smaller size with glTexImage2D, after it
+   was drawn with at its first size (a browser's pooled video planes:
+   1920x1080, then 640x360): the whole new picture must be drawn, not the
+   new data in a corner of the old storage. Drawn into an image over
+   memory and looked at in three places; then again after a
+   glTexSubImage2D at the new size. fmt: GL_LUMINANCE or GL_RGBA */
+static void respecify(GLenum fmt, const char *name, GLuint prog, const GLfloat *quad)
+{
+    const int w = 256, h = 256, rb = w * 4;
+    const int bpp = fmt == GL_RGBA ? 4 : 1;
+    unsigned char *mem = pages((size_t) rb * h), *pix = malloc((size_t) 1920 * 1080 * 4);
+    EGLImageKHR img;
+    GLuint rbo, fbo, tex;
+    int pass, j, ok;
+    unsigned got = 0;
+    static const int pts[3][2] = { { 10, 10 }, { 128, 128 }, { 245, 245 } };
+    if (!mem || !pix)
+        return;
+    img = image(mem, w, h, rb, FOURCC_AB24);
+    if (img == EGL_NO_IMAGE_KHR) {
+        CHECK(0, "%s: an image to draw into", name);
+        free(pix);
+        return;
+    }
+    fbo = framebuffer(img, &rbo);
+    glViewport(0, 0, w, h);
+    glUseProgram(prog);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glEnableVertexAttribArray(0);
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    memset(pix, 0x20, (size_t) 1920 * 1080 * bpp);
+    glTexImage2D(GL_TEXTURE_2D, 0, fmt, 1920, 1080, 0, fmt, GL_UNSIGNED_BYTE, pix);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);      /* drawn with at its first size */
+    glFinish();
+    for (pass = 0; pass < 2; pass++) {
+        unsigned char v = pass ? 0x60 : 0xE0;
+        unsigned want = (unsigned) v << 24 | v << 16 | v << 8 | (fmt == GL_RGBA ? v : 0xFF);
+        memset(pix, v, (size_t) 640 * 360 * bpp);
+        if (pass == 0)
+            glTexImage2D(GL_TEXTURE_2D, 0, fmt, 640, 360, 0, fmt, GL_UNSIGNED_BYTE, pix);
+        else
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 640, 360, fmt, GL_UNSIGNED_BYTE, pix);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glFinish();
+        ok = 1;
+        for (j = 0; j < 3; j++)
+            if ((got = at(mem, rb, pts[j][0], pts[j][1])) != want)
+                ok = 0;
+        if (drawn)
+            CHECK(ok, "%s: 1920x1080 then glTexImage2D at 640x360%s: the new picture all over (%08x at (%d,%d) etc., wanted %08x)",
+                  name, pass ? ", then glTexSubImage2D" : "", at(mem, rb, 245, 245), 245, 245, want);
+    }
+    CHECK(glGetError() == GL_NO_ERROR, "%s: no GL errors", name);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rbo);
+    glDeleteTextures(1, &tex);
+    destroy_image(dpy, img);
+    free(mem);
+    free(pix);
 }
 
 int main(int argc, char **argv)
@@ -377,6 +446,9 @@ int main(int argc, char **argv)
     compositor(1536, 921, 921, 924, 20, quad);
     compositor(1536, 921, 928, 928, 20, quad);
     compositor(1024, 768, 768, 768, 20, quad);
+    /* (20.3.5-32) a texture re-specified at a smaller size */
+    respecify(GL_LUMINANCE, "luminance texture", prog, quad);
+    respecify(GL_RGBA, "RGBA texture", prog, quad);
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);
