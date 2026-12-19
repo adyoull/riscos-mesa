@@ -424,7 +424,7 @@ int r3d_draw_tiled(int on, int width, int height)
     return gpu->draw_tiled(cur->c, on, cur->w, cur->h);
 }
 
-int r3d_present(const int *rects, int n)
+int r3d_gpu_present(const int *rects, int n)
 {
     decide();
     if (!gpu || gpu->version < 5)
@@ -433,6 +433,12 @@ int r3d_present(const int *rects, int n)
         return -EINVAL;
     return gpu->present(cur->c, rects, n);
 }
+
+/* (20.3.5-32) r3d_gpu_present was r3d_present until RISC3D's client
+   0.14 (r3d_gpu.h) gave that name to RISC3D_Present's wrapper. The old
+   name stays, as an assembler alias, for a libEGL.so.1 from before:
+   the C name isn't declared, so r3d_gpu.h can be included with this. */
+__asm__(".globl r3d_present\n\t.type r3d_present, %function\n\t.set r3d_present, r3d_gpu_present");
 
 void r3d_end_frame(void)
 {
@@ -520,7 +526,7 @@ int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     decide();
     if (!width && !height)
-        return r3d_present(rects, n);
+        return r3d_gpu_present(rects, n);
     if (!gpu || gpu->version < 8)
         return -ENOTTY;
     if (!cur)

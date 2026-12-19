@@ -196,7 +196,7 @@ int r3d_draw_into(void *pixels, int row_bytes, int width, int height);
 int r3d_in_place(const void *pixels);
 int r3d_draw_tiled(int on, int width, int height);
 struct r3d_context *r3d_create_format(int api, int major, int minor, struct r3d_context *share, int colour_bits);
-int r3d_present(const int *rects, int n);
+int r3d_gpu_present(const int *rects, int n);
 int r3d_present_scaled(const int *rects, int n, int width, int height);
 int r3d_present_pixels(const void *pixels, int row_bytes, int width, int height, unsigned fourcc,
                        const int *rects, int n, int sw, int sh);

@@ -848,7 +848,7 @@ struct r3d_context *r3d_create_format(int api, int major, int minor, struct r3d_
 }
 int r3d_draw_tiled(int on, int width, int height)
 { (void) width; (void) height; if (!fake_r3d_present || !fr_cur) return 0; fake_r3d_tiled = on; return 1; }
-int r3d_present(const int *rects, int n)
+int r3d_gpu_present(const int *rects, int n)
 {
     int i, x, y;
     if (!fake_r3d_present) return -ENOTTY;
@@ -929,7 +929,7 @@ int r3d_present_pixels(const void *pixels, int row_bytes, int width, int height,
 int r3d_present_scaled(const int *rects, int n, int width, int height)
 {
     int i, x, y;
-    if (!width && !height) return r3d_present(rects, n);
+    if (!width && !height) return r3d_gpu_present(rects, n);
     if (!fake_r3d_present || !fake_r3d_scaled_ok) return -ENOTTY;
     if (!fr_cur) return -EINVAL;
     if (n == 0) { fake_r3d_present_tests++; return fake_r3d_present_screen; }

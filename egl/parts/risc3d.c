@@ -479,14 +479,14 @@ static int r3dw_present_wanted(egl_surface *s)
     read_screen(&scr);
     if (s->r3d_pres_no == r3dw_mode_key(&scr))
         return 0;                       /* refused on this screen before */
-    r = r3d_present(NULL, 0);
+    r = r3d_gpu_present(NULL, 0);
     if (r != 0 && r != -EBUSY)
         s->r3d_pres_no = r3dw_mode_key(&scr);   /* not asked again until the mode changes */
     return r == 0;
 }
 
 /* the rectangles collected for the present: screen pixels (6 ints each,
-   as r3d_present takes them), and in OS units for a plot instead */
+   as r3d_gpu_present takes them), and in OS units for a plot instead */
 #define R3DW_PRESENT_RECTS 128
 static struct {
     egl_surface *s;
