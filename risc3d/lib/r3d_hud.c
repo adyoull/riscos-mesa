@@ -470,10 +470,11 @@ r3d_hud_frame (void)
   uint64_t now = src.now_ns ();
   if (H.last)
     {
-      /* every frame counts, also one in the same clock tick as the last:
-	 with a clock in centiseconds, two frames in one tick are 0 ms
-	 apart, and skipping them held the panel at 100 fps at most, and
-	 low when frames come in pairs */
+      /* (client 0.14-1, David Sharp, riscos-mesa PR #8) every frame
+	 counts, also one in the same clock tick as the last: with a clock
+	 in centiseconds, two frames in one tick are 0 ms apart, and
+	 skipping them held the panel at 100 fps at most, and low when
+	 frames come in pairs */
       uint64_t d = now > H.last ? now - H.last : 0;
       H.frames++;
       H.sum_ns += d;

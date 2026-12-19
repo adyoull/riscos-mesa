@@ -1,5 +1,5 @@
-RISC3D client library 0.13-5 (30 November 2026), for riscos-mesa's EGL
-=======================================================================
+RISC3D client library 0.14-1 (14 December 2026), for riscos-mesa's EGL
+======================================================================
 
 RISC3D's front end for RISC OS programs: the GL functions as commands for
 the RISC3D module (r3d_glXxx, listed by name in r3d_gl_functions[]), and
@@ -16,10 +16,27 @@ MIT licence (LICENSE); the panel's font: third/dejavu/LICENSE.
   proto/r3d_shared.h the memory shared with the renderer
   lib/r3d_hud.h      (0.13-2) the stats panel: see below
   lib/r3d_hud.c, lib/r3d_hud_font.h, lib/r3d_stats.h
+  lib/r3d_gpu.h      (0.14) RISC3D's GPU calls: present, reserve, import
   third/dejavu/LICENSE  the panel font's licence (Bitstream Vera)
   libRISC3D.a        built with riscos-crossdev 1.14's GCC 10:
                      -O2 -mfpu=vfpv3 -mfloat-abi=hard (not PIC);
                      r3d_gl.o and r3d_hud.o
+
+New in 0.14-1: the stats panel counts every frame, also two in one clock
+tick. With a centisecond clock (UnixLib before 5.0.3.13, or a C library
+that reads OS_ReadMonotonicTime) it stopped at 100 fps and read low when
+frames came in pairs. The fix and its test (test/hud/fpstest.c in
+RISC3D) are David Sharp's, from riscos-mesa pull request #8.
+
+New in 0.14: lib/r3d_gpu.h, a header only (nothing in libRISC3D.a
+changes). RISC3D 0.16's three GPU calls: r3d_present shows a program's
+finished frame on the screen (struct r3d_present: the source's layout,
+format, rectangles, scaling, sync), r3d_reserve sets buffer memory aside,
+r3d_import lets the GPU use memory the program has. The program gives its
+RISC3D context and RISC3D asks the driver behind it, so EGL needn't know
+which GPU it is on. Each returns 0 or a negative errno; -ENOTTY when the
+driver (or an older RISC3D) doesn't offer it: then use the 'R' ioctls as
+before. See RISC3D's docs/DRIVER-GUIDE.md for which drivers answer what.
 
 New in 0.13-5: the panel said "Drawn in software" whenever the statistics
 weren't there, so with a driver that draws on a GPU but gives no figures

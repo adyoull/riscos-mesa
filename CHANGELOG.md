@@ -7,6 +7,7 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 ## 20.3.5-32 (in development)
 
 - **RISC3D's stats panel showed 100 fps at most (GitHub pull request #8, from David Sharp):** the panel counted a frame only when the clock had moved since the last one. With a clock in centiseconds (OS_ReadMonotonicTime, under the `clock_gettime` libOSMesa links), frames in the same tick were left out, so a program drawing 246 frames a second showed 100, and frames that come in pairs showed 40 fps for 60 or 80. Every frame now counts. A new host test (`tests/host-harness/hud`, in `run-all.sh`) checks steady rates from 25 to 500 fps and paired frames, with a centisecond clock and a nanosecond one.
+- **RISC3D's client library 0.14-1** (it was 0.13-5): its stats panel has the same fix, so riscos-mesa's copy (`risc3d/`) matches RISC3D's again. It also brings `lib/r3d_gpu.h`, RISC3D 0.16's present, reserve and import calls (a header only; EGL doesn't use it yet).
 
 ## 20.3.5-31: dhewm3's black frames on the Pi 4 fixed (GitHub issue #10)
 
