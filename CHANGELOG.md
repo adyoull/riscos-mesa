@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-32 (in development)
+
+- **RISC3D's stats panel showed 100 fps at most (GitHub pull request #8, from David Sharp):** the panel counted a frame only when the clock had moved since the last one. With a clock in centiseconds (OS_ReadMonotonicTime, under the `clock_gettime` libOSMesa links), frames in the same tick were left out, so a program drawing 246 frames a second showed 100, and frames that come in pairs showed 40 fps for 60 or 80. Every frame now counts. A new host test (`tests/host-harness/hud`, in `run-all.sh`) checks steady rates from 25 to 500 fps and paired frames, with a centisecond clock and a nanosecond one.
+
 ## 20.3.5-31: dhewm3's black frames on the Pi 4 fixed (GitHub issue #10)
 
 On a Pi 4, the GPU library could draw a frame's last pass without the depth buffer after a swap that wasn't overlapped, so dhewm3 (Doom 3) showed black frames after a pause, or all the time with `V3DM$Overlap 0`. Other GPUs are unchanged.
