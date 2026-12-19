@@ -190,7 +190,8 @@ static void compositor(int w, int h, int img_h, int mem_h, int frames, const GLf
 
 /* (20.3.5-32) a texture given a smaller size with glTexImage2D, after it
    was drawn with at its first size (a browser's pooled video planes:
-   1920x1080, then 640x360): the whole new picture must be drawn, not the
+   1920x1080, then 640x360; unbound, bound again and its filters set
+   again, as Skia does): the whole new picture must be drawn, not the
    new data in a corner of the old storage. Drawn into an image over
    memory and looked at in three places; then again after a
    glTexSubImage2D at the new size. fmt: GL_LUMINANCE or GL_RGBA */
@@ -236,6 +237,12 @@ static void respecify(GLenum fmt, const char *name, GLuint prog, const GLfloat *
             glTexImage2D(GL_TEXTURE_2D, 0, fmt, 640, 360, 0, fmt, GL_UNSIGNED_BYTE, pix);
         else
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 640, 360, fmt, GL_UNSIGNED_BYTE, pix);
+        /* as a browser's Skia does: unbound after the upload, bound again
+           by name, its filters set again, then drawn */
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glFinish();
         ok = 1;
