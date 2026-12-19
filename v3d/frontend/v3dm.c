@@ -2324,8 +2324,28 @@ void v3dm_end_frame(v3dm_context *c)
     gt_report(c);
     flush_kept_drawing(c);
     pipe = c->st->pipe;
-    if (!dev.keep_depth && pipe->invalidate_resource && c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL])
-        pipe->invalidate_resource(pipe, c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL]);
+    if (!dev.keep_depth && pipe->invalidate_resource && c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL]) {
+        struct pipe_resource *ds = c->fb->textures[ST_ATTACHMENT_DEPTH_STENCIL];
+        pipe->invalidate_resource(pipe, ds);
+        /* (20.3.5-31) Only the frame's pending store of depth and stencil
+           is dropped, not their next load. v3d's invalidate also marks the
+           buffer "invalidated", which the first job made after the next
+           framebuffer change takes as "don't load depth". Here nothing
+           changes the framebuffer at the swap (the overlapped swap gives
+           it a new colour buffer, which does), so that first job could be
+           one halfway through the next frame, after a pass into another
+           framebuffer: dhewm3's lighting pass, after its depth copy, ran
+           with no depth and drew nothing: black frames whenever a swap
+           wasn't overlapped (V3DM$Overlap 0, or after a pause since
+           20.3.5-29), and not with RISC3D's stats panel, whose copy into
+           the frame changes the framebuffer (GitHub issue #10). */
+        if (dev.kind == KIND_V3D) {
+            struct v3d_resource *rsc = v3d_resource(ds);
+            rsc->invalidated = false;
+            if (rsc->separate_stencil)
+                rsc->separate_stencil->invalidated = false;
+        }
+    }
     if (!dev.late_flush)
         st_context_flush(c->st, 0, NULL, NULL, NULL);
 }

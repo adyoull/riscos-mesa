@@ -6,6 +6,8 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 
 ## 20.3.5-31 (in development)
 
+- **Pi 4: black frames in dhewm3 after a pause, or always with `V3DM$Overlap 0` (GitHub issue #10, reported by David Sharp):** at the end of a frame that isn't overlapped, the GPU library drops the depth buffer's pending store, as it should. v3d's invalidate also marks the buffer, and that mark is taken as "don't load depth" by the first job after the next framebuffer change. Nothing changes the framebuffer at such a swap, so the job that took it was halfway through the next frame: dhewm3's lighting pass, after its depth copy, ran without depth and drew nothing. Now only the store is dropped. The bug dates from 20.3.5-28, but showed only with `V3DM$Overlap 0` until 20.3.5-29 made a swap after a pause non-overlapped. RISC3D's stats panel hid it, because its copy into the frame changes the framebuffer. Checked on the Pi 4 with dhewm3's opening cutscene and `V3DM$Overlap 0`: black before, drawn after.
+
 ## 20.3.5-30: Mesa's panfrost driver for the RK3399's Mali GPU (PanRender), fixes from an audit of the GPU library, and two OpenJDK fixes
 
 The GPU library `libMesaGPU` (Mesa 26.1.6) gains Mesa's panfrost driver, so programs can draw on the RK3399's Arm Mali-T860 (Pinebook Pro, RockPro64, Rock Pi 4) through RISC3D and PanRender. It hasn't been run on an RK3399 yet: a test kit has gone out. An audit of the GPU library fixed threading, memory-lifetime and Pi 4 binning problems. For OpenJDK, JOGL programs no longer crash at exit, and a GPU-shown window redrawn from another thread (NASA WorldWind) is no longer black.
