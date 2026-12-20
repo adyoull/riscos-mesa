@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 12
+#define RISCOS_MESA_GPU_VERSION 13
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -140,6 +140,14 @@ struct riscos_mesa_gpu {
     void (*presenter_destroy)(void *presenter);
     int (*present_pixels)(void *presenter, const void *pixels, int row_bytes, int width, int height,
                           unsigned fourcc, const int *rects, int n, int sw, int sh);
+    /* (version 13) from now on, the GPU need only write these rectangles
+       of an image_create image's memory when it finishes drawing into it
+       (n rectangles of 4 ints: x, y, width, height, in the image's pixels,
+       y the memory's row, i.e. GL's y); the rest of the memory may keep
+       its old contents. n 0: the whole image again. Until the next call.
+       Called in the thread that draws into the image, between frames.
+       0, or -errno (EINVAL: not an image) */
+    int (*image_damage)(void *image, const int *rects, int n);
 };
 
 /* the library's one exported name */

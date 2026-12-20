@@ -644,6 +644,74 @@ void v3dm_image_destroy(v3dm_image *m)
     FREE(m);
 }
 
+/* (20.3.5-32, interface version 13) the rectangles of m's memory the
+   GPU need write when it finishes drawing into it, until the next call (n
+   0: all of it). On the i.MX6 Mesa's etnaviv draws into a tiled copy of
+   its own and the resolve engine copies it into the memory at each
+   flush: all 1536x921 of it for a spinner's 65x65, about 35 ms. With
+   this, only the rectangles (rounded out to the resolve engine's grid)
+   are copied, as for EGL_KHR_partial_update's damage. Mesa takes it only
+   once the tiled copy exists (after the image's first frame), so the
+   first frame is copied whole. Other GPUs write only the tiles they draw
+   anyway: nothing to do. rects: x, y, width, height, y the memory's row
+   (GL's y in a framebuffer object on the image). */
+#define DAMAGE_MAX 16
+int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n)
+{
+    struct pipe_box boxes[DAMAGE_MAX];
+    struct v3dm_image *i;
+    struct pipe_resource *res;
+    unsigned k, nb = 0;
+    int w, h;
+    simple_mtx_lock(&images_lock);
+    for (i = images; i && i != m; i = i->next)
+        ;
+    if (!i) {
+        simple_mtx_unlock(&images_lock);
+        return -EINVAL;
+    }
+    res = m->res;
+    if (dev.kind != KIND_ETNAVIV || !dev.screen->set_damage_region) {
+        simple_mtx_unlock(&images_lock);
+        return 0;
+    }
+    w = (int) res->width0;
+    h = (int) res->height0;
+    for (k = 0; k < n; k++) {
+        int x0 = rects[k * 4], y0 = rects[k * 4 + 1];
+        int x1 = x0 + rects[k * 4 + 2], y1 = y0 + rects[k * 4 + 3];
+        struct pipe_box b;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > w) x1 = w;
+        if (y1 > h) y1 = h;
+        if (x1 <= x0 || y1 <= y0)
+            continue;
+        memset(&b, 0, sizeof b);
+        b.x = x0;
+        b.y = h - y1;                   /* (etnaviv flips EGL's lower-left origin back) */
+        b.width = x1 - x0;
+        b.height = y1 - y0;
+        b.depth = 1;
+        if (nb < DAMAGE_MAX) {
+            boxes[nb++] = b;
+        } else {                        /* too many: the last box grows to hold the rest */
+            struct pipe_box *u = &boxes[DAMAGE_MAX - 1];
+            int ux1 = MAX2(u->x + u->width, b.x + b.width), uy1 = MAX2(u->y + u->height, b.y + b.height);
+            u->x = MIN2(u->x, b.x);
+            u->y = MIN2(u->y, b.y);
+            u->width = ux1 - u->x;
+            u->height = uy1 - u->y;
+        }
+    }
+    /* (nothing left after clipping: the whole image, which is always right) */
+    dev.screen->set_damage_region(dev.screen, res, nb, nb ? boxes : NULL);
+    simple_mtx_unlock(&images_lock);
+    if (dev.trace)
+        fprintf(stderr, "v3dm: image %p damage: %u rectangles given, %u kept\n", (void *) m, n, nb);
+    return 0;
+}
+
 static bool get_egl_image(struct pipe_frontend_screen *fscreen, void *image, struct st_egl_image *out)
 {
     struct v3dm_image *m;

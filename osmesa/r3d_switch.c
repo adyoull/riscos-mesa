@@ -403,6 +403,18 @@ void r3d_image_destroy(void *image)
         gpu->image_destroy(image);
 }
 
+/* (version 13) the rectangles (4 ints each: x, y, width, height; y the
+   memory's row) the GPU need write into the image's memory when it
+   finishes a frame, until the next call; n 0: all. 0, or -errno; 0 with
+   a GPU library before version 13 (it writes the whole image, which is
+   always right) */
+int r3d_image_damage(void *image, const int *rects, int n)
+{
+    if (!image || !r3d_can_image())
+        return -EINVAL;
+    return gpu->version >= 13 ? gpu->image_damage(image, rects, n) : 0;
+}
+
 void r3d_image_target(int renderbuffer, unsigned target, void *image)
 {
     if (r3d_can_image() && cur)

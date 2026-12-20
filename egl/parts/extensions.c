@@ -501,6 +501,31 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroyImageKHR(EGLDisplay dpy, EGLImageKHR ima
     return ok();
 }
 
+/* EGL_RISCOS_image_memory (20.3.5-32): the parts of an image's memory
+   that changed in the frames from now on (n_rects rectangles of x, y,
+   width, height; y the memory's row, GL's y in a framebuffer object on
+   it), until the next call; 0 rectangles: the whole image. The GPU need
+   only write those when it finishes a frame; the rest of the memory may
+   keep its old contents. */
+EGLAPI EGLBoolean EGLAPIENTRY eglImageDamageRISCOS(EGLDisplay dpy, EGLImage image, const EGLint *rects,
+                                                   EGLint n_rects)
+{
+    egl_display *d;
+    egl_image *m;
+    EGLint i;
+    ENTER();
+    if (!(d = get_display(dpy, 1)) || !(m = get_image(d, image)))
+        return EGL_FALSE;
+    if (!m->gpu || n_rects < 0 || (n_rects && !rects))
+        return fail(EGL_BAD_PARAMETER);
+    for (i = 0; i < n_rects; i++)
+        if (rects[i * 4 + 2] < 0 || rects[i * 4 + 3] < 0)
+            return fail(EGL_BAD_PARAMETER);
+    if (r3d_image_damage(m->gpu, (const int *) rects, n_rects) < 0)
+        return fail(EGL_BAD_PARAMETER);
+    return ok();
+}
+
 static void destroy_images(egl_display *d)
 {
     egl_image *m, *mn;
@@ -839,7 +864,7 @@ static const struct {
     F(eglSignalSyncKHR), F(eglSwapBuffersWithDamageEXT), F(eglSwapBuffersWithDamageKHR),
     F(eglUnlockSurfaceKHR), F(eglWaitSyncKHR),
     F(eglRedrawWindowRISCOS), F(eglPlotSurfaceRISCOS), F(eglCheckOverlaysRISCOS),
-    F(eglSwapWouldWaitRISCOS), F(eglWindowScaleRISCOS),
+    F(eglSwapWouldWaitRISCOS), F(eglWindowScaleRISCOS), F(eglImageDamageRISCOS),
 };
 #undef F
 

@@ -303,6 +303,20 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
  *     the memory then.
  *   - eglDestroyImageKHR; the memory stays mapped while a renderbuffer or
  *     texture made from it is left.
+ *   - (20.3.5-32) eglImageDamageRISCOS(dpy, img, rects, n_rects), through
+ *     eglGetProcAddress: the parts of the memory that change in the frames
+ *     drawn from now on, until the next call (rects: n_rects of x, y,
+ *     width, height, in the image's pixels, y the memory's row, so GL's y
+ *     in a framebuffer object on it); n_rects 0: the whole image. When the
+ *     GPU finishes a frame it need only write those rectangles (rounded out
+ *     to its own grid) into the memory; the rest of the memory may keep its
+ *     old contents, so drawing outside them may not reach it. Call it in
+ *     the thread that draws into the image, before each frame. It matters
+ *     on the i.MX6, where the frame is drawn into a tiled copy and copied
+ *     into the memory at each flush: with it, a small change costs a small
+ *     copy, from the image's second frame on. Elsewhere it changes nothing.
+ *     EGL_FALSE with EGL_BAD_PARAMETER: not a memory image, or a negative
+ *     size.
  */
 #ifndef EGL_RISCOS_image_memory
 #define EGL_RISCOS_image_memory 1
@@ -310,6 +324,12 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
 #define EGL_ROW_BYTES_RISCOS            0x3FFC
 #ifndef EGL_LINUX_DRM_FOURCC_EXT
 #define EGL_LINUX_DRM_FOURCC_EXT        0x3271
+#endif
+typedef EGLBoolean (EGLAPIENTRYP PFNEGLIMAGEDAMAGERISCOSPROC) (EGLDisplay dpy, EGLImage image,
+                                                               const EGLint *rects, EGLint n_rects);
+#ifdef EGL_EGLEXT_PROTOTYPES
+EGLAPI EGLBoolean EGLAPIENTRY eglImageDamageRISCOS(EGLDisplay dpy, EGLImage image, const EGLint *rects,
+                                                   EGLint n_rects);
 #endif
 #endif /* EGL_RISCOS_image_memory */
 

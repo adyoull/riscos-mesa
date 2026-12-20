@@ -115,6 +115,7 @@ int v3dm_read(v3dm_context *c, void *pixels, int row_bytes, int top_first);
 typedef struct v3dm_image v3dm_image;
 v3dm_image *v3dm_image_create(void *pixels, int row_bytes, unsigned width, unsigned height, unsigned fourcc);
 void v3dm_image_destroy(v3dm_image *m);
+int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n);
 
 /* the formats of c's frame, as text */
 const char *v3dm_formats(v3dm_context *c);

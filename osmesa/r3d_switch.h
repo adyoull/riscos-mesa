@@ -46,6 +46,9 @@ struct r3d_context *r3d_create_shared(int api, int major, int minor, struct r3d_
 int r3d_can_image(void);
 void *r3d_image_create(void *pixels, int row_bytes, int width, int height, unsigned fourcc);
 void r3d_image_destroy(void *image);
+/* (version 13) the rectangles the GPU need write when it finishes a frame
+   in the image (eglImageDamageRISCOS) */
+int r3d_image_damage(void *image, const int *rects, int n);
 void r3d_image_target(int renderbuffer, unsigned target, void *image);
 
 /* With the GPU library (version 5) and V3DRender 0.31: the current

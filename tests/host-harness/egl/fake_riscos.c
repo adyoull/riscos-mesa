@@ -981,6 +981,15 @@ void *r3d_image_create(void *pixels, int row_bytes, int width, int height, unsig
     return malloc(4);
 }
 void r3d_image_destroy(void *image) { if (image) { fake_r3d_images--; free(image); } }
+int fake_r3d_damage_n = -1, fake_r3d_damage_r[4];
+void *fake_r3d_damage_image;
+int r3d_image_damage(void *image, const int *rects, int n)
+{
+    fake_r3d_damage_image = image;
+    fake_r3d_damage_n = n;
+    if (n > 0) memcpy(fake_r3d_damage_r, rects, sizeof fake_r3d_damage_r);
+    return 0;
+}
 void r3d_image_target(int renderbuffer, unsigned target, void *image)
 { (void) target; fake_r3d_image_target = renderbuffer; fake_r3d_image_last = image; }
 #endif /* FAKE_NO_R3D */

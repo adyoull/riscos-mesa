@@ -828,6 +828,25 @@ static void test_risc3d(void)
             texture(GL_TEXTURE_2D, m2);
             CHECK(fake_r3d_image_target == 0 && fake_r3d_image_last != NULL && fake_r3d_tex_w == 0,
                   "image_memory: glEGLImageTargetTexture2DOES too (no copy)");
+            {
+                extern int fake_r3d_damage_n, fake_r3d_damage_r[4];
+                extern void *fake_r3d_damage_image;
+                PFNEGLIMAGEDAMAGERISCOSPROC damage =
+                    (PFNEGLIMAGEDAMAGERISCOSPROC) eglGetProcAddress("eglImageDamageRISCOS");
+                static const EGLint r[] = { 10, 20, 65, 66 }, neg[] = { 0, 0, -1, 4 };
+                CHECK(damage && damage(dpy, m1, r, 1) && fake_r3d_damage_n == 1 && fake_r3d_damage_r[0] == 10 &&
+                      fake_r3d_damage_r[1] == 20 && fake_r3d_damage_r[2] == 65 && fake_r3d_damage_r[3] == 66 &&
+                      fake_r3d_damage_image != NULL && fake_r3d_damage_image != m1,
+                      "image_memory: eglImageDamageRISCOS passes the rectangles to the GPU library's image");
+                CHECK(damage && damage(dpy, m1, NULL, 0) && fake_r3d_damage_n == 0,
+                      "image_memory: eglImageDamageRISCOS with none: the whole image");
+                fake_r3d_damage_n = -1;
+                CHECK(damage && !damage(dpy, m1, neg, 1) && eglGetError() == EGL_BAD_PARAMETER &&
+                      !damage(dpy, m1, NULL, 1) && eglGetError() == EGL_BAD_PARAMETER &&
+                      !damage(dpy, (EGLImageKHR) mem, r, 1) && eglGetError() == EGL_BAD_PARAMETER &&
+                      fake_r3d_damage_n == -1,
+                      "image_memory: eglImageDamageRISCOS refuses a negative size, no rectangles, not an image");
+            }
             CHECK(eglDestroyImageKHR(dpy, m1) && fake_r3d_images == n + 1, "image_memory: destroyed");
             CHECK(eglDestroyImageKHR(dpy, m2) && fake_r3d_images == n, "image_memory: both destroyed");
             fake_r3d_image = 0;

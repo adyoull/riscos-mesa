@@ -263,6 +263,85 @@ static void respecify(GLenum fmt, const char *name, GLuint prog, const GLfloat *
     free(pix);
 }
 
+/* (20.3.5-32) eglImageDamageRISCOS: a browser's spinner, 65x65 changing
+   in a 1536x921 frame. After a first frame in red, damage (100, 100,
+   65x65), then a frame drawn green all over: the damage must be green;
+   outside it, what's there is reported (the old red where the GPU
+   honours the damage, the i.MX6; green where it writes what it drew).
+   Then the time for a frame whose draws touch only that square, with the
+   damage given and with the whole image. */
+static void damage_check(int frames, GLint *dummy, const GLfloat *quad)
+{
+    const int w = 1536, h = 921, rb = w * 4;
+    static const EGLint sq[] = { 100, 100, 65, 65 };
+    PFNEGLIMAGEDAMAGERISCOSPROC damage = (PFNEGLIMAGEDAMAGERISCOSPROC) eglGetProcAddress("eglImageDamageRISCOS");
+    unsigned char *mem = pages((size_t) rb * ((h + 3) & ~3));
+    EGLImageKHR img;
+    GLuint rbo, fbo, prog;
+    GLint loc;
+    double t0, t_damage = 0, t_whole = 0;
+    unsigned in, outside;
+    int i, pass;
+    (void) dummy;
+    CHECK(damage != NULL, "eglImageDamageRISCOS from eglGetProcAddress");
+    if (!damage || !mem)
+        return;
+    img = image(mem, w, h, rb, FOURCC_AB24);
+    if (img == EGL_NO_IMAGE_KHR) {
+        CHECK(0, "damage: a %dx%d image", w, h);
+        return;
+    }
+    fbo = framebuffer(img, &rbo);
+    prog = colour_program(&loc);
+    glUseProgram(prog);
+    glViewport(0, 0, w, h);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glEnableVertexAttribArray(0);
+    glUniform4f(loc, 1, 0, 0, 1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glFinish();
+    CHECK(damage(dpy, img, sq, 1), "damage: 65x65 at (100, 100) given");
+    glUniform4f(loc, 0, 1, 0, 1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glFinish();
+    in = at(mem, rb, 132, 132);
+    outside = at(mem, rb, 10, 10);
+    if (drawn) {
+        CHECK(in == 0x00FF00FFu && at(mem, rb, 100, 100) == 0x00FF00FFu && at(mem, rb, 164, 164) == 0x00FF00FFu,
+              "damage: the square is the new frame's green (%08x)", in);
+        fprintf(out, "      damage: outside it %s (%08x)\n",
+                outside == 0xFF0000FFu ? "the memory kept the old red: the GPU wrote only the damage"
+                : outside == 0x00FF00FFu ? "the new green: the GPU wrote the whole frame" : "something else", outside);
+    }
+    /* the timing: the draws touch only the square (scissored), as a
+       compositor clipped to its damage does */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(sq[0], sq[1], sq[2], sq[3]);
+    for (pass = 0; pass < 2; pass++) {
+        damage(dpy, img, pass ? NULL : sq, pass ? 0 : 1);
+        t0 = now();
+        for (i = 0; i < frames; i++) {
+            glUniform4f(loc, (float) (i & 1), 0.5f, 0, 1);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glFinish();
+        }
+        if (pass)
+            t_whole = (now() - t0) * 1000 / frames;
+        else
+            t_damage = (now() - t0) * 1000 / frames;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    fprintf(out, "      damage: a %dx%d frame with only %dx%d drawn, %d frames: %.2f ms a frame with the damage given, "
+            "%.2f ms with the whole image\n", w, h, sq[2], sq[3], frames, t_damage, t_whole);
+    CHECK(glGetError() == GL_NO_ERROR, "damage: no GL errors");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rbo);
+    glDeleteProgram(prog);
+    destroy_image(dpy, img);
+    free(mem);
+}
+
 int main(int argc, char **argv)
 {
     static const EGLint cfg_attrs[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
@@ -456,6 +535,8 @@ int main(int argc, char **argv)
     /* (20.3.5-32) a texture re-specified at a smaller size */
     respecify(GL_LUMINANCE, "luminance texture", prog, quad);
     respecify(GL_RGBA, "RGBA texture", prog, quad);
+    /* (20.3.5-32) eglImageDamageRISCOS */
+    damage_check(frames < 30 ? frames : 30, NULL, quad);
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);
