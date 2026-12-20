@@ -39,7 +39,7 @@
 #define RISC3D_Release	0x5AF8F		/* 0.17 */
 
 /* Results: 0, or minus one of these (Linux's numbers) */
-#define R3D_EINTR	4	/* Escape during a wait */
+#define R3D_EINTR	4	/* a wait ended early (Escape, or a nested wait): ask again */
 #define R3D_EIO		5	/* a GPU reset lost the job */
 #define R3D_EBADF	9	/* not a RISC3D context */
 #define R3D_ENOMEM	12
@@ -183,7 +183,8 @@ r3d_import (unsigned ctx, void *address, uint32_t size, unsigned flags,
 /* (0.17) Wait for a present's fence. timeout_cs: 0 polls, -1 waits until
    done (or a GPU reset). 0 done; -R3D_ETIMEDOUT; -R3D_EIO the job was
    lost in a reset (it won't be done: plot that frame another way; the
-   buffer is free to release); -R3D_EINTR Escape. */
+   buffer is free to release); -R3D_EINTR ended early (Escape, or a wait
+   inside another wait's UpCall): ask again. */
 static inline int
 r3d_wait (unsigned ctx, uint32_t fence, int timeout_cs)
 {

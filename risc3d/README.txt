@@ -1,5 +1,5 @@
-RISC3D client library 0.15 (20 December 2026), for riscos-mesa's EGL
-====================================================================
+RISC3D client library 0.15-1 (20 December 2026), for riscos-mesa's EGL
+======================================================================
 
 RISC3D's front end for RISC OS programs: the GL functions as commands for
 the RISC3D module (r3d_glXxx, listed by name in r3d_gl_functions[]), and
@@ -22,6 +22,10 @@ MIT licence (LICENSE); the panel's font: third/dejavu/LICENSE.
   libRISC3D.a        built with riscos-crossdev 1.16's GCC 10 (0.15 on):
                      -O2 -mfpu=vfpv3 -mfloat-abi=hard (not PIC);
                      r3d_gl.o and r3d_hud.o
+
+New in 0.15-1: comments only. r3d_gl.c's note on contexts per thread
+names no program, and R3D_EINTR's says a wait can end early for a
+nested wait as well as Escape (V3DRender 0.62): ask again.
 
 New in 0.15: lib/r3d_gpu.h has RISC3D 0.17's calls (a header only again;
 libRISC3D.a is as 0.14-1's). r3d_wait waits for a present's fence,
