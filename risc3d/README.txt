@@ -1,5 +1,5 @@
-RISC3D client library 0.14-1 (14 December 2026), for riscos-mesa's EGL
-======================================================================
+RISC3D client library 0.15 (20 December 2026), for riscos-mesa's EGL
+====================================================================
 
 RISC3D's front end for RISC OS programs: the GL functions as commands for
 the RISC3D module (r3d_glXxx, listed by name in r3d_gl_functions[]), and
@@ -16,11 +16,28 @@ MIT licence (LICENSE); the panel's font: third/dejavu/LICENSE.
   proto/r3d_shared.h the memory shared with the renderer
   lib/r3d_hud.h      (0.13-2) the stats panel: see below
   lib/r3d_hud.c, lib/r3d_hud_font.h, lib/r3d_stats.h
-  lib/r3d_gpu.h      (0.14) RISC3D's GPU calls: present, reserve, import
+  lib/r3d_gpu.h      (0.14) RISC3D's GPU calls: present, reserve, import;
+                     (0.15) wait, release, GPU caps, R3D_E* numbers
   third/dejavu/LICENSE  the panel font's licence (Bitstream Vera)
-  libRISC3D.a        built with riscos-crossdev 1.14's GCC 10:
+  libRISC3D.a        built with riscos-crossdev 1.16's GCC 10 (0.15 on):
                      -O2 -mfpu=vfpv3 -mfloat-abi=hard (not PIC);
                      r3d_gl.o and r3d_hud.o
+
+New in 0.15: lib/r3d_gpu.h has RISC3D 0.17's calls (a header only again;
+libRISC3D.a is as 0.14-1's). r3d_wait waits for a present's fence,
+r3d_release frees a buffer from r3d_import, and r3d_gpu_caps fills
+struct r3d_gpu_caps: layouts, formats, present flags, copy grid, source
+rules, page size, features (R3D_CAPS_*) and the most rectangles a
+present takes. Two present flags: R3D_PRESENT_CPU_WROTE (the driver
+makes the CPU's writes visible, from any task or core) and
+R3D_PRESENT_FENCE (a fence for r3d_wait in the block's fence word).
+Results are Linux's errno numbers, named R3D_E* (R3D_ETIMEDOUT 110,
+R3D_ESTALE 116, R3D_EOPNOTSUPP 95, ...): compare against those, not
+UnixLib's <errno.h>, whose numbers differ for some. With these a program
+presents without any DRM ioctl: r3d_import, r3d_present (CPU_WROTE |
+FENCE), r3d_wait, r3d_release, choosing its path from r3d_gpu_caps.
+Drivers answer them from RISC3D 0.17 on (flags bit 9); before that each
+gives -R3D_ENOTTY.
 
 New in 0.14-1: the stats panel counts every frame, also two in one clock
 tick. With a centisecond clock (UnixLib before 5.0.3.13, or a C library
