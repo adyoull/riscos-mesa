@@ -176,6 +176,11 @@ static struct pipe_resource *from_handle(const struct pipe_resource *t, uint32_t
     return dev.screen->resource_from_handle(dev.screen, t, &wh, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
 }
 
+/* (20.3.5-32) RISC3D 0.17's caps and Wait for the presents (below) */
+static void present_grid(unsigned *gx, unsigned *gy);
+static unsigned present_max_rects(void);
+static int present_fence_wait(uint32_t fence);
+
 static void close_handle(uint32_t handle)
 {
     struct drm_gem_close cl;
@@ -1764,7 +1769,7 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
         return -errno;
     p.out_sync = dev.present_sync;
     while (done < n) {
-        unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
+        unsigned k = n - done > present_max_rects() ? present_max_rects() : n - done;
         p.rect_count = k;
         p.rects = (uintptr_t) (rects + 6 * done);
         if (drmIoctl(dev.fd, request, &p)) {
@@ -1802,6 +1807,44 @@ static int gs_present(v3dm_context *c, const int *rects, unsigned n, unsigned wi
 #define DRM_IOCTL_RISCOS_PRESENT_FENCE \
   _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x04, sizeof (struct drm_riscos_present))
 
+/* (20.3.5-32) RISC3D 0.17's caps, where RISC3D and the driver give them
+   (drm_riscos_gpu_caps); 0.16's rules otherwise. */
+/* the grid the GPU copies in full (EtnaRender: 16 x 4, the resolve
+   engine's blocks; powers of two only, else 16 x 4 as before) */
+static void present_grid(unsigned *gx, unsigned *gy)
+{
+    struct drm_riscos_gpu_caps c;
+    *gx = 16;
+    *gy = 4;
+    if (drm_riscos_gpu_caps(&c) && c.align_x && c.align_y && c.align_x <= 64 && c.align_y <= 64 &&
+        !(c.align_x & (c.align_x - 1)) && !(c.align_y & (c.align_y - 1))) {
+        *gx = c.align_x;
+        *gy = c.align_y;
+    }
+}
+
+/* the most rectangles one present takes */
+static unsigned present_max_rects(void)
+{
+    struct drm_riscos_gpu_caps c;
+    unsigned m = DRM_RISCOS_PRESENT_MAX_RECTS;
+    if (drm_riscos_gpu_caps(&c) && c.max_rects && c.max_rects < m)
+        m = c.max_rects;
+    return m;
+}
+
+/* a present's fence (etnaviv's) waited for: RISC3D_Wait where RISC3D 0.17
+   and the driver offer it, else etnaviv's own wait. 0, or -EIO */
+static int present_fence_wait(uint32_t fence)
+{
+    int r = drm_riscos_present_wait(fence, 5000000000ull);
+    if (r == -ENOTTY)
+        return v3dm_etna_wait(dev.screen, fence);
+    if (r && dev.trace)
+        fprintf(stderr, "v3dm: RISC3D_Wait on fence %#x: %d\n", (unsigned) fence, r);
+    return r ? -EIO : 0;
+}
+
 /* EtnaRender's GPU copies a rectangle only when its place on the screen
    and in the source are in step: dst_x - src_x a multiple of 16 pixels,
    dst_y - src_y of 4 (the resolve engine's blocks); otherwise its CPU
@@ -1818,7 +1861,10 @@ static struct pipe_resource *etna_in_step(struct pipe_resource **bufp, struct pi
 {
 #define scaled (*bufp)
     struct pipe_blit_info bi;
-    unsigned w = sw + 16, h = sh + 4;
+    unsigned gx, gy, w, h;
+    present_grid(&gx, &gy);
+    w = sw + gx;
+    h = sh + gy;
     if (!scaled || scaled->width0 != w || scaled->height0 != h ||
         scaled->format != res->format) {
         struct pipe_resource t;
@@ -1926,8 +1972,11 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
        as it is, to compare) */
     {
         int ox = rects[0] - rects[4], oy = rects[1] - rects[5];
-        unsigned dx = (unsigned) ox & 15u, dy = (unsigned) oy & 3u, i;
+        unsigned gx, gy, dx, dy, i;
         int scaled = width && height && (width != res->width0 || height != res->height0);
+        present_grid(&gx, &gy);
+        dx = (unsigned) ox & (gx - 1);
+        dy = (unsigned) oy & (gy - 1);
         if (scaled && (width > 8192 || height > 8192 || n > 256))
             return -EINVAL;
         if (dev.etna_in_step_off && !scaled)
@@ -1975,7 +2024,7 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     p.uif_height_or_stride = es.stride;
     p.pad = es.padded_height;
     while (done < n) {
-        unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
+        unsigned k = n - done > present_max_rects() ? present_max_rects() : n - done;
         p.rect_count = k;
         p.rects = (uintptr_t) (rects + 6 * done);
         p.out_sync = 0;
@@ -1987,7 +2036,7 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
             return done ? -EIO : -e;
         }
         /* stored before the caller lets the Wimp draw anything else there */
-        if (v3dm_etna_wait(dev.screen, p.out_sync))
+        if (present_fence_wait(p.out_sync))
             return -EIO;
         done += k;
     }
@@ -2084,7 +2133,7 @@ int v3dm_present_scaled(v3dm_context *c, const int *rects, unsigned n,
     }
     p.out_sync = dev.present_sync;
     while (done < n) {
-        unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
+        unsigned k = n - done > present_max_rects() ? present_max_rects() : n - done;
         p.rect_count = k;
         p.rects = (uintptr_t) (rects + 6 * done);
         if (drmIoctl(dev.fd, request, &p)) {
@@ -2173,7 +2222,7 @@ void v3dm_presenter_destroy(v3dm_presenter *pr)
         return;
     pr->pipe->flush(pr->pipe, NULL, 0);
     if (pr->pending)
-        v3dm_etna_wait(dev.screen, pr->pending);
+        present_fence_wait(pr->pending);
     pipe_resource_reference(&pr->src, NULL);
     pipe_resource_reference(&pr->srcs[0], NULL);
     pipe_resource_reference(&pr->srcs[1], NULL);
@@ -2254,15 +2303,18 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
         /* in step with the screen and scaled by the GPU (etna_in_step),
            then EtnaRender's present, as a GL frame's */
         int ox = rects[0] - rects[4], oy = rects[1] - rects[5];
-        unsigned dx = (unsigned) ox & 15u, dy = (unsigned) oy & 3u, i;
+        unsigned gx, gy, dx, dy, i;
         static int moved[DRM_RISCOS_PRESENT_MAX_RECTS * 6];
         struct v3dm_etna_src es;
-        if (n > DRM_RISCOS_PRESENT_MAX_RECTS)
-            n = DRM_RISCOS_PRESENT_MAX_RECTS;
+        present_grid(&gx, &gy);
+        dx = (unsigned) ox & (gx - 1);
+        dy = (unsigned) oy & (gy - 1);
+        if (n > present_max_rects())
+            n = present_max_rects();
         /* the present before (not waited for when it was made): done
            first, so one at most is in flight, and they stay in order */
         if (pr->pending) {
-            if (v3dm_etna_wait(dev.screen, pr->pending))
+            if (present_fence_wait(pr->pending))
                 return -EIO;
             pr->pending = 0;
         }
@@ -2296,7 +2348,7 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
            present waits for it first. The copy lands a few ms after the
            swap returns. V3DM$PresentWait: waited for now, to compare. */
         if (dev.present_wait) {
-            if (v3dm_etna_wait(dev.screen, p.out_sync))
+            if (present_fence_wait(p.out_sync))
                 return -EIO;
         } else {
             pr->pending = p.out_sync;
@@ -2347,7 +2399,7 @@ int v3dm_present_pixels(v3dm_presenter *pr, const void *pixels, int row_bytes,
         return -errno;
     p.out_sync = dev.present_sync;
     while (done < n) {
-        unsigned k = n - done > DRM_RISCOS_PRESENT_MAX_RECTS ? DRM_RISCOS_PRESENT_MAX_RECTS : n - done;
+        unsigned k = n - done > present_max_rects() ? present_max_rects() : n - done;
         p.rect_count = k;
         p.rects = (uintptr_t) (rects + 6 * done);
         if (drmIoctl(dev.fd, DRM_IOCTL_RISCOS_PRESENT, &p))

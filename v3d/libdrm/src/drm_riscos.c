@@ -406,6 +406,9 @@ static int from_linux_errno(int e)
 #ifdef ETIMEDOUT
     case 110: return ETIMEDOUT;
 #endif
+#ifdef ESTALE
+    case 116: return ESTALE;            /* (RISC3D 0.17: the screen changed) */
+#endif
 #ifdef EALREADY
     case 114: return EALREADY;
 #endif
@@ -1123,6 +1126,9 @@ static int bo_done(const void *p)
 #define RISC3D_Present 0x5AF8A
 #define RISC3D_Reserve 0x5AF8B
 #define RISC3D_Import  0x5AF8C
+#define RISC3D_Wait    0x5AF8D           /* (0.17) */
+#define RISC3D_GPUCaps 0x5AF8E           /* (0.17) */
+#define R3D_PRESENT_FENCE_FLAG 16u      /* (0.17) a fence for RISC3D_Wait in the block's fence */
 struct r3d_present_block {              /* r3d_gpu.h's struct r3d_present */
     uint32_t size, handle, format, layout, pitch, width, height, flags;
     uint32_t scaled_width, scaled_height, rect_count;
@@ -1205,7 +1211,19 @@ static int gpu_call(int fd, unsigned long request, void *arg, int *r)
         b.rects = (const void *) (uintptr_t) p->rects;
         b.in_sync = p->in_sync;
         b.out_sync = fence_back ? 0 : p->out_sync;      /* (etnaviv: no sync objects, the fence) */
+        if (fence_back) {               /* (RISC3D 0.17: the fence asked for, where the driver takes the flag) */
+            struct drm_riscos_gpu_caps c;
+            if (drm_riscos_gpu_caps(&c) && (c.present_flags & R3D_PRESENT_FENCE_FLAG))
+                b.flags |= R3D_PRESENT_FENCE_FLAG;
+        }
         e = gpu_swi(RISC3D_Present, (int) &b, 0, 0, NULL, NULL);
+        /* (RISC3D 0.17) -ESTALE: the screen changed since this file's last
+           present, and this one wasn't drawn; the driver has taken note of
+           the new screen, so the same present again draws */
+        if (e == -116 && b.rect_count) {
+            b.fence = 0;
+            e = gpu_swi(RISC3D_Present, (int) &b, 0, 0, NULL, NULL);
+        }
         if (e == -25) {
             gpu_calls_missing |= 1;
             return 0;
@@ -1239,6 +1257,80 @@ static int gpu_call(int fd, unsigned long request, void *arg, int *r)
     }
     *r = e;
     return 1;
+}
+
+/* (20.3.5-32) RISC3D 0.17's GPUCaps, asked once for the program's context */
+static struct drm_riscos_gpu_caps caps;
+static int caps_state;                  /* 0 not asked; 1 got; -1 none */
+static int caps_context;
+
+int drm_riscos_gpu_caps(struct drm_riscos_gpu_caps *c)
+{
+    if (fake > 0 || !program_context) {
+        memset(c, 0, sizeof *c);
+        return 0;
+    }
+    if (caps_context != program_context) {
+        caps_context = program_context;
+        caps_state = 0;
+    }
+    if (!caps_state) {
+        uint32_t buf[10];
+        int filled = 0, e;
+        if (gpu_calls_off < 0)
+            gpu_calls_off = getenv("V3DM$NoGPUCalls") != NULL;
+        memset(buf, 0, sizeof buf);
+        e = gpu_calls_off ? -25 : gpu_swi(RISC3D_GPUCaps, (int) buf, (int) sizeof buf, 0, NULL, &filled);
+        memset(&caps, 0, sizeof caps);
+        if (e || filled < 8) {
+            caps_state = -1;
+        } else {
+            if (filled > (int) sizeof buf)
+                filled = (int) sizeof buf;
+            memset((char *) buf + (filled & ~3), 0, sizeof buf - (size_t) (filled & ~3));
+            caps.size = (uint32_t) filled;
+            caps.layouts = buf[1];
+            caps.formats = buf[2];
+            caps.present_flags = buf[3];
+            caps.align_x = (uint16_t) (buf[4] & 0xffff);
+            caps.align_y = (uint16_t) (buf[4] >> 16);
+            caps.src_rows = buf[5];
+            caps.src_pitch_align = buf[6];
+            caps.page = buf[7];
+            caps.features = buf[8];
+            caps.max_rects = filled >= 40 ? buf[9] : 256;
+            caps_state = 1;
+        }
+        if (trace) {
+            if (caps_state > 0)
+                fprintf(stderr, "drm: RISC3D_GPUCaps: %u bytes: layouts %#x, formats %#x, present flags %#x, grid %ux%u, "
+                        "source rows %u, pitch %u, page %u, features %#x, at most %u rectangles\n", caps.size,
+                        caps.layouts, caps.formats, caps.present_flags, caps.align_x, caps.align_y, caps.src_rows,
+                        caps.src_pitch_align, caps.page, caps.features, caps.max_rects);
+            else
+                fprintf(stderr, "drm: RISC3D_GPUCaps: not offered (%d): RISC3D 0.16's rules\n", e);
+        }
+    }
+    *c = caps;
+    return caps_state > 0;
+}
+
+int drm_riscos_present_wait(uint32_t fence, uint64_t timeout_ns)
+{
+    struct drm_riscos_gpu_caps c;
+    int cs, e;
+    if (!fence)
+        return 0;
+    if (!drm_riscos_gpu_caps(&c) || !(c.features & DRM_RISCOS_CAPS_FENCE_WAIT))
+        return -ENOTTY;
+    cs = timeout_ns == ~(uint64_t) 0 || timeout_ns / 10000000u >= 0x7fffffffu ? -1
+         : (int) ((timeout_ns + 9999999u) / 10000000u);
+    do                                  /* (-EINTR: Escape, or a nested wait the driver can't block in: ask again) */
+        e = gpu_swi(RISC3D_Wait, (int) fence, cs, 0, NULL, NULL);
+    while (e == -4);
+    if (e == -25)
+        return -ENOTTY;
+    return e < 0 ? -from_linux_errno(-e) : 0;
 }
 
 static int fences_answer(int fd, unsigned long request, void *arg, int *r)

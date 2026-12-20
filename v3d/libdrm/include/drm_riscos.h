@@ -186,6 +186,29 @@ extern struct drm_riscos_gt_stats drm_riscos_gt;
 int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue);
 int drm_riscos_fence_wait(int fd, uint32_t seq, uint32_t queue, uint64_t timeout_ns);
 
+/* (20.3.5-32) RISC3D 0.17's GPUCaps for the program's context (client
+   0.15's struct r3d_gpu_caps): what the GPU's present takes. */
+struct drm_riscos_gpu_caps {
+    uint32_t size;                      /* bytes the driver filled (40) */
+    uint32_t layouts, formats, present_flags;
+    uint16_t align_x, align_y;          /* the grid the GPU copies in full (screen pixels) */
+    uint32_t src_rows, src_pitch_align, page, features;
+    uint32_t max_rects;                 /* 256 when the driver didn't say */
+};
+#define DRM_RISCOS_CAPS_SYNCOBJ     2u
+#define DRM_RISCOS_CAPS_FENCE_WAIT  4u
+#define DRM_RISCOS_CAPS_IMPORT      8u
+#define DRM_RISCOS_CAPS_ESTALE      16u
+/* 1 with *c filled (fields the driver didn't fill 0, max_rects 256), or
+   0: RISC3D before 0.17, a driver without flags bit 9, V3DM$NoGPUCalls,
+   or V3DM$Fake (0.16's rules: probe and see). Asked once a file. */
+int drm_riscos_gpu_caps(struct drm_riscos_gpu_caps *c);
+/* (20.3.5-32) RISC3D_Wait on a present's fence (RISC3D 0.17, caps
+   DRM_RISCOS_CAPS_FENCE_WAIT): 0 done, -ETIMEDOUT, -EIO (lost to a GPU
+   reset), -ENOTTY (not offered: wait the driver's own way), or another
+   -errno (UnixLib's numbers). timeout_ns ~0: until done. */
+int drm_riscos_present_wait(uint32_t fence, uint64_t timeout_ns);
+
 /* a clock for timing short stretches in one thread: the generic timer
    on an MWC worker (no SWI), clock_gettime elsewhere */
 unsigned long long drm_riscos_now_ns(void);
