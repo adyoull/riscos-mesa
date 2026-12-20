@@ -491,6 +491,13 @@ int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns)
     return gpu->fence_wait(fence, timeout_ns);
 }
 
+/* (version 14) the fence as the GPU module's own number (0: none) */
+unsigned r3d_gpu_fence_number(void *fence)
+{
+    decide();
+    return gpu && gpu->version >= 14 && fence ? gpu->fence_number(fence) : 0;
+}
+
 void r3d_gpu_fence_destroy(void *fence)
 {
     decide();

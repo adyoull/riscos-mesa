@@ -200,6 +200,11 @@ static int image_damage(void *image, const int *rects, int n)
     return v3dm_image_damage((v3dm_image *) image, rects, (unsigned) n);
 }
 
+static unsigned fence_number(void *fence)
+{
+    return v3dm_fence_number(fence);
+}
+
 static void (*get_proc(const char *name))(void)
 {
     return (void (*)(void)) _mesa_glapi_get_proc_address(name);
@@ -211,7 +216,7 @@ static const struct riscos_mesa_gpu gpu = {
     image_create, image_destroy, image_target, draw_tiled, present, get_proc, create_format,
     present_scaled, end_frame, end_frame_shown, swap_end, overlay,
     fence_create, fence_wait, fence_destroy,
-    presenter_create, presenter_destroy, present_pixels, image_damage,
+    presenter_create, presenter_destroy, present_pixels, image_damage, fence_number,
 };
 
 __attribute__((visibility("default")))

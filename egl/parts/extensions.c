@@ -266,6 +266,11 @@ EGLAPI EGLBoolean EGLAPIENTRY eglGetSyncAttribKHR(EGLDisplay dpy, EGLSyncKHR syn
             return fail(EGL_BAD_ATTRIBUTE);
         *value = EGL_SYNC_PRIOR_COMMANDS_COMPLETE_KHR;
         break;
+    case EGL_SYNC_GPU_FENCE_RISCOS:     /* (20.3.5-32) the GPU module's own number; 0: nothing to wait for */
+        if (y->type != EGL_SYNC_FENCE_KHR)
+            return fail(EGL_BAD_ATTRIBUTE);
+        *value = y->gpu_fence ? (EGLint) r3d_gpu_fence_number(y->gpu_fence) : 0;
+        break;
     default:
         return fail(EGL_BAD_ATTRIBUTE);
     }

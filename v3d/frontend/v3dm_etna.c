@@ -118,6 +118,29 @@ const char *v3dm_etna_layout_name(struct pipe_resource *res)
     }
 }
 
+/* (20.3.5-32) etnaviv's pipe_fence_handle, as etnaviv_fence.c has it
+   (private there; Mesa 26.1.6's, which this library is built with): the
+   fence's number is the submit's timestamp */
+struct v3dm_etna_fence_mirror {
+    struct pipe_reference reference;
+    struct etna_screen *screen;
+    int fence_fd;
+    uint32_t timestamp;
+};
+
+uint32_t v3dm_etna_fence_number(void *fence)
+{
+    return fence ? ((struct v3dm_etna_fence_mirror *) fence)->timestamp : 0;
+}
+
+/* (20.3.5-32) res's level 0 sequence number: changes when the GPU's
+   resolve (or anything else) writes it, so an image not written since it
+   was last made right for the CPU needn't be again */
+uint32_t v3dm_etna_seqno(struct pipe_resource *res)
+{
+    return res ? etna_resource(res)->levels[0].seqno : 0;
+}
+
 /* the present's fence ended (0: done, else a negative errno) */
 int v3dm_etna_wait(struct pipe_screen *screen, uint32_t fence)
 {

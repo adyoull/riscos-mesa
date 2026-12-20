@@ -899,6 +899,7 @@ int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns)
     return fake_gpu_fence_done || timeout_ns == ~0ull;
 }
 void r3d_gpu_fence_destroy(void *fence) { (void) fence; fake_gpu_fences_destroyed++; }
+unsigned r3d_gpu_fence_number(void *fence) { return fence ? 0x8000002Au : 0; }
 
 /* GPU library 6: a function only Mesa 26 has (GL_EXT_clear_texture's) */
 void fake_gpu_clear_tex_image_ext(void) {}

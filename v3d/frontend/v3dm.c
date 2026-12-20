@@ -422,6 +422,7 @@ static void fb_destroy(struct v3dm_buffer *b)
 struct v3dm_image {
     struct pipe_resource *res;
     struct v3dm_image *next;
+    uint32_t synced;            /* etnaviv: the level's sequence number when last made right for the CPU (0 never) */
 };
 
 static simple_mtx_t images_lock = SIMPLE_MTX_INITIALIZER;
@@ -576,6 +577,13 @@ static v3dm_image *image_add(struct pipe_resource *r)
     return m;
 }
 
+/* (20.3.5-32) 1 if m's memory was written (by the GPU's resolve, or the
+   program, marked changed) since it was last made right for the CPU */
+static unsigned image_needs_sync(const struct v3dm_image *m)
+{
+    return !m->synced || m->synced != v3dm_etna_seqno(m->res);
+}
+
 /* etnaviv: every image's memory made right for the program to read (after
    glFinish, or a fence's wait): the GPU's writes waited for, and the
    processor's cached copy dropped */
@@ -600,17 +608,33 @@ void v3dm_images_for_cpu(void)
             p = &m->next;
         }
     }
+    /* (20.3.5-32) only the images written since they were last made
+       right for the CPU (a browser's swap chain: one image of 2-4 drawn a
+       frame, and each CPU_PREP over all 5.6 MB of the others cost time
+       even with nothing to invalidate). Mesa moves the number on when it
+       queues the resolve, in the same flush that submits it; the CPU_PREP
+       waits for the GPU's writes to the memory, so one made now covers
+       everything queued up to the number noted. (A program flushing an
+       image in one thread while waiting in another could be noted
+       between the two: draw and wait for an image in one thread.) */
     for (m = images; m; m = m->next)
-        n++;
+        n += image_needs_sync(m);
     for (m = images_gone; m; m = m->next)
-        n++;
+        n += image_needs_sync(m);
     res = n ? calloc(n, sizeof *res) : NULL;
     if (res) {
         i = 0;
-        for (m = images; m; m = m->next)
-            pipe_resource_reference(&res[i++], m->res);
-        for (m = images_gone; m; m = m->next)
-            pipe_resource_reference(&res[i++], m->res);
+        for (m = images; m && i < n; m = m->next)
+            if (image_needs_sync(m)) {
+                m->synced = v3dm_etna_seqno(m->res);
+                pipe_resource_reference(&res[i++], m->res);
+            }
+        for (m = images_gone; m && i < n; m = m->next)
+            if (image_needs_sync(m)) {
+                m->synced = v3dm_etna_seqno(m->res);
+                pipe_resource_reference(&res[i++], m->res);
+            }
+        n = i;
     }
     simple_mtx_unlock(&images_lock);
     for (i = 0; res && i < n; i++) {
@@ -2696,6 +2720,18 @@ int v3dm_fence_wait(void *fence, unsigned long long timeout_ns)
     if (!fence || !dev.screen)
         return 1;
     return dev.screen->fence_finish(dev.screen, NULL, (struct pipe_fence_handle *) fence, timeout_ns) ? 1 : 0;
+}
+
+/* (20.3.5-32, interface version 14) the fence as the GPU module's own
+   number: etnaviv's (one counter for the GPU, good from any file, so the
+   browser task's present can wait on the web task's render with
+   RISC3D's IN_FENCE). The flush that made the fence submitted the
+   context's work, the resolve into image memory included. 0 elsewhere. */
+unsigned v3dm_fence_number(void *fence)
+{
+    if (!fence || dev.kind != KIND_ETNAVIV)
+        return 0;
+    return v3dm_etna_fence_number(fence);
 }
 
 void v3dm_fence_destroy(void *fence)

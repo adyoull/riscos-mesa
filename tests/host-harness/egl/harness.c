@@ -2386,12 +2386,17 @@ static void test_surfaceless_and_sync(void)
               "GPU fence made without a glFinish");
         CHECK(eglGetSyncAttribKHR(dpy, gf, EGL_SYNC_STATUS_KHR, &v) && v == EGL_UNSIGNALED_KHR &&
               fake_gpu_fence_last_timeout == 0, "unsignalled while the GPU works (asked, not waited)");
+        waits = fake_gpu_fence_waits;
+        CHECK(eglGetSyncAttribKHR(dpy, gf, EGL_SYNC_GPU_FENCE_RISCOS, &v) && (unsigned) v == 0x8000002Au &&
+              fake_gpu_fence_waits == waits, "EGL_SYNC_GPU_FENCE_RISCOS: the GPU module's number, not waited for");
         CHECK(eglClientWaitSyncKHR(dpy, gf, 0, 1000) == EGL_TIMEOUT_EXPIRED_KHR &&
               fake_gpu_fence_last_timeout == 1000, "a timed wait passes its timeout on");
         CHECK(eglClientWaitSyncKHR(dpy, gf, 0, EGL_FOREVER_KHR) == EGL_CONDITION_SATISFIED_KHR &&
               fake_gpu_fences_destroyed == gone + 1, "wait for ever: satisfied, the GPU fence let go");
         CHECK(eglGetSyncAttribKHR(dpy, gf, EGL_SYNC_STATUS_KHR, &v) && v == EGL_SIGNALED_KHR,
               "then signalled");
+        CHECK(eglGetSyncAttribKHR(dpy, gf, EGL_SYNC_GPU_FENCE_RISCOS, &v) && v == 0,
+              "EGL_SYNC_GPU_FENCE_RISCOS once signalled: 0");
         waits = fake_gpu_fence_waits;
         CHECK(eglClientWaitSyncKHR(dpy, gf, 0, EGL_FOREVER_KHR) == EGL_CONDITION_SATISFIED_KHR &&
               fake_gpu_fence_waits == waits, "a signalled fence isn't waited for again");

@@ -322,6 +322,14 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
 #define EGL_RISCOS_image_memory 1
 #define EGL_MEMORY_RISCOS               0x3FFB
 #define EGL_ROW_BYTES_RISCOS            0x3FFC
+/* (20.3.5-32) eglGetSyncAttribKHR of an EGL_SYNC_FENCE_KHR made in a GPU
+   context: the GPU module's own number for the fence, never waiting
+   (EtnaRender: the etnaviv fence, good from any task on the GPU). Give it
+   to RISC3D: RISC3D_Wait, or a present's R3D_PRESENT_IN_FENCE, so another
+   task can show the frame once the GPU has drawn it, image memory
+   included. 0: nothing to wait for (done, or this GPU gives no such
+   number yet: wait with eglClientWaitSyncKHR). Unsigned, in an EGLint. */
+#define EGL_SYNC_GPU_FENCE_RISCOS       0x3FFF
 #ifndef EGL_LINUX_DRM_FOURCC_EXT
 #define EGL_LINUX_DRM_FOURCC_EXT        0x3271
 #endif

@@ -330,6 +330,24 @@ static void damage_check(int frames, GLint *dummy, const GLfloat *quad)
         else
             t_damage = (now() - t0) * 1000 / frames;
     }
+    /* (20.3.5-32) the frame's fence as the GPU module's number, not waited for */
+    {
+        PFNEGLCREATESYNCKHRPROC cs = (PFNEGLCREATESYNCKHRPROC) eglGetProcAddress("eglCreateSyncKHR");
+        PFNEGLGETSYNCATTRIBKHRPROC ga = (PFNEGLGETSYNCATTRIBKHRPROC) eglGetProcAddress("eglGetSyncAttribKHR");
+        PFNEGLCLIENTWAITSYNCKHRPROC cw = (PFNEGLCLIENTWAITSYNCKHRPROC) eglGetProcAddress("eglClientWaitSyncKHR");
+        PFNEGLDESTROYSYNCKHRPROC ds = (PFNEGLDESTROYSYNCKHRPROC) eglGetProcAddress("eglDestroySyncKHR");
+        EGLSyncKHR y;
+        EGLint num = -1, after = -1;
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        y = cs ? cs(dpy, EGL_SYNC_FENCE_KHR, NULL) : EGL_NO_SYNC_KHR;
+        CHECK(y != EGL_NO_SYNC_KHR && ga(dpy, y, EGL_SYNC_GPU_FENCE_RISCOS, &num),
+              "EGL_SYNC_GPU_FENCE_RISCOS asked (%#x: the GPU module's fence; 0 where it gives none)", (unsigned) num);
+        if (y != EGL_NO_SYNC_KHR) {
+            cw(dpy, y, 0, EGL_FOREVER_KHR);
+            CHECK(ga(dpy, y, EGL_SYNC_GPU_FENCE_RISCOS, &after) && after == 0, "EGL_SYNC_GPU_FENCE_RISCOS once waited for: 0");
+            ds(dpy, y);
+        }
+    }
     glDisable(GL_SCISSOR_TEST);
     fprintf(out, "      damage: a %dx%d frame with only %dx%d drawn, %d frames: %.2f ms a frame with the damage given, "
             "%.2f ms with the whole image\n", w, h, sq[2], sq[3], frames, t_damage, t_whole);

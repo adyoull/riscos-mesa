@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 13
+#define RISCOS_MESA_GPU_VERSION 14
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -148,6 +148,12 @@ struct riscos_mesa_gpu {
        Called in the thread that draws into the image, between frames.
        0, or -errno (EINVAL: not an image) */
     int (*image_damage)(void *image, const int *rects, int n);
+    /* (version 14) fence_create's fence as the GPU module's own number,
+       to be given to RISC3D (RISC3D_Wait, a present's IN_FENCE) by this
+       or another task: EtnaRender's etnaviv fence. 0: none to give (the
+       work is done, or this GPU's fences have no such number yet). Never
+       waits. */
+    unsigned (*fence_number)(void *fence);
 };
 
 /* the library's one exported name */

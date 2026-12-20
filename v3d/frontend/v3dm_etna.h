@@ -30,5 +30,7 @@ int v3dm_etna_import(struct pipe_screen *screen, uint32_t handle, uint32_t size)
 void v3dm_etna_import_done(void);
 void v3dm_etna_sync(struct pipe_resource *res, int for_read, int changed);
 int v3dm_etna_wait(struct pipe_screen *screen, uint32_t fence);
+uint32_t v3dm_etna_fence_number(void *fence);
+uint32_t v3dm_etna_seqno(struct pipe_resource *res);
 
 #endif

@@ -208,6 +208,7 @@ void (*r3d_gpu_get_proc(const char *name))(void);
 void *r3d_gpu_fence_create(void);
 int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns);
 void r3d_gpu_fence_destroy(void *fence);
+unsigned r3d_gpu_fence_number(void *fence);
 int r3d_can_share(void);
 struct r3d_context *r3d_create_shared(int api, int major, int minor, struct r3d_context *share);
 int r3d_can_image(void);

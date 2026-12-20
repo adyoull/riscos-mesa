@@ -106,5 +106,6 @@ void (*r3d_gpu_get_proc(const char *name))(void);
 void *r3d_gpu_fence_create(void);
 int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns);
 void r3d_gpu_fence_destroy(void *fence);
+unsigned r3d_gpu_fence_number(void *fence);
 
 #endif

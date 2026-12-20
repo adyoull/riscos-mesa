@@ -116,6 +116,7 @@ typedef struct v3dm_image v3dm_image;
 v3dm_image *v3dm_image_create(void *pixels, int row_bytes, unsigned width, unsigned height, unsigned fourcc);
 void v3dm_image_destroy(v3dm_image *m);
 int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n);
+unsigned v3dm_fence_number(void *fence);
 
 /* the formats of c's frame, as text */
 const char *v3dm_formats(v3dm_context *c);
