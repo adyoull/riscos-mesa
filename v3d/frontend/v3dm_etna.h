@@ -37,6 +37,7 @@ uint32_t v3dm_etna_seqno(struct pipe_resource *res);
 void v3dm_etna_changed(struct pipe_resource *res);
 /* (20.3.5-32) res's buffer's handle in the GPU module (0: none) */
 uint32_t etna_resource_handle(struct pipe_resource *res);
+int v3dm_etna_samples_directly(struct pipe_resource *res);
 /* (20.3.5-32) a module buffer held by Mesa's etnaviv, cleaned for the GPU */
 void *v3dm_etna_bo_hold(struct pipe_screen *screen, uint32_t handle, uint32_t size);
 void v3dm_etna_bo_clean(void *bo);

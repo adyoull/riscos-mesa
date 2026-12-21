@@ -898,8 +898,10 @@ v3dm_image *v3dm_image_create_yuv(void *base, size_t size, unsigned width, unsig
 {
     v3dm_image *m = image_make_yuv(base, size, width, height, fourcc, offsets, pitches, flags);
     if (dev.trace && m)
-        fprintf(stderr, "v3dm: YUV image %p over %p, %ux%u %.4s, %s\n", (void *) m, base, width, height,
-                (const char *) &fourcc, flags & V3DM_YUV_BT709 ? "BT.709" : "BT.601");
+        fprintf(stderr, "v3dm: YUV image %p over %p, %ux%u %.4s, %s; its RGB copy %s\n", (void *) m, base, width,
+                height, (const char *) &fourcc, flags & V3DM_YUV_BT709 ? "BT.709" : "BT.601",
+                v3dm_etna_samples_directly(m->res) ? "sampled as it is (the GPU reads linear textures)"
+                                                   : "sampled through Mesa's tiled copy (the resolve engine)");
     else if (dev.trace)
         fprintf(stderr, "v3dm: no YUV image over %p (%s)\n", base, dev.error);
     return m;

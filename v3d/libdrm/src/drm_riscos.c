@@ -561,6 +561,8 @@ static const char *request_name(unsigned long request)
     case 0x64C4: return "SYNCOBJ_RESET";
     case 0x5200: return "SYNC_FILE_WAIT";
     case 0x5202: return "IMPORT";
+    case 0x5204: return "PRESENT";     /* (20.3.5-32) */
+    case 0x5220: return "2D";          /* (EtnaRender's 2D core: YUV images) */
     default: return NULL;
     }
 }

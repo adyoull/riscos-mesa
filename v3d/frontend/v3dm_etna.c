@@ -149,6 +149,19 @@ void v3dm_etna_changed(struct pipe_resource *res)
         etna_resource_level_mark_changed(&etna_resource(res)->levels[0]);
 }
 
+/* (20.3.5-32) 1 if the GPU samples res as it is (its layout is one the
+   texture unit reads: linear on a GPU with LINEAR_TEXTURE_SUPPORT, as
+   etnaviv_texture.c decides), 0 if Mesa's etnaviv samples a tiled copy
+   made by the resolve engine */
+int v3dm_etna_samples_directly(struct pipe_resource *res)
+{
+    struct etna_resource *rsc = etna_resource(res);
+    struct etna_screen *screen = etna_screen(res->screen);
+    if (rsc->layout == ETNA_LAYOUT_LINEAR)
+        return VIV_FEATURE(screen, ETNA_FEATURE_LINEAR_TEXTURE_SUPPORT);
+    return rsc->layout == ETNA_LAYOUT_TILED;
+}
+
 uint32_t etna_resource_handle(struct pipe_resource *res)
 {
     struct etna_resource *rsc = res ? etna_resource(res) : NULL;
