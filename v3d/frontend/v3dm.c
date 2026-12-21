@@ -625,9 +625,10 @@ static v3dm_image *image_add(struct pipe_resource *r)
 
    On the i.MX6 the copy is made by its 2D core (the GC320, EtnaRender's
    'R' 0x20 request, 0.26 on, while EtnaRender's 2D setting is on), which
-   converts at BT.601 or BT.709, video range only. 0.26's request is done
-   when it returns (about 6 ms for 720p), so the bind waits for it; a
-   later EtnaRender's convert runs behind a fence instead. Other GPUs:
+   converts at BT.601 or BT.709, video range only. From 0.28 it is queued
+   (the bind doesn't wait; the module orders the GC2000's next use of the
+   copy after it); 0.26's and 0.27's request is done when it returns
+   (about 6 ms for 720p), so the bind waits for it there. Other GPUs:
    none yet (refused). */
 
 static int etna_2d(struct drm_riscos_etna_2d *a)
@@ -673,13 +674,37 @@ static unsigned yuv_converts, yuv_us;  /* (V3DM$Trace: the binds' conversions, a
 /* the picture converted into the image's RGB copy, once the GPU has
    finished reading the copy before (a bind before a draw of the last
    picture had been done) */
+static int yuv_sync_only;               /* EtnaRender before 0.28: no async 2D request */
+
 static int yuv_convert(struct pipe_resource *res, struct drm_riscos_etna_2d *a, void *src_bo)
 {
-    int r;
+    struct drm_riscos_etna_2d_async q;
+    unsigned long long t0;
+    int r = -EINVAL, queued = 0;
     if (src_bo)                         /* (memory the CPU caches: what it wrote cleaned out first) */
         v3dm_etna_bo_clean(src_bo);
-    v3dm_etna_sync(res, 0, 0);          /* (the GPU's reads of the copy waited for) */
-    r = etna_2d(a);
+    t0 = drm_riscos_now_ns();
+    /* (20.3.5-32test11) EtnaRender 0.28's async form: queued, the bind not
+       waiting for it. The module orders it after the GC2000's use of the
+       copy, and the GC2000's next job on the copy (Mesa's tiled copy of
+       it, at the next draw that samples it) after it */
+    if (!yuv_sync_only) {
+        memset(&q, 0, sizeof q);
+        q.a = *a;
+        q.a.flags |= DRM_RISCOS_2D_F_ASYNC;
+        r = drmIoctl(dev.fd, DRM_IOCTL_RISCOS_ETNA_2D_ASYNC, &q) ? -errno : 0;
+        memcpy(a->out, q.a.out, sizeof a->out);
+        queued = !r;
+    }
+    if (yuv_sync_only || r == -EINVAL || r == -ENOTTY) {
+        v3dm_etna_sync(res, 0, 0);      /* (0.26, 0.27: the GPU's reads of the copy waited for) */
+        r = etna_2d(a);
+        if (!r && !yuv_sync_only) {
+            yuv_sync_only = 1;
+            if (dev.trace)
+                fprintf(stderr, "v3dm: YUV pictures converted with the bind waiting (EtnaRender before 0.28)\n");
+        }
+    }
     if (r) {
         snprintf(dev.error, sizeof dev.error, "the GPU's 2D core wouldn't convert the picture: %s (%d)",
                  r == -ENODEV ? etna_2d_state(a->out[DRM_RISCOS_2D_OUT_STATE]) : "refused", r);
@@ -687,10 +712,12 @@ static int yuv_convert(struct pipe_resource *res, struct drm_riscos_etna_2d *a, 
     }
     v3dm_etna_changed(res);             /* (newer than Mesa's tiled copy: made again before it's sampled) */
     yuv_converts++;
-    yuv_us += a->out[DRM_RISCOS_2D_OUT_US];
+    yuv_us += (unsigned) ((drm_riscos_now_ns() - t0) / 1000);
     if (dev.trace && (yuv_converts <= 3 || yuv_converts % 100 == 0))
-        fprintf(stderr, "v3dm: YUV picture %u converted by the 2D core in %u us (%u us a picture so far)\n",
-                yuv_converts, (unsigned) a->out[DRM_RISCOS_2D_OUT_US], yuv_us / yuv_converts);
+        fprintf(stderr, "v3dm: YUV picture %u %s: %u us at the bind (%u us a picture so far; "
+                "the 2D core's own time %u us)\n", yuv_converts, queued ? "queued" : "converted",
+                (unsigned) ((drm_riscos_now_ns() - t0) / 1000), yuv_us / yuv_converts,
+                (unsigned) a->out[DRM_RISCOS_2D_OUT_US]);
     return 0;
 }
 

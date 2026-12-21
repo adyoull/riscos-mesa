@@ -352,10 +352,11 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
  *   convert now: the i.MX6's 2D core does BT.601 and BT.709 at video range
  *   only; *Set V3DM$Trace 1 says why), EGL_BAD_PARAMETER (an attribute,
  *   the alignment, a plane's pitch missing), EGL_BAD_ACCESS, EGL_BAD_ALLOC.
- *   (20.3.5-32's test: the conversion is made at the bind and waited for,
- *   about 6 ms for 720p on the i.MX6's 2D core, plus Mesa's tiled copy of
- *   the RGB when it's first sampled. A later EtnaRender converts behind a
- *   fence instead.)
+ *   (20.3.5-32's test: with EtnaRender 0.28 the conversion is queued at
+ *   the bind, which doesn't wait for it (about 6 ms for 720p on the
+ *   i.MX6's 2D core); the GPU's draw that samples it is ordered after it.
+ *   With 0.26 or 0.27 the bind waits for it. Mesa's tiled copy of the RGB
+ *   is made when it's next sampled.)
  */
 #ifndef EGL_RISCOS_image_memory
 #define EGL_RISCOS_image_memory 1

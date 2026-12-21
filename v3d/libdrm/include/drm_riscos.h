@@ -142,6 +142,19 @@ struct drm_riscos_etna_2d {
 #define DRM_RISCOS_2D_OUT_US 8
 #define DRM_IOCTL_RISCOS_ETNA_2D \
   _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x20, sizeof (struct drm_riscos_etna_2d))
+/* EtnaRender 0.28: the longer form, queued with DRM_RISCOS_2D_F_ASYNC (the
+   request returns once the work is queued, its fence in fence; 3D jobs
+   using its buffers are ordered after it, and it after 3D work on them),
+   in_fence with DRM_RISCOS_2D_F_IN_FENCE. Before 0.28: refused */
+struct drm_riscos_etna_2d_async {
+    struct drm_riscos_etna_2d a;
+    uint32_t in_fence, fence;
+};
+#define DRM_RISCOS_2D_F_ASYNC 128u
+#define DRM_RISCOS_2D_F_IN_FENCE 256u
+#define DRM_RISCOS_2D_F_BILINEAR 512u
+#define DRM_IOCTL_RISCOS_ETNA_2D_ASYNC \
+  _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x20, sizeof (struct drm_riscos_etna_2d_async))
 
 
 /* 1 if the CPU doesn't cache any of [p, p + n): all in one dynamic area
