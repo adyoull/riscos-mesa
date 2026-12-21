@@ -2726,12 +2726,34 @@ int v3dm_fence_wait(void *fence, unsigned long long timeout_ns)
    number: etnaviv's (one counter for the GPU, good from any file, so the
    browser task's present can wait on the web task's render with
    RISC3D's IN_FENCE). The flush that made the fence submitted the
-   context's work, the resolve into image memory included. 0 elsewhere. */
+   context's work, the resolve into image memory included. On the Pi 4,
+   V3DRender's form of the flush's job, where its published fences are
+   there (0.59 on). 0 elsewhere. */
+/* (20.3.5-32) v3d's pipe_fence_handle, as v3d_fence.c has it (private
+   there; riscos-mesa's patch adds the published fence {seq, queue} that
+   v3d_fence_riscos_note reads at the flush, from V3DRender's published
+   fences, 0.59 on) */
+struct v3dm_v3d_fence_mirror {
+    struct pipe_reference reference;
+    int fd;
+    bool riscos_has;
+    uint32_t riscos_seq, riscos_queue;
+};
+
 unsigned v3dm_fence_number(void *fence)
 {
-    if (!fence || dev.kind != KIND_ETNAVIV)
+    if (!fence)
         return 0;
-    return v3dm_etna_fence_number(fence);
+    if (dev.kind == KIND_ETNAVIV)
+        return v3dm_etna_fence_number(fence);
+    if (dev.kind == KIND_V3D) {
+        /* V3DRender's own form (0.62 on): queue << 29 | job's low 29 bits */
+        const struct v3dm_v3d_fence_mirror *f = (const struct v3dm_v3d_fence_mirror *) fence;
+        if (!f->riscos_has || f->riscos_queue > 7 || !f->riscos_seq)
+            return 0;
+        return f->riscos_queue << 29 | (f->riscos_seq & 0x1FFFFFFFu);
+    }
+    return 0;
 }
 
 void v3dm_fence_destroy(void *fence)

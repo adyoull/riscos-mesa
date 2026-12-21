@@ -150,7 +150,8 @@ struct riscos_mesa_gpu {
     int (*image_damage)(void *image, const int *rects, int n);
     /* (version 14) fence_create's fence as the GPU module's own number,
        to be given to RISC3D (RISC3D_Wait, a present's IN_FENCE) by this
-       or another task: EtnaRender's etnaviv fence. 0: none to give (the
+       or another task: EtnaRender's etnaviv fence; V3DRender's queue << 29
+       | job (its published fences, 0.59 on). 0: none to give (the
        work is done, or this GPU's fences have no such number yet). Never
        waits. */
     unsigned (*fence_number)(void *fence);

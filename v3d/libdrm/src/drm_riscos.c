@@ -943,7 +943,19 @@ static void stats_fences(void)
    the pointers. Reset when the file is closed (drm_riscos_close). */
 static pthread_mutex_t fences_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* (20.3.5-32) the published fences mapped for fd: from 20.3.5-32 whenever
+   V3DRender (0.59 on) offers them, so a GPU fence's {seq, queue} can be
+   given out as V3DRender's own number (EGL_SYNC_GPU_FENCE_RISCOS, for
+   RISC3D's IN_FENCE); waits are answered from them only with V3DM$Fences
+   (fences_on) */
+static int fences_mapped(int fd);
+
 static int fences_on(int fd)
+{
+    return fences_want && fences_mapped(fd) && !fences_app_import;
+}
+
+static int fences_mapped(int fd)
 {
     int state = __atomic_load_n(&fences_state, __ATOMIC_ACQUIRE);
     if (!state) {
@@ -952,7 +964,7 @@ static int fences_on(int fd)
         struct drm_riscos_fences f;
         int r = -1, now = -1;
         memset(&f, 0, sizeof f);
-        if (fences_want && !fake && device.ioctl_swi && !strcmp(device.name, "v3d") &&
+        if (!fake && device.ioctl_swi && !strcmp(device.name, "v3d") &&
             !module_ioctl(fd, DRM_IOCTL_RISCOS_FENCES, &f, &r) && r == 0 && f.version >= 1 && f.base) {
             const volatile uint8_t *b = (const volatile uint8_t *) (uintptr_t) f.base;
             fences_done = (const volatile uint32_t *) (b + f.done_offset);
@@ -963,6 +975,7 @@ static int fences_on(int fd)
             fences_bostride = f.bo_stride;
             fences_fd = fd;
             now = 1;
+            if (fences_want)
             fprintf(stderr, "riscos-mesa: V3DM$Fences 1: GPU waits answered from V3DRender's published fences"
                     " when done (%u syncobjs, %u buffers; V3DM$FenceSpin %d ms on MWC workers)%s\n",
                     (unsigned) fences_nsync, (unsigned) fences_nbo, fence_spin_ms,
@@ -975,7 +988,7 @@ static int fences_on(int fd)
         pthread_mutex_unlock(&fences_lock);
         state = __atomic_load_n(&fences_state, __ATOMIC_ACQUIRE);
     }
-    return state > 0 && fd == fences_fd && !fences_app_import;
+    return state > 0 && fd == fences_fd;
 }
 
 static void fences_forget(int fd)
@@ -1010,7 +1023,7 @@ static int seq_done(uint32_t seq, uint32_t q)
 int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue)
 {
     uint64_t e;
-    if (!fences_on(fd) || syncobj >= fences_nsync)
+    if (!fences_mapped(fd) || syncobj >= fences_nsync)
         return 0;
     e = __atomic_load_n(&fences_sync[syncobj], __ATOMIC_RELAXED);     /* (one LDRD: written with one STRD) */
     if (!((uint32_t) (e >> 32) & DRM_RISCOS_FENCE_HAS))
@@ -1519,7 +1532,7 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     if (!e && !r && request == DRM_IOCTL_RISCOS_IMPORT_MEMORY &&
         ((const struct drm_riscos_import_memory *) arg)->address < 0x20000000u && !fences_app_import) {
         fences_app_import = 1;          /* (V3DM$Fences: V3DRender doesn't hold done[] for these) */
-        if (fences_state > 0)
+        if (fences_state > 0 && fences_want)
             fprintf(stderr, "riscos-mesa: V3DM$Fences: memory imported in the application slot, so GPU waits are"
                     " asked of V3DRender from now on\n");
     }
