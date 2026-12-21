@@ -222,6 +222,7 @@ void r3d_image_target(int renderbuffer, unsigned target, void *image);
 unsigned r3d_yuv_formats(void);
 void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
                            const unsigned *offsets, const unsigned *pitches, unsigned flags);
+int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh);
 const char *r3d_error(void);
 
 #include "r3d_hud.h"         /* RISC3D's stats panel (risc3d/lib) */
@@ -288,6 +289,9 @@ typedef struct egl_surface {
     int r3d_pres_ovl_asked;     /* the present asked for once after the overlay was refused */
     int r3d_lpres;              /* r3d_pres for a picture the program writes (EGL_KHR_lock_surface, no context) */
     int r3d_lpres_new;          /* this swap's picture not yet given to the GPU */
+    void *yuv_gpu;              /* (20.3.5-32) eglPresentImageRISCOS: the YUV image (the GPU library's) shown
+                                   as the surface's picture, presented straight onto the screen; NULL: none */
+    int yuv_failed;             /* its last present's -errno (0: shown) */
     int r3d_pres_sprite;        /* also read back into its sprite at each swap: the program
                                    replots it from a thread its context isn't current in (20.3.5-30) */
     /* pbuffer */
@@ -355,6 +359,7 @@ typedef struct egl_image {
     void *pixels;
     int w, h;
     int layout;                 /* LAYOUT_TBGR or LAYOUT_TRGB */
+    int yuv;                    /* (20.3.5-32) an EGL_RISCOS_image_memory_yuv image */
     EGLLabelKHR label;
     struct egl_image *next;
 } egl_image;

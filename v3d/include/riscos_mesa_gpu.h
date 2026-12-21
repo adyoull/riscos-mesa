@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 15
+#define RISCOS_MESA_GPU_VERSION 16
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -169,6 +169,12 @@ struct riscos_mesa_gpu {
        NULL: see error() */
     void *(*image_create_yuv)(void *base, size_t size, int width, int height, unsigned fourcc,
                               const unsigned *offsets, const unsigned *pitches, unsigned flags);
+    /* (version 16) an image_create_yuv image's picture presented straight
+       onto the screen (eglPresentImageRISCOS), scaled to sw x sh (0: its
+       own size), in n rectangles of 6 ints (dst x, y, width, height on
+       the screen; src x, y in the scaled picture), done when it returns.
+       0, or -errno (ENOTTY/ENODEV: not offered here or now) */
+    int (*present_yuv)(void *image, const int *rects, int n, int sw, int sh);
 };
 
 /* the library's one exported name */

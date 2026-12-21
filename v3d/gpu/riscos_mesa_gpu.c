@@ -221,6 +221,13 @@ static void *image_create_yuv(void *base, size_t size, int width, int height, un
                                  flags);
 }
 
+static int present_yuv(void *image, const int *rects, int n, int sw, int sh)
+{
+    if (!image || n < 0 || (n && !rects) || sw < 0 || sh < 0)
+        return -EINVAL;
+    return v3dm_present_yuv((v3dm_image *) image, rects, (unsigned) n, (unsigned) sw, (unsigned) sh);
+}
+
 static void (*get_proc(const char *name))(void)
 {
     return (void (*)(void)) _mesa_glapi_get_proc_address(name);
@@ -233,7 +240,7 @@ static const struct riscos_mesa_gpu gpu = {
     present_scaled, end_frame, end_frame_shown, swap_end, overlay,
     fence_create, fence_wait, fence_destroy,
     presenter_create, presenter_destroy, present_pixels, image_damage, fence_number,
-    yuv_formats, image_create_yuv,
+    yuv_formats, image_create_yuv, present_yuv,
 };
 
 __attribute__((visibility("default")))

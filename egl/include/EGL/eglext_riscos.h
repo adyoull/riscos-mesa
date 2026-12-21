@@ -352,6 +352,24 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
  *   convert now: the i.MX6's 2D core does BT.601 and BT.709 at video range
  *   only; *Set V3DM$Trace 1 says why), EGL_BAD_PARAMETER (an attribute,
  *   the alignment, a plane's pitch missing), EGL_BAD_ACCESS, EGL_BAD_ALLOC.
+ *
+ *   eglPresentImageRISCOS(dpy, surface, img), through eglGetProcAddress
+ *   (20.3.5-32): the picture shown as a window surface's, straight onto
+ *   the screen by the GPU, with no GL draw: RISC3D's YUV present (RISC3D
+ *   0.18 with EtnaRender 0.28 on the i.MX6: the 2D core converts and
+ *   scales it into the window's visible rectangles, about 6 ms for 720p,
+ *   bilinear when scaled to the size the surface is shown at). Timed as a
+ *   swap (the surface's swap interval). When it returns the picture is in
+ *   the screen, so the decoder can have the buffer back. Redraws of the
+ *   window show it again until the surface's next eglSwapBuffers (its own
+ *   GL frame) or another call. For pictures with nothing drawn over them:
+ *   to put subtitles or a panel over it, draw with GL instead (bind the
+ *   image to a texture). The image's Y plane must start at its memory's
+ *   start (plane 0 offset 0). EGL_FALSE with EGL_BAD_MATCH: the GPU
+ *   can't present it here or now (RISC3D before 0.18, the 2D core's
+ *   setting off, a surface on an overlay or the whole screen): draw it
+ *   with GL. EGL_BAD_PARAMETER: not a YUV image.
+ *
  *   (20.3.5-32's test: with EtnaRender 0.28 the conversion is queued at
  *   the bind, which doesn't wait for it (about 6 ms for 720p on the
  *   i.MX6's 2D core); the GPU's draw that samples it is ordered after it.
@@ -379,6 +397,13 @@ typedef EGLBoolean (EGLAPIENTRYP PFNEGLIMAGEDAMAGERISCOSPROC) (EGLDisplay dpy, E
 #ifdef EGL_EGLEXT_PROTOTYPES
 EGLAPI EGLBoolean EGLAPIENTRY eglImageDamageRISCOS(EGLDisplay dpy, EGLImage image, const EGLint *rects,
                                                    EGLint n_rects);
+#endif
+/* (20.3.5-32) EGL_RISCOS_image_memory_yuv: a YUV image shown as a window
+   surface's picture, straight onto the screen (see above) */
+typedef EGLBoolean (EGLAPIENTRYP PFNEGLPRESENTIMAGERISCOSPROC) (EGLDisplay dpy, EGLSurface surface,
+                                                                EGLImage image);
+#ifdef EGL_EGLEXT_PROTOTYPES
+EGLAPI EGLBoolean EGLAPIENTRY eglPresentImageRISCOS(EGLDisplay dpy, EGLSurface surface, EGLImage image);
 #endif
 #endif /* EGL_RISCOS_image_memory */
 

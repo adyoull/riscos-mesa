@@ -881,6 +881,76 @@ static v3dm_image *image_make_yuv(void *base, size_t size, unsigned width, unsig
     return m;
 }
 
+/* (20.3.5-32, interface version 16) a YUV image's picture presented
+   straight onto the screen (eglPresentImageRISCOS): RISC3D's YUV present
+   (EtnaRender 0.28: converted by the i.MX6's 2D core into the screen,
+   scaled to sw x sh, with no GL draw or RGB copy), in n rectangles (6
+   ints each: dst x, y, width, height on the screen, src x, y in the
+   picture scaled to sw x sh), waited for before returning (the Wimp may
+   draw there next). 0, or -errno (ENOTTY or ENODEV: not offered here or
+   now; EINVAL: not a YUV image, or one this present can't take) */
+int v3dm_present_yuv(v3dm_image *m, const int *rects, unsigned n, unsigned sw, unsigned sh)
+{
+    struct drm_riscos_present_yuv y;
+    struct drm_riscos_etna_2d a;
+    struct v3dm_image *i;
+    void *src_bo = NULL;
+    uint32_t fence = 0;
+    int r, have = 0;
+    memset(&a, 0, sizeof a);
+    simple_mtx_lock(&images_lock);
+    for (i = images; i && i != m; i = i->next)
+        ;
+    if (i && i->yuv) {
+        a = *i->yuv;
+        src_bo = i->yuv_cached ? i->yuv_bo : NULL;
+        have = 1;
+    }
+    simple_mtx_unlock(&images_lock);
+    if (!have)
+        return -EINVAL;
+    if (a.y_offset)                     /* (RISC3D's block: Y at the buffer's start) */
+        return -EINVAL;
+    memset(&y, 0, sizeof y);
+    y.handle = a.src_handle;
+    y.format = a.src_format == DRM_FORMAT_NV12 ? DRM_FORMAT_NV12 : DRM_FORMAT_YUV420;   /* (YV12: as I420, its planes named) */
+    y.width = a.src_width;
+    y.height = a.src_height;
+    y.y_pitch = a.y_stride;
+    y.c_pitch = a.c_stride;
+    y.plane1 = a.u_offset;
+    y.plane2 = a.src_format == DRM_FORMAT_NV12 ? 0 : a.v_offset;
+    y.flags = (a.flags & DRM_RISCOS_2D_F_BT709 ? 64u : 0) | (src_bo ? 8u : 0);    /* BT709; CPU_WROTE */
+    if (!sw || !sh) {
+        sw = a.src_width;
+        sh = a.src_height;
+    }
+    if (sw != a.src_width || sh != a.src_height) {
+        y.flags |= 2u | 4u;             /* SCALE, BILINEAR */
+        y.scaled_width = sw;
+        y.scaled_height = sh;
+    }
+    y.rect_count = n;
+    y.rects = rects;
+    r = drm_riscos_present_yuv(&y, &fence);
+    if (r) {
+        if (dev.trace)
+            fprintf(stderr, "v3dm: YUV image %p not presented: %d (%s)\n", (void *) m, r,
+                    r == -ENOTTY ? "no RISC3D 0.17 YUV present here" :
+                    r == -ENODEV ? "the GPU can't present YUV now: its 2D setting, or Turbo Graphics" : "refused");
+        return r;
+    }
+    if (fence && present_fence_wait(fence))
+        return -EIO;
+    if (dev.trace) {
+        static unsigned shown;
+        if (++shown <= 3 || shown % 100 == 0)
+            fprintf(stderr, "v3dm: YUV image %p presented (%u so far), %ux%u shown at %ux%u, %u rectangles\n",
+                    (void *) m, shown, a.src_width, a.src_height, sw, sh, n);
+    }
+    return 0;
+}
+
 int v3dm_image_is_yuv(v3dm_image *m)
 {
     struct v3dm_image *i;

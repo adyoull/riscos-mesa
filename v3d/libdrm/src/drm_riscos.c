@@ -1330,6 +1330,61 @@ int drm_riscos_gpu_caps(struct drm_riscos_gpu_caps *c)
     return caps_state > 0;
 }
 
+/* (20.3.5-32) RISC3D client 0.17's YUV present: the 64-byte block and
+   the U (or UV) and V planes' offsets */
+struct r3d_present_yuv_block {
+    struct r3d_present_block p;         /* p.size 72 */
+    uint32_t plane1, plane2;
+};
+#define R3D_FMT_I420_FOURCC 0x32315559u /* 'YU12' */
+#define R3D_FMT_NV12_FOURCC 0x3231564Eu /* 'NV12' */
+#define R3D_CAPS_FMT_I420_BIT 32u
+#define R3D_CAPS_FMT_NV12_BIT 64u
+
+int drm_riscos_present_yuv(const struct drm_riscos_present_yuv *y, uint32_t *fence)
+{
+    struct r3d_present_yuv_block b;
+    struct drm_riscos_gpu_caps c;
+    int e;
+    *fence = 0;
+    if (fake > 0 || !program_context)
+        return -ENOTTY;
+    if (gpu_calls_off < 0)
+        gpu_calls_off = getenv("V3DM$NoGPUCalls") != NULL;
+    if (gpu_calls_off || !drm_riscos_gpu_caps(&c))
+        return -ENOTTY;
+    if (!(c.formats & (y->format == R3D_FMT_NV12_FOURCC ? R3D_CAPS_FMT_NV12_BIT : R3D_CAPS_FMT_I420_BIT)))
+        return -ENODEV;                 /* (not now: the 2D setting off, or Turbo Graphics has the core) */
+    memset(&b, 0, sizeof b);
+    b.p.size = sizeof b;
+    b.p.handle = y->handle;
+    b.p.format = y->format;
+    b.p.layout = 0;
+    b.p.pitch = y->y_pitch;
+    b.p.pitch2 = y->c_pitch;
+    b.p.width = y->width;
+    b.p.height = y->height;
+    b.p.flags = y->flags & ~(uint32_t) R3D_PRESENT_FENCE_FLAG;
+    if (c.present_flags & R3D_PRESENT_FENCE_FLAG)
+        b.p.flags |= R3D_PRESENT_FENCE_FLAG;
+    b.p.scaled_width = y->scaled_width;
+    b.p.scaled_height = y->scaled_height;
+    b.p.rect_count = y->rect_count;
+    b.p.rects = y->rects;
+    b.plane1 = y->plane1;
+    b.plane2 = y->plane2;
+    e = gpu_swi(RISC3D_Present, (int) &b, 0, 0, (int *) fence, NULL);
+    if (e == -116 && b.p.rect_count) {  /* (-ESTALE: the screen changed; the driver has noted it) */
+        b.p.fence = 0;
+        e = gpu_swi(RISC3D_Present, (int) &b, 0, 0, (int *) fence, NULL);
+    }
+    if (e == -25)
+        return -ENOTTY;
+    if (!e && b.p.fence)
+        *fence = b.p.fence;
+    return e < 0 ? -from_linux_errno(-e) : e;
+}
+
 int drm_riscos_present_wait(uint32_t fence, uint64_t timeout_ns)
 {
     struct drm_riscos_gpu_caps c;

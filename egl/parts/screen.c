@@ -695,9 +695,10 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
                     n = subtract_rect(pieces, n, &hole);
                 }
             }
-            if (surf->r3d_pres) {
+            if (surf->r3d_pres || surf->yuv_gpu) {
                 /* the GPU copies it into the screen, after the loop
-                   (parts/risc3d.c) */
+                   (parts/risc3d.c); or (20.3.5-32) presents its YUV
+                   picture there */
                 for (i = 0; i < n; i++)
                     r3dw_collect(surf, block, &s, &pieces[i]);
             } else if (n == 1 && pieces[0].x0 == clip.x0 && pieces[0].x1 == clip.x1 &&
@@ -720,7 +721,7 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
                 above = 1;
             if (!window_surface_in(surf, handle) || !surf->fixed)
                 continue;
-            if (above && surf->r3d_pres) {
+            if (above && (surf->r3d_pres || surf->yuv_gpu)) {
                 /* alone in its window (parts/risc3d.c): the GPU copies the
                    part of the loop's rectangle it covers, after the loop */
                 hole = fixed_rect(surf, block, &s);

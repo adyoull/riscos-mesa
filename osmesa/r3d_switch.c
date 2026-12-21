@@ -505,6 +505,14 @@ void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsig
     return gpu->image_create_yuv(base, size, width, height, fourcc, offsets, pitches, flags);
 }
 
+/* (version 16) a YUV image's picture presented onto the screen */
+int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh)
+{
+    if (!r3d_can_image() || gpu->version < 16)
+        return -ENOTTY;
+    return gpu->present_yuv(image, rects, n, sw, sh);
+}
+
 /* (version 14) the fence as the GPU module's own number (0: none) */
 unsigned r3d_gpu_fence_number(void *fence)
 {

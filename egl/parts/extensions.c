@@ -446,6 +446,7 @@ static egl_image *create_yuv_image(EGLClientBuffer buffer, int w, int h, unsigne
     m->w = w;
     m->h = h;
     m->layout = LAYOUT_TRGB;
+    m->yuv = 1;
     return m;
 }
 
@@ -597,8 +598,56 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroyImageKHR(EGLDisplay dpy, EGLImageKHR ima
         ;
     *p = m->next;
     m->magic = 0;
+    {
+        egl_surface *s;                 /* (20.3.5-32: no surface shows it any more) */
+        for (s = d->surfaces; s; s = s->next)
+            if (m->gpu && s->yuv_gpu == m->gpu)
+                s->yuv_gpu = NULL;
+    }
     r3d_image_destroy(m->gpu);
     free(m);
+    return ok();
+}
+
+/* (20.3.5-32) eglPresentImageRISCOS: a YUV image's picture shown as a
+   window surface's, presented straight onto the screen by the GPU
+   (RISC3D's YUV present: on the i.MX6 the 2D core converts and scales it
+   into the screen), with no GL draw. Timed as a swap (its swap interval);
+   the picture is in the screen when it returns, so the program can let
+   its decoder have the buffer again. Redraws of the window (the Wimp's,
+   or eglPlotSurfaceRISCOS) present it again, until the surface's next
+   eglSwapBuffers or another call here. EGL_FALSE: EGL_BAD_MATCH if the
+   GPU can't present it here or now (draw it with GL instead), or
+   EGL_BAD_PARAMETER / EGL_BAD_SURFACE. */
+EGLAPI EGLBoolean EGLAPIENTRY eglPresentImageRISCOS(EGLDisplay dpy, EGLSurface surface, EGLImage image)
+{
+    egl_display *d;
+    egl_surface *s;
+    egl_image *m;
+    screen_info scr;
+    ENTER();
+    if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
+        return EGL_FALSE;
+    if (!(m = get_image(d, image)))
+        return EGL_FALSE;
+    if (!m->gpu || !m->yuv)
+        return fail(EGL_BAD_PARAMETER);         /* (not a YUV image) */
+    if (s->kind != SURF_WINDOW || s->handle <= 0 || s->dmx || s->banks || s->direct || s->ovl_shown ||
+        s->r3d_ovl == R3O_ON)
+        return fail(EGL_BAD_MATCH);             /* (a desktop window's surface only) */
+    if (!r3d_in_program() || !r3dw_present_setting())
+        return fail(EGL_BAD_MATCH);
+    read_screen(&scr);
+    s->yuv_gpu = m->gpu;
+    s->yuv_failed = 0;
+    est.in_swap = 1;
+    r3dw_present_vsync(s);
+    present(d, s, &scr, NULL, 0);
+    est.in_swap = 0;
+    if (s->yuv_failed) {
+        s->yuv_gpu = NULL;
+        return fail(EGL_BAD_MATCH);
+    }
     return ok();
 }
 
@@ -966,6 +1015,7 @@ static const struct {
     F(eglUnlockSurfaceKHR), F(eglWaitSyncKHR),
     F(eglRedrawWindowRISCOS), F(eglPlotSurfaceRISCOS), F(eglCheckOverlaysRISCOS),
     F(eglSwapWouldWaitRISCOS), F(eglWindowScaleRISCOS), F(eglImageDamageRISCOS),
+    F(eglPresentImageRISCOS),
 };
 #undef F
 

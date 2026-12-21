@@ -580,6 +580,8 @@ static int r3dw_lock_present_wanted(egl_surface *s, const screen_info *scr)
 static int r3dw_present_rects(egl_surface *s, const int *px, int n, int shown_w, int shown_h)
 {
     int r;
+    if (s->yuv_gpu)                     /* (20.3.5-32) eglPresentImageRISCOS's picture, filling the surface */
+        return r3d_present_yuv(s->yuv_gpu, px, n, shown_w ? shown_w : s->w, shown_h ? shown_h : s->h);
     if (!s->r3d_lpres)
         return r3d_present_scaled(px, n, shown_w, shown_h);
     r = r3d_present_pixels(s->r3d_lpres_new ? s->pixels : NULL, s->stride * 4, s->w, s->h,
@@ -603,6 +605,14 @@ static void r3dw_present_collected(egl_display *d)
     if (!n)
         return;
     r3dw_pres.n = 0;
+    if (s->yuv_gpu) {                   /* (20.3.5-32) a YUV picture: shown, or the caller told */
+        s->yuv_failed = r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h);
+        if (s->yuv_failed)
+            est.gpu_refused++;
+        else
+            est.gpu_shown++;
+        return;
+    }
     r = s->r3d_lpres || (c && c->r3d && c->draw == s)
         ? r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h) : -ENOENT;
     if (r == 0) {
@@ -676,9 +686,9 @@ static int r3dw_present_now(egl_surface *s, const int *block, const screen_info 
 {
     egl_context *c = thr()->active;
     int n, r;
-    if (!s->r3d_pres)
+    if (!s->r3d_pres && !s->yuv_gpu)
         return 0;
-    if (!s->r3d_lpres && (!c || !c->r3d || c->draw != s))
+    if (!s->yuv_gpu && !s->r3d_lpres && (!c || !c->r3d || c->draw != s))
         return 0;                       /* (the sprite is plotted as it is) */
     if (s->fixed) {
         os_rect f = fixed_rect(s, block, scr);
@@ -702,6 +712,11 @@ static int r3dw_present_now(egl_surface *s, const int *block, const screen_info 
         return 1;
     }
     est.gpu_refused++;
+    if (s->yuv_gpu) {                   /* (the sprite plotted instead: the program is told at its next call) */
+        s->yuv_failed = r;
+        s->yuv_gpu = NULL;
+        return 0;
+    }
     if (r != -EBUSY) {
         s->r3d_pres_no = r3dw_mode_key(scr);
         s->r3d_pres_drop = 1;           /* plotted from the next frame */

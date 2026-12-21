@@ -1151,6 +1151,7 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         return fail(EGL_BAD_SURFACE);
     if (s->kind != SURF_WINDOW)
         return ok();                    /* no effect on pbuffers/pixmaps */
+    s->yuv_gpu = NULL;                  /* (20.3.5-32: the surface's own frame shown again, not a YUV image) */
 
     /* EGL_KHR_partial_update: the damage region set for this frame is what
        changed, unless the swap gives its own. */

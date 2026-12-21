@@ -250,6 +250,21 @@ int drm_riscos_gpu_caps(struct drm_riscos_gpu_caps *c);
    reset), -ENOTTY (not offered: wait the driver's own way), or another
    -errno (UnixLib's numbers). timeout_ns ~0: until done. */
 int drm_riscos_present_wait(uint32_t fence, uint64_t timeout_ns);
+/* (20.3.5-32) RISC3D_Present of a YUV picture (RISC3D client 0.17's
+   72-byte block: EtnaRender 0.28 converts it onto the screen with the
+   i.MX6's 2D core): handle a buffer of the GPU module's in the program's
+   file, Y at its start, U (or UV) at plane1, V at plane2 (NV12: 0);
+   format 'YU12' or 'NV12'; flags RISC3D's (SCALE 2, BILINEAR 4,
+   CPU_WROTE 8, BT709 64; FENCE is added where the driver takes it);
+   rects 6 ints each, as RISC3D_Present's. 0 with *fence (0: nothing to
+   wait for), -ENOTTY (no RISC3D 0.17 call here), -ENODEV (the GPU can't
+   present this format now), or another -errno. */
+struct drm_riscos_present_yuv {
+    uint32_t handle, format, width, height, y_pitch, c_pitch, plane1, plane2;
+    uint32_t flags, scaled_width, scaled_height, rect_count;
+    const void *rects;
+};
+int drm_riscos_present_yuv(const struct drm_riscos_present_yuv *y, uint32_t *fence);
 
 /* a clock for timing short stretches in one thread: the generic timer
    on an MWC worker (no SWI), clock_gettime elsewhere */

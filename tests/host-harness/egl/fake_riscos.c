@@ -987,6 +987,14 @@ unsigned fake_r3d_yuv;
 unsigned fake_r3d_yuv_fourcc, fake_r3d_yuv_flags, fake_r3d_yuv_offsets[3], fake_r3d_yuv_pitches[3];
 int fake_r3d_yuv_w, fake_r3d_yuv_h;
 unsigned r3d_yuv_formats(void) { return fake_r3d_image ? fake_r3d_yuv : 0; }
+int fake_r3d_yuv_presents, fake_r3d_yuv_present_fail, fake_r3d_yuv_sw, fake_r3d_yuv_sh;
+int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh)
+{
+    (void) image; (void) rects;
+    if (fake_r3d_yuv_present_fail) return -19;
+    if (n > 0) { fake_r3d_yuv_presents++; fake_r3d_yuv_sw = sw; fake_r3d_yuv_sh = sh; }
+    return 0;
+}
 void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
                            const unsigned *offsets, const unsigned *pitches, unsigned flags)
 {

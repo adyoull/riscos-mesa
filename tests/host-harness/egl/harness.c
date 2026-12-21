@@ -908,6 +908,34 @@ static void test_risc3d(void)
                       eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 64, nv12) == EGL_NO_IMAGE_KHR &&
                       eglGetError() == EGL_BAD_PARAMETER,
                       "image_memory_yuv: a plane's pitch missing, planes for RGB, misaligned: EGL_BAD_PARAMETER");
+                {
+                    extern int fake_r3d_yuv_presents, fake_r3d_yuv_present_fail, fake_r3d_yuv_sw, fake_r3d_yuv_sh;
+                    extern int fake_r3d_present;
+                    PFNEGLPRESENTIMAGERISCOSPROC present_image =
+                        (PFNEGLPRESENTIMAGERISCOSPROC) eglGetProcAddress("eglPresentImageRISCOS");
+                    int before_p = fake_r3d_yuv_presents;
+                    EGLBoolean shown;
+                    CHECK(present_image != NULL, "image_memory_yuv: eglPresentImageRISCOS from eglGetProcAddress");
+                    if (present_image) {
+                        CHECK(!present_image(dpy, ps, y2) && eglGetError() == EGL_BAD_MATCH,
+                              "image_memory_yuv: eglPresentImageRISCOS on a pbuffer: EGL_BAD_MATCH");
+                        CHECK(!present_image(dpy, ws, (EGLImageKHR) mem) && eglGetError() == EGL_BAD_PARAMETER,
+                              "image_memory_yuv: eglPresentImageRISCOS of no image: EGL_BAD_PARAMETER");
+                        CHECK(!present_image(dpy, ws, y2) && eglGetError() == EGL_BAD_MATCH,
+                              "image_memory_yuv: eglPresentImageRISCOS where RISC3D has no present: EGL_BAD_MATCH");
+                        fake_r3d_present = 1;   /* (the GPU library's presents, in the program) */
+                        shown = present_image(dpy, ws, y2);
+                        CHECK(shown && fake_r3d_yuv_presents > before_p && fake_r3d_yuv_sw > 0 && fake_r3d_yuv_sh > 0,
+                              "image_memory_yuv: eglPresentImageRISCOS on a window surface: presented by the GPU "
+                              "(%d presents, shown at %dx%d, error %x)", fake_r3d_yuv_presents - before_p,
+                              fake_r3d_yuv_sw, fake_r3d_yuv_sh, shown ? 0x3000 : eglGetError());
+                        fake_r3d_yuv_present_fail = 1;
+                        CHECK(!present_image(dpy, ws, y2) && eglGetError() == EGL_BAD_MATCH,
+                              "image_memory_yuv: refused by the GPU: EGL_BAD_MATCH (draw it with GL)");
+                        fake_r3d_yuv_present_fail = 0;
+                        fake_r3d_present = 0;
+                    }
+                }
                 fake_r3d_yuv = 1;       /* (I420 only) */
                 CHECK(eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 8192, nv12) == EGL_NO_IMAGE_KHR &&
                       eglGetError() == EGL_BAD_MATCH, "image_memory_yuv: a format the GPU can't convert: EGL_BAD_MATCH");
