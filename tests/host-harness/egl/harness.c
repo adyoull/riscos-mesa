@@ -849,6 +849,72 @@ static void test_risc3d(void)
             }
             CHECK(eglDestroyImageKHR(dpy, m1) && fake_r3d_images == n + 1, "image_memory: destroyed");
             CHECK(eglDestroyImageKHR(dpy, m2) && fake_r3d_images == n, "image_memory: both destroyed");
+            /* (20.3.5-32) EGL_RISCOS_image_memory_yuv */
+            {
+                extern unsigned fake_r3d_yuv, fake_r3d_yuv_fourcc, fake_r3d_yuv_flags;
+                extern unsigned fake_r3d_yuv_offsets[3], fake_r3d_yuv_pitches[3];
+                extern int fake_r3d_yuv_w, fake_r3d_yuv_h;
+                EGLint i420[] = { EGL_WIDTH, 64, EGL_HEIGHT, 16, EGL_LINUX_DRM_FOURCC_EXT, 0x32315559,
+                                  EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0, EGL_DMA_BUF_PLANE0_PITCH_EXT, 64,
+                                  EGL_DMA_BUF_PLANE1_OFFSET_EXT, 1024, EGL_DMA_BUF_PLANE1_PITCH_EXT, 32,
+                                  EGL_DMA_BUF_PLANE2_OFFSET_EXT, 1280, EGL_DMA_BUF_PLANE2_PITCH_EXT, 32,
+                                  EGL_YUV_COLOR_SPACE_HINT_EXT, EGL_ITU_REC709_EXT,
+                                  EGL_SAMPLE_RANGE_HINT_EXT, EGL_YUV_NARROW_RANGE_EXT, EGL_NONE };
+                EGLint nv12[] = { EGL_WIDTH, 64, EGL_HEIGHT, 16, EGL_LINUX_DRM_FOURCC_EXT, 0x3231564E,
+                                  EGL_DMA_BUF_PLANE0_PITCH_EXT, 64,
+                                  EGL_DMA_BUF_PLANE1_OFFSET_EXT, 1024, EGL_DMA_BUF_PLANE1_PITCH_EXT, 64, EGL_NONE };
+                EGLint full[] = { EGL_WIDTH, 64, EGL_HEIGHT, 16, EGL_LINUX_DRM_FOURCC_EXT, 0x3231564E,
+                                  EGL_DMA_BUF_PLANE0_PITCH_EXT, 64,
+                                  EGL_DMA_BUF_PLANE1_OFFSET_EXT, 1024, EGL_DMA_BUF_PLANE1_PITCH_EXT, 64,
+                                  EGL_SAMPLE_RANGE_HINT_EXT, EGL_YUV_FULL_RANGE_EXT, EGL_NONE };
+                EGLint bt2020[] = { EGL_WIDTH, 64, EGL_HEIGHT, 16, EGL_LINUX_DRM_FOURCC_EXT, 0x3231564E,
+                                    EGL_DMA_BUF_PLANE0_PITCH_EXT, 64,
+                                    EGL_DMA_BUF_PLANE1_OFFSET_EXT, 1024, EGL_DMA_BUF_PLANE1_PITCH_EXT, 64,
+                                    EGL_YUV_COLOR_SPACE_HINT_EXT, EGL_ITU_REC2020_EXT, EGL_NONE };
+                EGLint noplane1[] = { EGL_WIDTH, 64, EGL_HEIGHT, 16, EGL_LINUX_DRM_FOURCC_EXT, 0x3231564E,
+                                      EGL_DMA_BUF_PLANE0_PITCH_EXT, 64, EGL_NONE };
+                EGLint rgbplanes[] = { EGL_WIDTH, 64, EGL_HEIGHT, 16, EGL_DMA_BUF_PLANE1_PITCH_EXT, 64, EGL_NONE };
+                EGLImageKHR y1, y2;
+                CHECK(!strstr(eglQueryString(dpy, EGL_EXTENSIONS), "EGL_RISCOS_image_memory_yuv") &&
+                      eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem, nv12) == EGL_NO_IMAGE_KHR &&
+                      eglGetError() == EGL_BAD_MATCH && fake_r3d_images == n,
+                      "image_memory_yuv: not listed, and EGL_BAD_MATCH, while the GPU can't convert");
+                fake_r3d_yuv = 5;       /* (I420 and NV12) */
+                CHECK(strstr(eglQueryString(dpy, EGL_EXTENSIONS), "EGL_RISCOS_image_memory_yuv") != NULL,
+                      "image_memory_yuv: listed while the GPU can convert");
+                y1 = eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem, i420);
+                CHECK(y1 != EGL_NO_IMAGE_KHR && fake_r3d_images == n + 1 && fake_r3d_yuv_fourcc == 0x32315559 &&
+                      fake_r3d_yuv_w == 64 && fake_r3d_yuv_h == 16 && fake_r3d_yuv_flags == 1 &&
+                      fake_r3d_yuv_offsets[1] == 1024 && fake_r3d_yuv_offsets[2] == 1280 &&
+                      fake_r3d_yuv_pitches[0] == 64 && fake_r3d_yuv_pitches[2] == 32,
+                      "image_memory_yuv: an I420 image, BT.709, its planes passed on");
+                y2 = eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 4096, nv12);
+                CHECK(y2 != EGL_NO_IMAGE_KHR && fake_r3d_yuv_fourcc == 0x3231564E && fake_r3d_yuv_flags == 0 &&
+                      fake_r3d_yuv_offsets[0] == 0 && fake_r3d_yuv_pitches[1] == 64,
+                      "image_memory_yuv: an NV12 image, BT.601 by default");
+                fake_r3d_image_last = NULL;
+                texture(0x8D65, y2);   /* GL_TEXTURE_EXTERNAL_OES */
+                CHECK(fake_r3d_image_target == 0 && fake_r3d_image_last != NULL,
+                      "image_memory_yuv: glEGLImageTargetTexture2DOES gets the GPU library's image");
+                CHECK(eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 8192, full) == EGL_NO_IMAGE_KHR &&
+                      eglGetError() == EGL_BAD_MATCH &&
+                      eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 8192, bt2020) == EGL_NO_IMAGE_KHR &&
+                      eglGetError() == EGL_BAD_MATCH,
+                      "image_memory_yuv: full range the GPU can't do, and BT.2020: EGL_BAD_MATCH");
+                CHECK(eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 8192, noplane1) == EGL_NO_IMAGE_KHR &&
+                      eglGetError() == EGL_BAD_PARAMETER &&
+                      eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 8192, rgbplanes) == EGL_NO_IMAGE_KHR &&
+                      eglGetError() == EGL_BAD_PARAMETER &&
+                      eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 64, nv12) == EGL_NO_IMAGE_KHR &&
+                      eglGetError() == EGL_BAD_PARAMETER,
+                      "image_memory_yuv: a plane's pitch missing, planes for RGB, misaligned: EGL_BAD_PARAMETER");
+                fake_r3d_yuv = 1;       /* (I420 only) */
+                CHECK(eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem + 8192, nv12) == EGL_NO_IMAGE_KHR &&
+                      eglGetError() == EGL_BAD_MATCH, "image_memory_yuv: a format the GPU can't convert: EGL_BAD_MATCH");
+                CHECK(eglDestroyImageKHR(dpy, y1) && eglDestroyImageKHR(dpy, y2) && fake_r3d_images == n,
+                      "image_memory_yuv: destroyed");
+                fake_r3d_yuv = 0;
+            }
             fake_r3d_image = 0;
             free(mem);
         }

@@ -114,6 +114,35 @@ struct drm_riscos_fences {
 #define DRM_IOCTL_RISCOS_FENCES \
   _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x06, sizeof (struct drm_riscos_fences))
 
+/* EtnaRender 0.26: the i.MX6's 2D core (GC320), EtnaRender's own request
+   (its include/drm/drm_riscos.h; 140 bytes). Synchronous: the work is done
+   when it returns. Off unless EtnaRender's 2D setting is on: ENODEV, with
+   the reason in out[0] (1 up; 0 off; 2 Turbo Graphics has it; 3 no clock
+   or power; 4 not a GC320; 5 didn't reset). Older modules: ENOTTY or
+   EINVAL. */
+struct drm_riscos_etna_2d {
+    uint32_t op, flags;
+    uint32_t src_handle, src_format;    /* a DRM_FORMAT_ YUV format */
+    uint32_t src_width, src_height;     /* even */
+    uint32_t y_offset, y_stride;        /* multiples of 8 */
+    uint32_t u_offset, v_offset;        /* NV12: u_offset is UV's */
+    uint32_t c_stride;
+    uint32_t dst_handle, dst_offset, dst_stride;    /* linear: offset 64-byte aligned, stride a multiple of 16 */
+    int32_t dst_x, dst_y;
+    uint32_t dst_width, dst_height;     /* scales when not the source's */
+    uint32_t colour;
+    uint32_t out[16];
+};
+#define DRM_RISCOS_2D_INFO 0u
+#define DRM_RISCOS_2D_CLEAR 1u
+#define DRM_RISCOS_2D_YUV 2u           /* to A8R8G8B8 (bytes B, G, R, A) */
+#define DRM_RISCOS_2D_F_BT709 1u
+#define DRM_RISCOS_2D_F_FULL_RANGE 2u  /* EINVAL unless the core has it (the GC320 hasn't) */
+#define DRM_RISCOS_2D_OUT_STATE 0
+#define DRM_RISCOS_2D_OUT_US 8
+#define DRM_IOCTL_RISCOS_ETNA_2D \
+  _IOC (_IOC_READ | _IOC_WRITE, DRM_RISCOS_BASE, 0x20, sizeof (struct drm_riscos_etna_2d))
+
 
 /* 1 if the CPU doesn't cache any of [p, p + n): all in one dynamic area
    whose flags say not cacheable (and, for screen memory, the screen cache

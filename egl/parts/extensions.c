@@ -384,10 +384,77 @@ static int images_in_memory(void)
    at least 4 x width; default 4 x width), EGL_LINUX_DRM_FOURCC_EXT
    (DRM_FORMAT_ARGB8888, the default, XRGB8888, ABGR8888 or XBGR8888).
    Whole pages from buffer to the end of its last row are mapped. */
+#define FOURCC_I420 0x32315559u        /* DRM_FORMAT_YUV420 ('YU12'): Y, then U, then V */
+#define FOURCC_YV12 0x32315659u        /* DRM_FORMAT_YVU420 ('YV12'): Y, then V, then U */
+#define FOURCC_NV12 0x3231564Eu        /* DRM_FORMAT_NV12: Y, then U and V interleaved */
+
+/* (20.3.5-32) EGL_RISCOS_image_memory_yuv: the YUV formats the GPU can
+   make images of now (bits 1 I420, 2 YV12, 4 NV12), 0 none */
+static unsigned yuv_formats(void)
+{
+    return images_in_memory() ? r3d_yuv_formats() : 0;
+}
+
+static int yuv_format_bit(unsigned fourcc)
+{
+    return fourcc == FOURCC_I420 ? 1 : fourcc == FOURCC_YV12 ? 2 : fourcc == FOURCC_NV12 ? 4 : 0;
+}
+
+/* EGL_RISCOS_image_memory_yuv: a hardware video decoder's picture (the
+   planes at offsets in one block of memory, 4 KB aligned), for
+   glEGLImageTargetTexture2DOES (GL_TEXTURE_EXTERNAL_OES or
+   GL_TEXTURE_2D): the GPU makes an RGB copy of the picture each time the
+   image is bound, as the memory gets a new picture behind its back */
+static egl_image *create_yuv_image(EGLClientBuffer buffer, int w, int h, unsigned fourcc, const unsigned *offsets,
+                                   const unsigned *pitches, const int *pitch_given, EGLint space, EGLint range)
+{
+    unsigned flags = 0;
+    egl_image *m;
+    void *gpu;
+    if (!(yuv_formats() & yuv_format_bit(fourcc))) {
+        fail(EGL_BAD_MATCH);            /* (the GPU can't convert it now: V3DM$Trace says why) */
+        return NULL;
+    }
+    if (!buffer || ((uintptr_t) buffer & 4095) || w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+        !pitch_given[0] || !pitch_given[1] || (fourcc != FOURCC_NV12 && !pitch_given[2])) {
+        fail(EGL_BAD_PARAMETER);
+        return NULL;
+    }
+    if (space == EGL_ITU_REC709_EXT)
+        flags |= 1;                     /* (BT.709; else BT.601) */
+    else if (space != EGL_ITU_REC601_EXT) {
+        fail(EGL_BAD_MATCH);            /* (BT.2020) */
+        return NULL;
+    }
+    if (range == EGL_YUV_FULL_RANGE_EXT)
+        flags |= 2;
+    for (m = display.images; m; m = m->next)
+        if (m->gpu && m->pixels == (void *) buffer) {
+            fail(EGL_BAD_ACCESS);       /* already an image */
+            return NULL;
+        }
+    m = (egl_image *) calloc(1, sizeof *m);
+    gpu = m ? r3d_image_create_yuv((void *) buffer, 0, w, h, fourcc, offsets, pitches, flags) : NULL;
+    if (!gpu) {                         /* (V3DM$Trace says why: full range on the i.MX6, say) */
+        EGLint e = m ? EGL_BAD_MATCH : EGL_BAD_ALLOC;
+        free(m);
+        fail(e);
+        return NULL;
+    }
+    m->gpu = gpu;
+    m->pixels = (void *) buffer;
+    m->w = w;
+    m->h = h;
+    m->layout = LAYOUT_TRGB;
+    return m;
+}
+
 static egl_image *create_memory_image(EGLClientBuffer buffer, const EGLint *attrib_list)
 {
-    int i, w = 0, h = 0, row_bytes = 0;
+    int i, w = 0, h = 0, row_bytes = 0, pitch_given[3] = { 0, 0, 0 }, planes = 0;
     unsigned fourcc = 0x34325241;       /* DRM_FORMAT_ARGB8888 ('AR24'): B,G,R,A bytes */
+    unsigned offsets[3] = { 0, 0, 0 }, pitches[3] = { 0, 0, 0 };
+    EGLint space = EGL_ITU_REC601_EXT, range = EGL_YUV_NARROW_RANGE_EXT;
     egl_image *m;
     void *gpu;
 
@@ -398,14 +465,43 @@ static egl_image *create_memory_image(EGLClientBuffer buffer, const EGLint *attr
         case EGL_HEIGHT:                h = v; break;
         case EGL_ROW_BYTES_RISCOS:      row_bytes = v; break;
         case EGL_LINUX_DRM_FOURCC_EXT:  fourcc = (unsigned) v; break;
+        /* (20.3.5-32) EGL_RISCOS_image_memory_yuv: as EGL_EXT_image_dma_buf_import's */
+        case EGL_DMA_BUF_PLANE0_OFFSET_EXT: offsets[0] = (unsigned) v; planes = 1; if (v < 0) goto bad; break;
+        case EGL_DMA_BUF_PLANE1_OFFSET_EXT: offsets[1] = (unsigned) v; planes = 1; if (v < 0) goto bad; break;
+        case EGL_DMA_BUF_PLANE2_OFFSET_EXT: offsets[2] = (unsigned) v; planes = 1; if (v < 0) goto bad; break;
+        case EGL_DMA_BUF_PLANE0_PITCH_EXT:  pitches[0] = (unsigned) v; pitch_given[0] = v > 0; planes = 1; break;
+        case EGL_DMA_BUF_PLANE1_PITCH_EXT:  pitches[1] = (unsigned) v; pitch_given[1] = v > 0; planes = 1; break;
+        case EGL_DMA_BUF_PLANE2_PITCH_EXT:  pitches[2] = (unsigned) v; pitch_given[2] = v > 0; planes = 1; break;
+        case EGL_YUV_COLOR_SPACE_HINT_EXT:
+            if (v != EGL_ITU_REC601_EXT && v != EGL_ITU_REC709_EXT && v != EGL_ITU_REC2020_EXT)
+                goto bad;
+            space = v;
+            break;
+        case EGL_SAMPLE_RANGE_HINT_EXT:
+            if (v != EGL_YUV_FULL_RANGE_EXT && v != EGL_YUV_NARROW_RANGE_EXT)
+                goto bad;
+            range = v;
+            break;
         case EGL_IMAGE_PRESERVED_KHR:
             if (v == EGL_TRUE || v == EGL_FALSE)
                 break;
             /* fall through */
         default:
+        bad:
             fail(EGL_BAD_PARAMETER);
             return NULL;
         }
+    }
+    if (yuv_format_bit(fourcc)) {
+        if (row_bytes) {
+            fail(EGL_BAD_PARAMETER);    /* (a YUV picture's rows are its planes' pitches) */
+            return NULL;
+        }
+        return create_yuv_image(buffer, w, h, fourcc, offsets, pitches, pitch_given, space, range);
+    }
+    if (planes) {
+        fail(EGL_BAD_PARAMETER);        /* (plane attributes: YUV formats only) */
+        return NULL;
     }
     if (!row_bytes)
         row_bytes = w * 4;

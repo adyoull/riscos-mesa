@@ -97,6 +97,8 @@ static void image_target(int renderbuffer, unsigned target, void *image)
     if (!renderbuffer && !__atomic_load_n(&texture, __ATOMIC_ACQUIRE))
         __atomic_store_n(&texture, (void (*)(unsigned, void *))
                          _mesa_glapi_get_proc_address("glEGLImageTargetTexture2DOES"), __ATOMIC_RELEASE);
+    if (renderbuffer && v3dm_image_is_yuv((v3dm_image *) image))
+        return;                         /* (20.3.5-32: a YUV image is for textures only) */
     fn = renderbuffer ? __atomic_load_n(&storage, __ATOMIC_ACQUIRE) : __atomic_load_n(&texture, __ATOMIC_ACQUIRE);
     if (fn)
         fn(target, image);
@@ -205,6 +207,20 @@ static unsigned fence_number(void *fence)
     return v3dm_fence_number(fence);
 }
 
+static unsigned yuv_formats(void)
+{
+    return v3dm_yuv_formats();
+}
+
+static void *image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
+                              const unsigned *offsets, const unsigned *pitches, unsigned flags)
+{
+    if (width <= 0 || height <= 0 || !offsets || !pitches)
+        return NULL;
+    return v3dm_image_create_yuv(base, size, (unsigned) width, (unsigned) height, fourcc, offsets, pitches,
+                                 flags);
+}
+
 static void (*get_proc(const char *name))(void)
 {
     return (void (*)(void)) _mesa_glapi_get_proc_address(name);
@@ -217,6 +233,7 @@ static const struct riscos_mesa_gpu gpu = {
     present_scaled, end_frame, end_frame_shown, swap_end, overlay,
     fence_create, fence_wait, fence_destroy,
     presenter_create, presenter_destroy, present_pixels, image_damage, fence_number,
+    yuv_formats, image_create_yuv,
 };
 
 __attribute__((visibility("default")))

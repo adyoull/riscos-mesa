@@ -8,6 +8,8 @@
 #ifndef V3DM_H
 #define V3DM_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -114,6 +116,20 @@ int v3dm_read(v3dm_context *c, void *pixels, int row_bytes, int top_first);
    image, or a renderbuffer or texture made from it, is left. */
 typedef struct v3dm_image v3dm_image;
 v3dm_image *v3dm_image_create(void *pixels, int row_bytes, unsigned width, unsigned height, unsigned fourcc);
+/* (20.3.5-32) YUV images (EGL_RISCOS_image_memory_yuv): the picture's
+   planes at offsets[0..2] in the memory at base (size bytes, 0: as far as
+   the planes go), rows pitches[0..2] apart (plane 2 for I420 and YV12
+   only); an RGB copy of the GPU's, made again from the memory each time
+   the image is bound to a texture. NULL: see v3dm_error */
+#define V3DM_YUV_I420       1u      /* v3dm_yuv_formats: DRM_FORMAT_YUV420 */
+#define V3DM_YUV_YV12       2u      /* DRM_FORMAT_YVU420 */
+#define V3DM_YUV_NV12       4u      /* DRM_FORMAT_NV12 */
+#define V3DM_YUV_BT709      1u      /* flags: BT.709 (else BT.601) */
+#define V3DM_YUV_FULL_RANGE 2u      /* flags: 0-255 (else 16-235) */
+v3dm_image *v3dm_image_create_yuv(void *base, size_t size, unsigned width, unsigned height, unsigned fourcc,
+                                  const unsigned *offsets, const unsigned *pitches, unsigned flags);
+unsigned v3dm_yuv_formats(void);
+int v3dm_image_is_yuv(v3dm_image *m);
 void v3dm_image_destroy(v3dm_image *m);
 int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n);
 unsigned v3dm_fence_number(void *fence);

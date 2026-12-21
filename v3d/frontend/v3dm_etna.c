@@ -141,6 +141,43 @@ uint32_t v3dm_etna_seqno(struct pipe_resource *res)
     return res ? etna_resource(res)->levels[0].seqno : 0;
 }
 
+/* (20.3.5-32) res's level 0 marked newer than Mesa's copies of it (its
+   tiled copy for sampling is made again before it's next sampled) */
+void v3dm_etna_changed(struct pipe_resource *res)
+{
+    if (res)
+        etna_resource_level_mark_changed(&etna_resource(res)->levels[0]);
+}
+
+uint32_t etna_resource_handle(struct pipe_resource *res)
+{
+    struct etna_resource *rsc = res ? etna_resource(res) : NULL;
+    return rsc && rsc->bo ? etna_bo_handle(rsc->bo) : 0;
+}
+
+/* (20.3.5-32) a GPU module buffer (handle, size bytes) held by Mesa's
+   etnaviv for its CPU_PREP and CPU_FINI: the hold, or NULL (the handle is
+   closed then). v3dm_etna_bo_release lets it go (and closes the handle
+   when nothing else holds it) */
+void *v3dm_etna_bo_hold(struct pipe_screen *screen, uint32_t handle, uint32_t size)
+{
+    return etna_bo_from_handle_riscos(etna_screen(screen)->dev, handle, size);
+}
+
+/* the processor's writes to the buffer's memory cleaned out of its
+   cache, so the GPU reads them */
+void v3dm_etna_bo_clean(void *bo)
+{
+    if (bo && !etna_bo_cpu_prep((struct etna_bo *) bo, DRM_ETNA_PREP_WRITE))
+        etna_bo_cpu_fini((struct etna_bo *) bo);
+}
+
+void v3dm_etna_bo_release(void *bo)
+{
+    if (bo)
+        etna_bo_del((struct etna_bo *) bo);
+}
+
 /* the present's fence ended (0: done, else a negative errno) */
 int v3dm_etna_wait(struct pipe_screen *screen, uint32_t fence)
 {

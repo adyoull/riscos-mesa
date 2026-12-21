@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 14
+#define RISCOS_MESA_GPU_VERSION 15
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -155,6 +155,20 @@ struct riscos_mesa_gpu {
        work is done, or this GPU's fences have no such number yet). Never
        waits. */
     unsigned (*fence_number)(void *fence);
+    /* (version 15) the YUV formats images can be made of now: bits 1
+       I420 (DRM_FORMAT_YUV420), 2 YV12 (YVU420), 4 NV12; 0 none (this
+       GPU, or its module's setting, has no way to convert them). Asks
+       the GPU module each time. */
+    unsigned (*yuv_formats)(void);
+    /* (version 15) an image over a YUV picture in the caller's memory
+       (EGL_RISCOS_image_memory_yuv): the planes at offsets[0..2] from
+       base (4 KB aligned; size bytes, 0: as far as the planes go), rows
+       pitches[0..2] apart, flags 1 BT.709 (else BT.601), 2 full range
+       (else video). For textures (image_target): an RGB copy, made again
+       from the memory by the GPU at each bind. image_destroy lets it go.
+       NULL: see error() */
+    void *(*image_create_yuv)(void *base, size_t size, int width, int height, unsigned fourcc,
+                              const unsigned *offsets, const unsigned *pitches, unsigned flags);
 };
 
 /* the library's one exported name */

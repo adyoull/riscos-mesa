@@ -17,7 +17,8 @@
  * glReadPixels. Then a compositor's frames (from 20.3.5-32): each drawn
  * with a quad into the same image, finished, and found in the memory, at
  * 1536x921 with the image's height real and padded, and 1024x768; and a
- * texture given a smaller size with glTexImage2D after it was drawn. With
+ * texture given a smaller size with glTexImage2D after it was drawn. Then
+ * (20.3.5-32) YUV images (EGL_RISCOS_image_memory_yuv), where listed. With
  * V3DM$Fake set nothing is drawn: the pictures aren't checked.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
@@ -456,6 +457,203 @@ static void copytex_check(int rounds, GLuint prog, const GLfloat *quad)
     free(reg);
 }
 
+/* (20.3.5-32) EGL_RISCOS_image_memory_yuv: a video decoder's I420 picture
+   (planes in one block of memory) as an image, sampled through
+   GL_TEXTURE_EXTERNAL_OES, drawn into an image over memory and checked
+   against the colours wanted; the picture changed in the memory and the
+   image bound again (each bind makes the GPU convert the picture again);
+   BT.709; full range refused where the GPU can't; and the time for 720p
+   pictures, bound and drawn. Not listed (no 2D core, or its setting
+   off): said, and nothing tried. */
+#define FOURCC_I420 0x32315559u
+
+/* an I420 picture of w x h at mem (Y rows w apart, then U, then V, rows
+   w / 2 apart): the left half (y, u, v) a, the right half b */
+static void i420_fill(unsigned char *mem, int w, int h, const unsigned char *a, const unsigned char *b)
+{
+    unsigned char *u = mem + (size_t) w * h, *v = u + (size_t) (w / 2) * (h / 2);
+    int x, y;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+            mem[(size_t) y * w + x] = x < w / 2 ? a[0] : b[0];
+    for (y = 0; y < h / 2; y++)
+        for (x = 0; x < w / 2; x++) {
+            u[(size_t) y * (w / 2) + x] = x < w / 4 ? a[1] : b[1];
+            v[(size_t) y * (w / 2) + x] = x < w / 4 ? a[2] : b[2];
+        }
+}
+
+static EGLImageKHR i420_image(void *mem, int w, int h, EGLint space, EGLint range)
+{
+    EGLint at[] = { EGL_WIDTH, w, EGL_HEIGHT, h, EGL_LINUX_DRM_FOURCC_EXT, (EGLint) FOURCC_I420,
+                    EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0, EGL_DMA_BUF_PLANE0_PITCH_EXT, w,
+                    EGL_DMA_BUF_PLANE1_OFFSET_EXT, w * h, EGL_DMA_BUF_PLANE1_PITCH_EXT, w / 2,
+                    EGL_DMA_BUF_PLANE2_OFFSET_EXT, w * h + (w / 2) * (h / 2), EGL_DMA_BUF_PLANE2_PITCH_EXT, w / 2,
+                    EGL_YUV_COLOR_SPACE_HINT_EXT, space, EGL_SAMPLE_RANGE_HINT_EXT, range, EGL_NONE };
+    return create_image(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, (EGLClientBuffer) mem, at);
+}
+
+static GLuint external_program(void)
+{
+    static const char *vs = "attribute vec2 p; varying vec2 t;\n"
+                            "void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+    static const char *fs = "#extension GL_OES_EGL_image_external : require\n"
+                            "precision mediump float; varying vec2 t; uniform samplerExternalOES s;\n"
+                            "void main() { gl_FragColor = texture2D(s, t); }\n";
+    GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER), p = glCreateProgram();
+    GLint ok = 0;
+    glShaderSource(v, 1, &vs, NULL);
+    glCompileShader(v);
+    glShaderSource(f, 1, &fs, NULL);
+    glCompileShader(f);
+    glGetShaderiv(f, GL_COMPILE_STATUS, &ok);
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glBindAttribLocation(p, 0, "p");
+    glLinkProgram(p);
+    return ok ? p : 0;
+}
+
+/* within d of R, G, B (bytes R, G, B, A in memory: at()'s b0 b1 b2) */
+static int near_rgb(unsigned px, int r, int g, int b, int d)
+{
+    int pr = (int) (px >> 24), pg = (int) (px >> 16 & 255), pb = (int) (px >> 8 & 255);
+    return abs(pr - r) <= d && abs(pg - g) <= d && abs(pb - b) <= d;
+}
+
+/* the picture drawn through the image into the target image's memory */
+static void yuv_draw(GLuint prog, GLuint tex, EGLImageKHR img, int w, int h, const GLfloat *quad)
+{
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
+    image_texture(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES) img);   /* (a new picture: converted again) */
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "s"), 0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, w, h);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glFinish();
+}
+
+static void yuv_check(const GLfloat *quad, int frames)
+{
+    /* BT.601 video range: red (81, 90, 240), green (145, 54, 34); BT.709: red (63, 102, 240) */
+    static const unsigned char red601[] = { 81, 90, 240 }, green601[] = { 145, 54, 34 };
+    static const unsigned char red709[] = { 63, 102, 240 }, blue709[] = { 32, 240, 118 };
+    const int w = 256, h = 64, rb = w * 4, W = 1280, H = 720;
+    const char *ext = eglQueryString(dpy, EGL_EXTENSIONS);
+    unsigned char *pic, *pic2, *big, *mem;
+    EGLImageKHR img, img2, tgt, full;
+    GLuint prog, tex, fbo, rbo;
+    unsigned l, r;
+    double t0;
+    int i;
+    if (!ext || !strstr(ext, "EGL_RISCOS_image_memory_yuv")) {
+        fprintf(out, "      yuv: EGL_RISCOS_image_memory_yuv not listed (no 2D core, or EtnaRender's 2D "
+                "setting is off: *EtnaRender 2d on): not tried\n");
+        return;
+    }
+    CHECK(1, "yuv: EGL_RISCOS_image_memory_yuv listed");
+    pic = pages((size_t) w * h * 3 / 2);
+    pic2 = pages((size_t) w * h * 3 / 2);
+    big = pages((size_t) W * H * 3 / 2);
+    mem = pages((size_t) rb * h);
+    prog = external_program();
+    CHECK(prog != 0, "yuv: a samplerExternalOES shader");
+    if (!pic || !pic2 || !big || !mem || !prog)
+        return;
+    i420_fill(pic, w, h, red601, green601);
+    img = i420_image(pic, w, h, EGL_ITU_REC601_EXT, EGL_YUV_NARROW_RANGE_EXT);
+    CHECK(img != EGL_NO_IMAGE_KHR, "yuv: an I420 image, %dx%d, BT.601 (error %x)", w, h, eglGetError());
+    tgt = image(mem, w, h, rb, FOURCC_AB24);
+    if (img == EGL_NO_IMAGE_KHR || tgt == EGL_NO_IMAGE_KHR)
+        return;
+    fbo = framebuffer(tgt, &rbo);
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    yuv_draw(prog, tex, img, w, h, quad);
+    l = at(mem, rb, w / 4, h / 2);
+    r = at(mem, rb, 3 * w / 4, h / 2);
+    if (drawn)
+        CHECK(near_rgb(l, 255, 0, 0, 6) && near_rgb(r, 0, 255, 0, 6),
+              "yuv: drawn: left red, right green (%08x %08x)", l, r);
+    /* a new picture in the same memory, the image bound again */
+    i420_fill(pic, w, h, green601, red601);
+    yuv_draw(prog, tex, img, w, h, quad);
+    l = at(mem, rb, w / 4, h / 2);
+    r = at(mem, rb, 3 * w / 4, h / 2);
+    if (drawn)
+        CHECK(near_rgb(l, 0, 255, 0, 6) && near_rgb(r, 255, 0, 0, 6),
+              "yuv: a new picture in the memory, bound again: the new one drawn (%08x %08x)", l, r);
+    /* BT.709 */
+    i420_fill(pic2, w, h, red709, blue709);
+    img2 = i420_image(pic2, w, h, EGL_ITU_REC709_EXT, EGL_YUV_NARROW_RANGE_EXT);
+    CHECK(img2 != EGL_NO_IMAGE_KHR, "yuv: a BT.709 image");
+    if (img2 != EGL_NO_IMAGE_KHR) {
+        yuv_draw(prog, tex, img2, w, h, quad);
+        l = at(mem, rb, w / 4, h / 2);
+        r = at(mem, rb, 3 * w / 4, h / 2);
+        if (drawn)
+            CHECK(near_rgb(l, 255, 0, 0, 6) && near_rgb(r, 0, 0, 255, 6),
+                  "yuv: BT.709 drawn: left red, right blue (%08x %08x)", l, r);
+        destroy_image(dpy, img2);
+    }
+    full = i420_image(big, w, h, EGL_ITU_REC601_EXT, EGL_YUV_FULL_RANGE_EXT);
+    CHECK(full == EGL_NO_IMAGE_KHR ? eglGetError() == EGL_BAD_MATCH : 1,
+          "yuv: full range: %s", full == EGL_NO_IMAGE_KHR ? "refused, EGL_BAD_MATCH (the i.MX6's 2D core can't)"
+                                                          : "taken");
+    if (full != EGL_NO_IMAGE_KHR)
+        destroy_image(dpy, full);
+    CHECK(glGetError() == GL_NO_ERROR, "yuv: no GL errors");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rbo);
+    destroy_image(dpy, tgt);
+    destroy_image(dpy, img);
+    /* 720p pictures, as a player shows them: bound (converted) and drawn
+       into a 1280x720 image, finished */
+    {
+        unsigned char *m720 = pages((size_t) W * 4 * H);
+        EGLImageKHR big_img, t720;
+        i420_fill(big, W, H, red601, green601);
+        big_img = i420_image(big, W, H, EGL_ITU_REC601_EXT, EGL_YUV_NARROW_RANGE_EXT);
+        t720 = m720 ? image(m720, W, H, W * 4, FOURCC_AB24) : EGL_NO_IMAGE_KHR;
+        CHECK(big_img != EGL_NO_IMAGE_KHR && t720 != EGL_NO_IMAGE_KHR, "yuv: a 1280x720 image, and one to draw into");
+        if (big_img != EGL_NO_IMAGE_KHR && t720 != EGL_NO_IMAGE_KHR) {
+            fbo = framebuffer(t720, &rbo);
+            yuv_draw(prog, tex, big_img, W, H, quad);  /* (the first: Mesa's tiled copy made) */
+            t0 = now();
+            for (i = 0; i < frames; i++)
+                yuv_draw(prog, tex, big_img, W, H, quad);
+            t0 = now() - t0;
+            fprintf(out, "      yuv: 1280x720, %d pictures bound and drawn: %.1f ms a picture (%.1f a second)\n",
+                    frames, t0 * 1000 / frames, t0 > 0 ? frames / t0 : 0);
+            l = at(m720, W * 4, W / 4, H / 2);
+            r = at(m720, W * 4, 3 * W / 4, H / 2);
+            if (drawn)
+                CHECK(near_rgb(l, 255, 0, 0, 6) && near_rgb(r, 0, 255, 0, 6),
+                      "yuv: 1280x720 drawn: left red, right green (%08x %08x)", l, r);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(1, &fbo);
+            glDeleteRenderbuffers(1, &rbo);
+        }
+        if (t720 != EGL_NO_IMAGE_KHR)
+            destroy_image(dpy, t720);
+        if (big_img != EGL_NO_IMAGE_KHR)
+            destroy_image(dpy, big_img);
+        free(m720);
+    }
+    glDeleteTextures(1, &tex);
+    glDeleteProgram(prog);
+    free(pic);
+    free(pic2);
+    free(big);
+    free(mem);
+}
+
 int main(int argc, char **argv)
 {
     static const EGLint cfg_attrs[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
@@ -653,6 +851,8 @@ int main(int argc, char **argv)
     copytex_check(getenv("GPUImage$CopyRounds") ? atoi(getenv("GPUImage$CopyRounds")) : 200, prog, quad);
     /* (20.3.5-32) eglImageDamageRISCOS */
     damage_check(frames < 30 ? frames : 30, NULL, quad);
+    /* (20.3.5-32) EGL_RISCOS_image_memory_yuv */
+    yuv_check(quad, frames < 30 ? frames : 30);
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);

@@ -57,6 +57,9 @@
 /* with the GPU library drawing (images over the program's memory) */
 #define EGL_RISCOS_EXTENSIONS_GPU \
     EGL_RISCOS_EXTENSIONS_KHR "EGL_RISCOS_image_memory " EGL_RISCOS_EXTENSIONS_OWN
+/* (20.3.5-32) and the GPU able to convert YUV pictures now */
+#define EGL_RISCOS_EXTENSIONS_GPU_YUV \
+    EGL_RISCOS_EXTENSIONS_KHR "EGL_RISCOS_image_memory EGL_RISCOS_image_memory_yuv " EGL_RISCOS_EXTENSIONS_OWN
 /* Client extensions: eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS) */
 #define EGL_RISCOS_CLIENT_EXTENSIONS \
     "EGL_EXT_client_extensions EGL_EXT_platform_base " \
@@ -216,6 +219,9 @@ void *r3d_image_create(void *pixels, int row_bytes, int width, int height, unsig
 void r3d_image_destroy(void *image);
 int r3d_image_damage(void *image, const int *rects, int n);
 void r3d_image_target(int renderbuffer, unsigned target, void *image);
+unsigned r3d_yuv_formats(void);
+void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
+                           const unsigned *offsets, const unsigned *pitches, unsigned flags);
 const char *r3d_error(void);
 
 #include "r3d_hud.h"         /* RISC3D's stats panel (risc3d/lib) */
@@ -511,6 +517,7 @@ static EGLSurface create_pixmap_surface(EGLDisplay dpy, EGLConfig config,
 static GLboolean image_lookup(void *image, OSMesaImage *desc);
 static void *gpu_image_lookup(void *image);
 static int images_in_memory(void);
+static unsigned yuv_formats(void);
 static void destroy_images(egl_display *d);
 
 #endif /* EGL_INTERNAL_H */

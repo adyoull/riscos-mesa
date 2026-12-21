@@ -50,6 +50,12 @@ void r3d_image_destroy(void *image);
    in the image (eglImageDamageRISCOS) */
 int r3d_image_damage(void *image, const int *rects, int n);
 void r3d_image_target(int renderbuffer, unsigned target, void *image);
+/* (version 15) YUV images (EGL_RISCOS_image_memory_yuv): the formats
+   the GPU can convert now (bits 1 I420, 2 YV12, 4 NV12; 0 none), and an
+   image over a YUV picture (riscos_mesa_gpu.h's image_create_yuv) */
+unsigned r3d_yuv_formats(void);
+void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
+                           const unsigned *offsets, const unsigned *pitches, unsigned flags);
 
 /* With the GPU library (version 5) and V3DRender 0.31: the current
    context draws into a frame of its own in the GPU's tiles (r3d_draw_tiled

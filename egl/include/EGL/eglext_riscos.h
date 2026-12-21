@@ -317,6 +317,45 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
  *     copy, from the image's second frame on. Elsewhere it changes nothing.
  *     EGL_FALSE with EGL_BAD_PARAMETER: not a memory image, or a negative
  *     size.
+ *
+ * EGL_RISCOS_image_memory_yuv (riscos-mesa 20.3.5-32 and later; a test)
+ *   Listed with EGL_RISCOS_image_memory while the GPU can convert YUV
+ *   pictures now (asked each time EGL_EXTENSIONS is read). On the i.MX6:
+ *   EtnaRender 0.26 or later, with its 2D setting on (*EtnaRender 2d on).
+ *   A hardware video decoder's picture, its planes at offsets in one block
+ *   of the program's memory, as an image for textures, the same call with
+ *   EGL_EXT_image_dma_buf_import's attributes:
+ *
+ *     EGLint a[] = { EGL_WIDTH, 1280, EGL_HEIGHT, 720,
+ *         EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_YUV420,   (or YVU420, NV12)
+ *         EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0, EGL_DMA_BUF_PLANE0_PITCH_EXT, 1280,
+ *         EGL_DMA_BUF_PLANE1_OFFSET_EXT, u, EGL_DMA_BUF_PLANE1_PITCH_EXT, 640,
+ *         EGL_DMA_BUF_PLANE2_OFFSET_EXT, v, EGL_DMA_BUF_PLANE2_PITCH_EXT, 640,
+ *         EGL_YUV_COLOR_SPACE_HINT_EXT, EGL_ITU_REC709_EXT,  (or 601, the default)
+ *         EGL_SAMPLE_RANGE_HINT_EXT, EGL_YUV_NARROW_RANGE_EXT,  (the default)
+ *         EGL_NONE };
+ *     img = eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS,
+ *                             (EGLClientBuffer) base, a);
+ *     glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, img);
+ *
+ *   base 4 KB aligned. NV12: planes 0 and 1 (Y, then U and V interleaved);
+ *   YVU420: plane 1 is V, plane 2 U. On the i.MX6: sizes even, plane
+ *   offsets and pitches multiples of 8, the two chroma pitches the same.
+ *   The texture samples RGB (samplerExternalOES, or a GL_TEXTURE_2D
+ *   sampler): the GPU makes an RGB copy of the picture each time the
+ *   image is bound, so bind it again each time the memory has a new
+ *   picture (a decoder's buffer used again): that bind is what says so.
+ *   Hold the picture's memory until the GPU has drawn with it (a fence
+ *   after the draw). One image per block of memory (EGL_BAD_ACCESS for a
+ *   second). For textures only: as a renderbuffer it does nothing.
+ *   Errors: EGL_BAD_MATCH (a format, colour space or range the GPU can't
+ *   convert now: the i.MX6's 2D core does BT.601 and BT.709 at video range
+ *   only; *Set V3DM$Trace 1 says why), EGL_BAD_PARAMETER (an attribute,
+ *   the alignment, a plane's pitch missing), EGL_BAD_ACCESS, EGL_BAD_ALLOC.
+ *   (20.3.5-32's test: the conversion is made at the bind and waited for,
+ *   about 6 ms for 720p on the i.MX6's 2D core, plus Mesa's tiled copy of
+ *   the RGB when it's first sampled. A later EtnaRender converts behind a
+ *   fence instead.)
  */
 #ifndef EGL_RISCOS_image_memory
 #define EGL_RISCOS_image_memory 1

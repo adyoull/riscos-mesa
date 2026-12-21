@@ -34,6 +34,7 @@
 #include "util/simple_mtx.h"
 #include "util/hash_table.h"
 #include "util/xmlconfig.h"
+#include "util/driconf.h"
 #include "v3d/v3d_screen.h"
 #include "broadcom/common/v3d_limits.h"
 #include "v3d/v3d_resource.h"
@@ -121,6 +122,7 @@ static struct {
     struct pipe_screen *screen;
     struct pipe_frontend_screen *fscreen;
     driOptionCache options, options_info;
+    int options_cache;          /* (panfrost) options filled in: freed with driDestroyOptionCache */
     int tiled;                  /* V3DM$Tiled: colour buffers in tiles */
     int no_cached;              /* V3DM$Uncached, or a module before V3DRender 0.11 */
     int no_import;              /* V3DM$NoImport */
@@ -145,6 +147,19 @@ static struct {
     int kind;                   /* KIND_V3D, KIND_VC4, KIND_ETNAVIV or KIND_PANFROST: Mesa's driver for the module */
     char error[160];
 } dev;
+
+/* (20.3.5-32) panfrost's driconf options (Mesa's driinfo_panfrost.h) */
+static const driOptionDescription panfrost_driconf[] = {
+#include "panfrost/driinfo_panfrost.h"
+};
+
+static void v3dm_options_free(void)
+{
+    if (dev.options_cache)
+        driDestroyOptionCache(&dev.options);
+    dev.options_cache = 0;
+    driDestroyOptionInfo(&dev.options_info);
+}
 
 static uint32_t fb_ids;
 
@@ -423,6 +438,15 @@ struct v3dm_image {
     struct pipe_resource *res;
     struct v3dm_image *next;
     uint32_t synced;            /* etnaviv: the level's sequence number when last made right for the CPU (0 never) */
+    /* (20.3.5-32, EGL_RISCOS_image_memory_yuv) a YUV image: res is an RGB
+       copy of the GPU's own, made again from the program's YUV memory
+       (imported as yuv_handle) by the GPU each time the image is bound
+       to a texture (yuv set: the 2D request with its source and
+       destination filled in) */
+    uint32_t yuv_handle;
+    struct drm_riscos_etna_2d *yuv;
+    void *yuv_bo;               /* the picture's memory as Mesa's etnaviv holds it (closes yuv_handle) */
+    int yuv_cached;             /* the CPU caches the picture's memory: cleaned before each conversion */
 };
 
 static simple_mtx_t images_lock = SIMPLE_MTX_INITIALIZER;
@@ -561,6 +585,18 @@ static v3dm_image *image_make(void *pixels, int row_bytes, unsigned width, unsig
     return image_add(r);
 }
 
+/* m and what it holds let go of (images_lock not needed: m is off the lists) */
+static void image_free(struct v3dm_image *m)
+{
+    pipe_resource_reference(&m->res, NULL);
+    if (m->yuv_bo)
+        v3dm_etna_bo_release(m->yuv_bo);
+    else if (m->yuv_handle)
+        close_handle(m->yuv_handle);
+    free(m->yuv);
+    FREE(m);
+}
+
 static v3dm_image *image_add(struct pipe_resource *r)
 {
     v3dm_image *m = CALLOC_STRUCT(v3dm_image);
@@ -577,10 +613,277 @@ static v3dm_image *image_add(struct pipe_resource *r)
     return m;
 }
 
+/* ---- YUV images (20.3.5-32, EGL_RISCOS_image_memory_yuv) ----
+   An image over the program's YUV picture (a hardware video decoder's
+   buffer: I420, YV12 or NV12, the planes at offsets in one block of
+   memory), for glEGLImageTargetTexture2DOES. The GPU can't sample the
+   planes as they are, so the image is an RGB copy of the GPU's own
+   (linear B,G,R,X; Mesa's etnaviv keeps its tiled copy for sampling),
+   made from the picture by the GPU each time the image is bound to a
+   texture: the decoder writes a new picture into the same memory
+   behind the GPU's back, and the bind says it has.
+
+   On the i.MX6 the copy is made by its 2D core (the GC320, EtnaRender's
+   'R' 0x20 request, 0.26 on, while EtnaRender's 2D setting is on), which
+   converts at BT.601 or BT.709, video range only. 0.26's request is done
+   when it returns (about 6 ms for 720p), so the bind waits for it; a
+   later EtnaRender's convert runs behind a fence instead. Other GPUs:
+   none yet (refused). */
+
+static int etna_2d(struct drm_riscos_etna_2d *a)
+{
+    return drmIoctl(dev.fd, DRM_IOCTL_RISCOS_ETNA_2D, a) ? -errno : 0;
+}
+
+static const char *etna_2d_state(unsigned state)
+{
+    switch (state) {
+    case 0: return "EtnaRender's 2D setting is off";
+    case 2: return "Turbo Graphics has the 2D core";
+    case 3: return "the 2D core has no clock or power";
+    case 4: return "the 2D core isn't a GC320";
+    case 5: return "the 2D core didn't reset";
+    default: return "the 2D core can't be had";
+    }
+}
+
+/* the YUV formats images can be made of now (V3DM_YUV_ bits), asking
+   the GPU module each time (its 2D setting can change) */
+unsigned v3dm_yuv_formats(void)
+{
+    struct drm_riscos_etna_2d a;
+    int r;
+    if (!v3dm_init() || dev.kind != KIND_ETNAVIV || dev.no_import)
+        return 0;
+    memset(&a, 0, sizeof a);
+    a.op = DRM_RISCOS_2D_INFO;
+    r = etna_2d(&a);
+    if (r || a.out[DRM_RISCOS_2D_OUT_STATE] != 1) {
+        if (dev.trace)
+            fprintf(stderr, "v3dm: no YUV images: %s (%d)\n",
+                    r == -ENOTTY || r == -EINVAL ? "EtnaRender 0.26 or later is needed"
+                                                 : etna_2d_state(a.out[DRM_RISCOS_2D_OUT_STATE]), r);
+        return 0;
+    }
+    return V3DM_YUV_I420 | V3DM_YUV_YV12 | V3DM_YUV_NV12;
+}
+
+static unsigned yuv_converts, yuv_us;  /* (V3DM$Trace: the binds' conversions, and their time) */
+
+/* the picture converted into the image's RGB copy, once the GPU has
+   finished reading the copy before (a bind before a draw of the last
+   picture had been done) */
+static int yuv_convert(struct pipe_resource *res, struct drm_riscos_etna_2d *a, void *src_bo)
+{
+    int r;
+    if (src_bo)                         /* (memory the CPU caches: what it wrote cleaned out first) */
+        v3dm_etna_bo_clean(src_bo);
+    v3dm_etna_sync(res, 0, 0);          /* (the GPU's reads of the copy waited for) */
+    r = etna_2d(a);
+    if (r) {
+        snprintf(dev.error, sizeof dev.error, "the GPU's 2D core wouldn't convert the picture: %s (%d)",
+                 r == -ENODEV ? etna_2d_state(a->out[DRM_RISCOS_2D_OUT_STATE]) : "refused", r);
+        return r;
+    }
+    v3dm_etna_changed(res);             /* (newer than Mesa's tiled copy: made again before it's sampled) */
+    yuv_converts++;
+    yuv_us += a->out[DRM_RISCOS_2D_OUT_US];
+    if (dev.trace && (yuv_converts <= 3 || yuv_converts % 100 == 0))
+        fprintf(stderr, "v3dm: YUV picture %u converted by the 2D core in %u us (%u us a picture so far)\n",
+                yuv_converts, (unsigned) a->out[DRM_RISCOS_2D_OUT_US], yuv_us / yuv_converts);
+    return 0;
+}
+
+static v3dm_image *image_make_yuv(void *base, size_t size, unsigned width, unsigned height, unsigned fourcc,
+                                  const unsigned *offsets, const unsigned *pitches, unsigned flags)
+{
+    struct drm_etnaviv_gem_userptr up;
+    struct drm_etnaviv_gem_new nw;
+    struct drm_riscos_etna_2d *a;
+    struct pipe_resource t, *r;
+    struct v3dm_image *m;
+    void *bo;
+    unsigned c_rows = (height + 1) / 2, c_bytes, stride;
+    uintptr_t missing = 0;
+    uint64_t end;
+    int uncached;
+    if (!v3dm_init())
+        return NULL;
+    if (dev.kind != KIND_ETNAVIV) {
+        snprintf(dev.error, sizeof dev.error, "YUV images: only on the i.MX6's GPU so far");
+        return NULL;
+    }
+    if (flags & V3DM_YUV_FULL_RANGE) {
+        snprintf(dev.error, sizeof dev.error, "YUV images: the i.MX6's 2D core converts video range only");
+        return NULL;
+    }
+    if (fourcc != DRM_FORMAT_YUV420 && fourcc != DRM_FORMAT_YVU420 && fourcc != DRM_FORMAT_NV12) {
+        snprintf(dev.error, sizeof dev.error, "YUV images: I420, YV12 or NV12 (not %08x)", fourcc);
+        return NULL;
+    }
+    c_bytes = fourcc == DRM_FORMAT_NV12 ? (width + 1) & ~1u : (width + 1) / 2;
+    /* (EtnaRender 0.26: even sizes; offsets and strides multiples of 8; one chroma stride) */
+    if (!base || ((uintptr_t) base & 4095) || width < 2 || height < 2 || width > 4096 || height > 4096 ||
+        ((width | height) & 1) || pitches[0] < width || pitches[1] < c_bytes ||
+        ((offsets[0] | offsets[1] | pitches[0] | pitches[1]) & 7) ||
+        (fourcc != DRM_FORMAT_NV12 && (pitches[2] != pitches[1] || (offsets[2] & 7)))) {
+        snprintf(dev.error, sizeof dev.error, "YUV images: memory 4 KB aligned, sizes even (2-4096), plane "
+                 "offsets and pitches multiples of 8, the chroma planes' pitches the same");
+        return NULL;
+    }
+    end = offsets[0] + (uint64_t) pitches[0] * (height - 1) + width;
+    end = MAX2(end, offsets[1] + (uint64_t) pitches[1] * (c_rows - 1) + c_bytes);
+    if (fourcc != DRM_FORMAT_NV12)
+        end = MAX2(end, offsets[2] + (uint64_t) pitches[1] * (c_rows - 1) + c_bytes);
+    if (!size)
+        size = (size_t) end;
+    if (end > size || size > 0x10000000u) {
+        snprintf(dev.error, sizeof dev.error, "YUV images: the planes go beyond the memory's %u bytes",
+                 (unsigned) size);
+        return NULL;
+    }
+    size = (size + 4095) & ~(size_t) 4095;
+    if (dev.no_import) {
+        snprintf(dev.error, sizeof dev.error, "the GPU module can't map memory (V3DM$NoImport)");
+        return NULL;
+    }
+    if (!drm_riscos_memory_present(base, size, &missing)) {
+        snprintf(dev.error, sizeof dev.error, "the memory at %08x has no page behind it", (unsigned) missing);
+        return NULL;
+    }
+    a = calloc(1, sizeof *a);
+    if (!a) {
+        snprintf(dev.error, sizeof dev.error, "no memory");
+        return NULL;
+    }
+    /* the picture's memory, read by the GPU only: the CPU neither writes
+       nor reads it (EtnaRender 0.27's no-CPU flags, so no cache work;
+       0.26 takes only READ and WRITE) */
+    uncached = drm_riscos_cpu_uncached(base, size);
+    memset(&up, 0, sizeof up);
+    up.user_ptr = (uintptr_t) base;
+    up.user_size = size;
+    up.flags = ETNA_USERPTR_READ | 0x20000u | 0x40000u | (uncached ? 0x10000u : 0);
+    if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_USERPTR, &up)) {
+        up.flags = ETNA_USERPTR_READ;
+        if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_USERPTR, &up)) {
+            snprintf(dev.error, sizeof dev.error, "EtnaRender wouldn't map the picture's memory (%d)", errno);
+            free(a);
+            return NULL;
+        }
+    }
+    bo = v3dm_etna_bo_hold(dev.screen, up.handle, (uint32_t) size);
+    if (!bo) {                          /* (closed: only for want of memory) */
+        snprintf(dev.error, sizeof dev.error, "no memory");
+        free(a);
+        return NULL;
+    }
+    /* the RGB copy: a buffer of the GPU's, write-combined (the CPU never
+       reads it), rows a multiple of 64 bytes and the height of 4, as
+       Mesa's etnaviv and the resolve engine take linear memory */
+    stride = (width * 4 + 63) & ~63u;
+    memset(&nw, 0, sizeof nw);
+    nw.size = (uint64_t) stride * ((height + 3) & ~3u);
+    nw.flags = ETNA_BO_WC;
+    if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_NEW, &nw)) {
+        snprintf(dev.error, sizeof dev.error, "no GPU memory for the picture's RGB copy (%d)", errno);
+        v3dm_etna_bo_release(bo);
+        free(a);
+        return NULL;
+    }
+    memset(&t, 0, sizeof t);
+    t.target = PIPE_TEXTURE_2D;
+    t.format = PIPE_FORMAT_B8G8R8X8_UNORM;     /* (the 2D core's A8R8G8B8: B, G, R, A bytes) */
+    t.width0 = width;
+    t.height0 = height;
+    t.depth0 = 1;
+    t.array_size = 1;
+    t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR;
+    r = NULL;
+    if (!v3dm_etna_import(dev.screen, nw.handle, (uint32_t) nw.size)) {
+        r = from_handle(&t, nw.handle, stride);
+        v3dm_etna_import_done();        /* (the resource holds it now, or it's closed) */
+    }
+    if (!r) {
+        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the picture's RGB copy");
+        v3dm_etna_bo_release(bo);
+        free(a);
+        return NULL;
+    }
+    a->op = DRM_RISCOS_2D_YUV;
+    a->flags = flags & V3DM_YUV_BT709 ? DRM_RISCOS_2D_F_BT709 : 0;
+    a->src_handle = up.handle;
+    a->src_format = fourcc;
+    a->src_width = width;
+    a->src_height = height;
+    a->y_offset = offsets[0];
+    a->y_stride = pitches[0];
+    a->c_stride = pitches[1];
+    if (fourcc == DRM_FORMAT_YVU420) {  /* (as EGL's dma-buf import: plane 1 is V, plane 2 U) */
+        a->v_offset = offsets[1];
+        a->u_offset = offsets[2];
+    } else {
+        a->u_offset = offsets[1];
+        a->v_offset = fourcc == DRM_FORMAT_NV12 ? 0 : offsets[2];
+    }
+    a->dst_handle = etna_resource_handle(r);
+    a->dst_stride = stride;
+    a->dst_width = width;
+    a->dst_height = height;
+    /* converted once now, so an image the 2D core can't make is refused
+       here rather than drawn black */
+    if (!a->dst_handle || yuv_convert(r, a, uncached ? NULL : bo)) {
+        if (!a->dst_handle)
+            snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv gave no buffer for the RGB copy");
+        pipe_resource_reference(&r, NULL);
+        v3dm_etna_bo_release(bo);
+        free(a);
+        return NULL;
+    }
+    m = image_add(r);
+    if (!m) {
+        v3dm_etna_bo_release(bo);
+        free(a);
+        return NULL;
+    }
+    m->yuv_handle = up.handle;
+    m->yuv_bo = bo;
+    m->yuv_cached = !uncached;
+    m->yuv = a;                         /* (the program can't bind m before it has it; a fence wait in
+                                           between may make the copy right for the CPU once: harmless) */
+    return m;
+}
+
+int v3dm_image_is_yuv(v3dm_image *m)
+{
+    struct v3dm_image *i;
+    int yuv;
+    simple_mtx_lock(&images_lock);
+    for (i = images; i && i != m; i = i->next)
+        ;
+    yuv = i && i->yuv;
+    simple_mtx_unlock(&images_lock);
+    return yuv;
+}
+
+v3dm_image *v3dm_image_create_yuv(void *base, size_t size, unsigned width, unsigned height, unsigned fourcc,
+                                  const unsigned *offsets, const unsigned *pitches, unsigned flags)
+{
+    v3dm_image *m = image_make_yuv(base, size, width, height, fourcc, offsets, pitches, flags);
+    if (dev.trace && m)
+        fprintf(stderr, "v3dm: YUV image %p over %p, %ux%u %.4s, %s\n", (void *) m, base, width, height,
+                (const char *) &fourcc, flags & V3DM_YUV_BT709 ? "BT.709" : "BT.601");
+    else if (dev.trace)
+        fprintf(stderr, "v3dm: no YUV image over %p (%s)\n", base, dev.error);
+    return m;
+}
+
 /* (20.3.5-32) 1 if m's memory was written (by the GPU's resolve, or the
    program, marked changed) since it was last made right for the CPU */
 static unsigned image_needs_sync(const struct v3dm_image *m)
 {
+    if (m->yuv)                         /* (the GPU's own RGB copy: the program never reads it) */
+        return 0;
     return !m->synced || m->synced != v3dm_etna_seqno(m->res);
 }
 
@@ -645,8 +948,7 @@ void v3dm_images_for_cpu(void)
     while (freed) {
         m = freed;
         freed = m->next;
-        pipe_resource_reference(&m->res, NULL);
-        FREE(m);
+        image_free(m);
     }
 }
 
@@ -669,8 +971,7 @@ void v3dm_image_destroy(v3dm_image *m)
     simple_mtx_unlock(&images_lock);
     if (!m)
         return;
-    pipe_resource_reference(&m->res, NULL);
-    FREE(m);
+    image_free(m);
 }
 
 /* (20.3.5-32, interface version 13) the rectangles of m's memory the
@@ -744,13 +1045,21 @@ int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n)
 static bool get_egl_image(struct pipe_frontend_screen *fscreen, void *image, struct st_egl_image *out)
 {
     struct v3dm_image *m;
+    struct drm_riscos_etna_2d yuv;
+    void *yuv_bo = NULL;
+    bool is_yuv = false;
     (void) fscreen;
     simple_mtx_lock(&images_lock);
     for (m = images; m && m != image; m = m->next)
         ;
     if (m) {
-        if (dev.kind == KIND_ETNAVIV)   /* (the program's writes reach the GPU: see image_make_etna) */
+        if (m->yuv) {                   /* (converted below, without the lock: it takes a few ms) */
+            yuv = *m->yuv;
+            yuv_bo = m->yuv_cached ? m->yuv_bo : NULL;     /* (held while out->texture is: m can't go) */
+            is_yuv = true;
+        } else if (dev.kind == KIND_ETNAVIV) {  /* (the program's writes reach the GPU: see image_make_etna) */
             v3dm_etna_sync(m->res, 0, 1);
+        }
         pipe_resource_reference(&out->texture, m->res);
         out->format = m->res->format;
         out->level = 0;
@@ -758,6 +1067,11 @@ static bool get_egl_image(struct pipe_frontend_screen *fscreen, void *image, str
         out->internalformat = 0x1908;   /* GL_RGBA */
     }
     simple_mtx_unlock(&images_lock);
+    /* (20.3.5-32) a YUV image: a bind says the program's memory has a new
+       picture, so the RGB copy is made again from it (if the 2D core
+       refuses now, the last picture stays: V3DM$Trace says why) */
+    if (is_yuv && yuv_convert(out->texture, &yuv, yuv_bo) && dev.trace)
+        fprintf(stderr, "v3dm: YUV image %p: %s\n", image, dev.error);
     return m != NULL;
 }
 
@@ -988,7 +1302,21 @@ int v3dm_init(void)
                         e ? 0u : (unsigned) r.ready_kb);
         }
     }
-    driParseOptionInfo(&dev.options_info, NULL, 0);
+    /* (20.3.5-32) panfrost reads its driconf options as the screen is
+       made (its core masks: pan_compute_core_mask and
+       pan_fragment_core_mask, all cores by default). With none given they
+       read as 0 and it refused the GPU (Raik's RK3399, MesaPanTest-4), so
+       it gets its own, at their defaults, as Mesa's pipe-loader gives
+       them (no drirc is read on RISC OS). The others read none at screen
+       creation and are given none, as before */
+    if (dev.kind == KIND_PANFROST) {
+        driParseOptionInfo(&dev.options_info, panfrost_driconf,
+                           sizeof panfrost_driconf / sizeof panfrost_driconf[0]);
+        driParseConfigFiles(&dev.options, &dev.options_info, 0, name, NULL, NULL, NULL, 0, NULL, 0);
+        dev.options_cache = 1;
+    } else {
+        driParseOptionInfo(&dev.options_info, NULL, 0);
+    }
     memset(&config, 0, sizeof config);
     config.options = &dev.options;
     config.options_info = &dev.options_info;
@@ -997,7 +1325,7 @@ int v3dm_init(void)
         snprintf(dev.error, sizeof dev.error, "Mesa's %s driver refused the GPU module's file", name);
         drm_riscos_close(dev.fd);
         dev.fd = 0;
-        driDestroyOptionInfo(&dev.options_info);
+        v3dm_options_free();
         refused = 1;
         v3dm_say_refused();
         return 0;
@@ -1010,7 +1338,7 @@ int v3dm_init(void)
             drm_riscos_close(dev.fd);
         dev.screen = NULL;
         dev.fd = 0;
-        driDestroyOptionInfo(&dev.options_info);
+        v3dm_options_free();
         return 0;
     }
     dev.fscreen->screen = dev.screen;
@@ -1034,8 +1362,7 @@ void v3dm_shutdown(void)
             images = m->next;
         else
             images_gone = m->next;
-        pipe_resource_reference(&m->res, NULL);
-        FREE(m);
+        image_free(m);
     }
     simple_mtx_unlock(&images_lock);
     etna_fence_finish = NULL;
@@ -1048,7 +1375,7 @@ void v3dm_shutdown(void)
     dev.fscreen = NULL;
     dev.fd = 0;
     dev.present_sync = 0;               /* (a syncobj of the file closed) */
-    driDestroyOptionInfo(&dev.options_info);
+    v3dm_options_free();
 }
 
 const char *v3dm_device_name(void)

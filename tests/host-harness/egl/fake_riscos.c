@@ -982,6 +982,25 @@ void *r3d_image_create(void *pixels, int row_bytes, int width, int height, unsig
     return malloc(4);
 }
 void r3d_image_destroy(void *image) { if (image) { fake_r3d_images--; free(image); } }
+/* (20.3.5-32) YUV images: fake_r3d_yuv the formats the GPU converts now */
+unsigned fake_r3d_yuv;
+unsigned fake_r3d_yuv_fourcc, fake_r3d_yuv_flags, fake_r3d_yuv_offsets[3], fake_r3d_yuv_pitches[3];
+int fake_r3d_yuv_w, fake_r3d_yuv_h;
+unsigned r3d_yuv_formats(void) { return fake_r3d_image ? fake_r3d_yuv : 0; }
+void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
+                           const unsigned *offsets, const unsigned *pitches, unsigned flags)
+{
+    (void) base; (void) size;
+    if (!fake_r3d_image || fake_r3d_fail || (flags & 2)) return NULL;  /* (full range: as the i.MX6) */
+    fake_r3d_yuv_fourcc = fourcc;
+    fake_r3d_yuv_flags = flags;
+    fake_r3d_yuv_w = width;
+    fake_r3d_yuv_h = height;
+    memcpy(fake_r3d_yuv_offsets, offsets, sizeof fake_r3d_yuv_offsets);
+    memcpy(fake_r3d_yuv_pitches, pitches, sizeof fake_r3d_yuv_pitches);
+    fake_r3d_images++;
+    return malloc(4);
+}
 int fake_r3d_damage_n = -1, fake_r3d_damage_r[4];
 void *fake_r3d_damage_image;
 int r3d_image_damage(void *image, const int *rects, int n)

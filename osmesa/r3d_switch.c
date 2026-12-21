@@ -491,6 +491,20 @@ int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns)
     return gpu->fence_wait(fence, timeout_ns);
 }
 
+/* (version 15) YUV images: none before */
+unsigned r3d_yuv_formats(void)
+{
+    return r3d_can_image() && gpu->version >= 15 ? gpu->yuv_formats() : 0;
+}
+
+void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
+                           const unsigned *offsets, const unsigned *pitches, unsigned flags)
+{
+    if (!r3d_can_image() || gpu->version < 15)
+        return NULL;
+    return gpu->image_create_yuv(base, size, width, height, fourcc, offsets, pitches, flags);
+}
+
 /* (version 14) the fence as the GPU module's own number (0: none) */
 unsigned r3d_gpu_fence_number(void *fence)
 {
