@@ -137,6 +137,8 @@ static struct {
     int etna_in_step_off;       /* V3DM$EtnaInStep 0 */
     char etna_layout;           /* V3DM$EtnaInStepLayout: 0 (unset), 't' (tiled), '0' (Mesa's choice) */
     int present_wait;           /* V3DM$PresentWait */
+    int present_late;           /* (20.3.5-32) v3dm_present_late: a present isn't waited for until the next */
+    uint32_t present_pending;   /* the last present not waited for (0: none) */
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
     int gl_swap;                /* with V3DM$GLThread, swaps don't wait for the GL thread (V3DM$GLSwap 0: they do) */
     int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 0: off) */
@@ -195,6 +197,8 @@ static struct pipe_resource *from_handle(const struct pipe_resource *t, uint32_t
 static void present_grid(unsigned *gx, unsigned *gy);
 static unsigned present_max_rects(void);
 static int present_fence_wait(uint32_t fence);
+static int present_pending_wait(void);
+static int present_done(uint32_t fence);
 
 static void close_handle(uint32_t handle)
 {
@@ -932,6 +936,8 @@ int v3dm_present_yuv(v3dm_image *m, const int *rects, unsigned n, unsigned sw, u
     }
     y.rect_count = n;
     y.rects = rects;
+    if (present_pending_wait())
+        return -EIO;
     r = drm_riscos_present_yuv(&y, &fence);
     if (r) {
         if (dev.trace)
@@ -940,7 +946,7 @@ int v3dm_present_yuv(v3dm_image *m, const int *rects, unsigned n, unsigned sw, u
                     r == -ENODEV ? "the GPU can't present YUV now: its 2D setting, or Turbo Graphics" : "refused");
         return r;
     }
-    if (fence && present_fence_wait(fence))
+    if (present_done(fence))
         return -EIO;
     if (dev.trace) {
         static unsigned shown;
@@ -1056,6 +1062,8 @@ void v3dm_images_for_cpu(void)
 void v3dm_image_destroy(v3dm_image *m)
 {
     struct v3dm_image **p;
+    if (m && m->yuv)
+        present_pending_wait();         /* (a late present may still read its memory) */
     simple_mtx_lock(&images_lock);
     for (p = &images; *p && *p != m; p = &(*p)->next)
         ;
@@ -2295,6 +2303,41 @@ static int present_fence_wait(uint32_t fence)
     return r ? -EIO : 0;
 }
 
+/* (20.3.5-32) the present before, made with v3dm_present_late on and not
+   waited for then, waited for now: before the next present (one at most
+   in flight, in order), and before anything it reads goes */
+static int present_pending_wait(void)
+{
+    uint32_t f = dev.present_pending;
+    dev.present_pending = 0;
+    return f ? present_fence_wait(f) : 0;
+}
+
+/* a present's fence: waited for now, or (late) left for the next */
+static int present_done(uint32_t fence)
+{
+    if (!fence)
+        return 0;
+    if (dev.present_late && !dev.present_wait) {
+        dev.present_pending = fence;
+        return 0;
+    }
+    return present_fence_wait(fence);
+}
+
+/* (20.3.5-32, interface version 17) from now on (on 1), etnaviv's presents
+   (a swap's, a YUV image's) return once queued, and each is waited for at
+   the next present instead: the GPU copies while the program makes its
+   next picture. A window or menu opened over the picture in those few ms
+   can have that picture copied over it. Off: waited for before returning
+   (the default) */
+void v3dm_present_late(int on)
+{
+    if (!on && dev.present_late)
+        present_pending_wait();
+    dev.present_late = on != 0;
+}
+
 /* EtnaRender's GPU copies a rectangle only when its place on the screen
    and in the source are in step: dst_x - src_x a multiple of 16 pixels,
    dst_y - src_y of 4 (the resolve engine's blocks); otherwise its CPU
@@ -2386,6 +2429,8 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     unsigned done = 0;
     if (dev.etna_no_present)
         return -ENOTTY;
+    if (present_pending_wait())
+        return -EIO;
     gt_finish(c);
     /* The present's copies are made in a context of their own: the frame
        shown (the one before) was submitted at the last swap, while the
@@ -2485,10 +2530,12 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
                         e, es.flags, p.format, es.stride, es.padded_height);
             return done ? -EIO : -e;
         }
-        /* stored before the caller lets the Wimp draw anything else there */
-        if (present_fence_wait(p.out_sync))
-            return -EIO;
+        /* stored before the caller lets the Wimp draw anything else there
+           (20.3.5-32: unless presents are late: the last waited for at
+           the next present) */
         done += k;
+        if (done < n ? present_fence_wait(p.out_sync) : present_done(p.out_sync))
+            return -EIO;
     }
     if (c->unflushed) {
         /* the newest frame's jobs, after the present of the one before */
@@ -3199,6 +3246,7 @@ void v3dm_destroy(v3dm_context *c)
 {
     if (!c)
         return;
+    present_pending_wait();             /* (a late present may still read its frame) */
     gt_finish(c);
     drop_targets(c);                    /* the caller may free its memory after this */
     /* (st_destroy_context binds c while it works and then binds again

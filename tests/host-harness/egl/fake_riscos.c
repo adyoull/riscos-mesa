@@ -988,6 +988,8 @@ unsigned fake_r3d_yuv_fourcc, fake_r3d_yuv_flags, fake_r3d_yuv_offsets[3], fake_
 int fake_r3d_yuv_w, fake_r3d_yuv_h;
 unsigned r3d_yuv_formats(void) { return fake_r3d_image ? fake_r3d_yuv : 0; }
 int fake_r3d_yuv_presents, fake_r3d_yuv_present_fail, fake_r3d_yuv_sw, fake_r3d_yuv_sh;
+int fake_r3d_present_late = -1;
+void r3d_present_late(int on) { fake_r3d_present_late = on; }
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh)
 {
     (void) image; (void) rects;

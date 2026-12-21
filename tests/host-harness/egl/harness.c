@@ -929,6 +929,22 @@ static void test_risc3d(void)
                               "image_memory_yuv: eglPresentImageRISCOS on a window surface: presented by the GPU "
                               "(%d presents, shown at %dx%d, error %x)", fake_r3d_yuv_presents - before_p,
                               fake_r3d_yuv_sw, fake_r3d_yuv_sh, shown ? 0x3000 : eglGetError());
+                        {
+                            extern int fake_r3d_present_late;
+                            EGLint late = -1;
+                            CHECK(fake_r3d_present_late == 0 && eglQuerySurface(dpy, ws, EGL_PRESENT_LATE_RISCOS, &late) &&
+                                  late == EGL_FALSE, "present late: off by default (the GPU library told %d)",
+                                  fake_r3d_present_late);
+                            CHECK(!eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, 7) &&
+                                  eglGetError() == EGL_BAD_PARAMETER, "present late: not a boolean: EGL_BAD_PARAMETER");
+                            CHECK(eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_TRUE) &&
+                                  eglQuerySurface(dpy, ws, EGL_PRESENT_LATE_RISCOS, &late) && late == EGL_TRUE &&
+                                  present_image(dpy, ws, y2) && fake_r3d_present_late == 1,
+                                  "present late: EGL_TRUE, and the GPU library told at the present");
+                            eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_FALSE);
+                            CHECK(present_image(dpy, ws, y2) && fake_r3d_present_late == 0,
+                                  "present late: EGL_FALSE again, and the GPU library told");
+                        }
                         fake_r3d_yuv_present_fail = 1;
                         CHECK(!present_image(dpy, ws, y2) && eglGetError() == EGL_BAD_MATCH,
                               "image_memory_yuv: refused by the GPU: EGL_BAD_MATCH (draw it with GL)");

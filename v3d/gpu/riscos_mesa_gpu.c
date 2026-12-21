@@ -240,7 +240,7 @@ static const struct riscos_mesa_gpu gpu = {
     present_scaled, end_frame, end_frame_shown, swap_end, overlay,
     fence_create, fence_wait, fence_destroy,
     presenter_create, presenter_destroy, present_pixels, image_damage, fence_number,
-    yuv_formats, image_create_yuv, present_yuv,
+    yuv_formats, image_create_yuv, present_yuv, v3dm_present_late,
 };
 
 __attribute__((visibility("default")))

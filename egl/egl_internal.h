@@ -223,6 +223,7 @@ unsigned r3d_yuv_formats(void);
 void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsigned fourcc,
                            const unsigned *offsets, const unsigned *pitches, unsigned flags);
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh);
+void r3d_present_late(int on);
 const char *r3d_error(void);
 
 #include "r3d_hud.h"         /* RISC3D's stats panel (risc3d/lib) */
@@ -292,6 +293,7 @@ typedef struct egl_surface {
     void *yuv_gpu;              /* (20.3.5-32) eglPresentImageRISCOS: the YUV image (the GPU library's) shown
                                    as the surface's picture, presented straight onto the screen; NULL: none */
     int yuv_failed;             /* its last present's -errno (0: shown) */
+    int present_late;           /* (20.3.5-32) EGL_PRESENT_LATE_RISCOS: its presents waited for at the next one */
     int r3d_pres_sprite;        /* also read back into its sprite at each swap: the program
                                    replots it from a thread its context isn't current in (20.3.5-30) */
     /* pbuffer */

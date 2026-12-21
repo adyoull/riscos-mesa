@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 16
+#define RISCOS_MESA_GPU_VERSION 17
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -175,6 +175,12 @@ struct riscos_mesa_gpu {
        the screen; src x, y in the scaled picture), done when it returns.
        0, or -errno (ENOTTY/ENODEV: not offered here or now) */
     int (*present_yuv)(void *image, const int *rects, int n, int sw, int sh);
+    /* (version 17) on 1: from now on the presents (present, present_scaled,
+       present_yuv) return once queued, each waited for at the next present
+       instead (i.MX6; elsewhere nothing changes). A present_yuv image's
+       memory may then be read until the next present returns. 0: waited
+       for before returning (the default) */
+    void (*present_late)(int on);
 };
 
 /* the library's one exported name */

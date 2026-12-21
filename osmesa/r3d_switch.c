@@ -505,6 +505,15 @@ void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsig
     return gpu->image_create_yuv(base, size, width, height, fourcc, offsets, pitches, flags);
 }
 
+/* (version 17) presents waited for at the next one instead (1), or before
+   returning (0) */
+void r3d_present_late(int on)
+{
+    decide();
+    if (gpu && gpu->version >= 17)
+        gpu->present_late(on);
+}
+
 /* (version 16) a YUV image's picture presented onto the screen */
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh)
 {

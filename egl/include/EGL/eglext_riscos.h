@@ -135,6 +135,20 @@ extern "C" {
    the vsync rather than after it (SDL's driver does). */
 #define EGL_SWAP_WAIT_US_RISCOS         0x3FFE
 
+/* eglSurfaceAttrib and eglQuerySurface (riscos-mesa 20.3.5-32): EGL_TRUE
+   lets the GPU's presents of this window surface (its swaps, and
+   eglPresentImageRISCOS) return once queued: each is waited for at the
+   next present instead, so the GPU copies while the program makes its
+   next picture (on the i.MX6; elsewhere nothing changes). The cost: a
+   window or menu opened over the picture in those few milliseconds can
+   have that picture copied over it, until the next redraw. With
+   eglPresentImageRISCOS the image's memory may then be read until the
+   next present of the surface returns (or eglDestroyImageKHR), so a
+   decoder's buffer is given back one picture later. EGL_FALSE (the
+   default; *Set EGL$PresentLate 1 makes EGL_TRUE every surface's
+   default): waited for before returning. */
+#define EGL_PRESENT_LATE_RISCOS         0x3FEF
+
 
 /* ModeFlags colour order bits reported as EGL_NATIVE_VISUAL_ID */
 #define EGL_RISCOS_VISUAL_TBGR          0x0000

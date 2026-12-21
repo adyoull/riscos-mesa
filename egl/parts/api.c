@@ -494,6 +494,9 @@ static EGLBoolean query_surface(EGLDisplay dpy, EGLSurface surface, EGLint attri
         } else
             *value = -1;
         break;
+    case EGL_PRESENT_LATE_RISCOS:
+        *value = r3dw_present_late(s) ? EGL_TRUE : EGL_FALSE;
+        break;
     case EGL_PRESENT_RISCOS:
         /* shown by the GPU's present (RISC3D's driver: V3DRender, EtnaRender), not plotted or overlaid */
         *value = s->kind == SURF_WINDOW && s->r3d_pres && !s->ovl_shown ? EGL_TRUE : EGL_FALSE;
@@ -607,6 +610,12 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surfac
         }
         break;
     case EGL_MIPMAP_LEVEL:
+        break;
+    case EGL_PRESENT_LATE_RISCOS:
+        /* (20.3.5-32) its presents waited for at the next one, at any time */
+        if (value != EGL_TRUE && value != EGL_FALSE)
+            return fail(EGL_BAD_PARAMETER);
+        s->present_late = value == EGL_TRUE ? 1 : -1;
         break;
     case EGL_OVERLAY_RISCOS:
         /* a program's "hardware acceleration" setting, at any time */

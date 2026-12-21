@@ -60,6 +60,8 @@ void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsig
    rectangles (6 ints each, as r3d_gpu_present's), scaled to sw x sh
    (0: its own size). 0, or -errno (ENOTTY/ENODEV: not offered) */
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh);
+/* (version 17) presents waited for at the next present (on 1) or before returning */
+void r3d_present_late(int on);
 
 /* With the GPU library (version 5) and V3DRender 0.31: the current
    context draws into a frame of its own in the GPU's tiles (r3d_draw_tiled

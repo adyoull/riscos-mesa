@@ -576,10 +576,26 @@ static int r3dw_lock_present_wanted(egl_surface *s, const screen_info *scr)
     return r == 0;
 }
 
+/* (20.3.5-32) EGL_PRESENT_LATE_RISCOS for s: the program's (1 on, -1 off),
+   else EGL$PresentLate (read once) */
+static int r3dw_present_late(const egl_surface *s)
+{
+    static int var = -1;
+    if (s->present_late)
+        return s->present_late > 0;
+    if (var < 0) {
+        const char *v = getenv("EGL$PresentLate");
+        var = v && (v[0] == '1' || v[0] == 'y' || v[0] == 'Y' || ((v[0] == 'o' || v[0] == 'O') &&
+                                                                   (v[1] == 'n' || v[1] == 'N')));
+    }
+    return var;
+}
+
 /* n rectangles (6 ints each) of s presented: its GL frame, or its picture */
 static int r3dw_present_rects(egl_surface *s, const int *px, int n, int shown_w, int shown_h)
 {
     int r;
+    r3d_present_late(r3dw_present_late(s));
     if (s->yuv_gpu)                     /* (20.3.5-32) eglPresentImageRISCOS's picture, filling the surface */
         return r3d_present_yuv(s->yuv_gpu, px, n, shown_w ? shown_w : s->w, shown_h ? shown_h : s->h);
     if (!s->r3d_lpres)

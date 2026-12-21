@@ -16,8 +16,10 @@
  * found; presented into each window (the small one scaled); the screen's
  * pixels there red on the left and green on the right; a new picture in
  * the same memory presented (green then red); refused for a non-YUV
- * image. Times: pictures presented a second at swap interval 0 and 1, and
- * the same picture drawn with GL (bound, a quad, eglSwapBuffers).
+ * image. Times: the picture presented, and drawn with GL (bound, a quad,
+ * eglSwapBuffers), at swap interval 0, each with presents waited for at
+ * once and late (EGL_PRESENT_LATE_RISCOS), with and without 8 ms of other
+ * work a picture; presented at swap interval 1.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
@@ -308,28 +310,9 @@ int main(int argc, char **argv)
         check_halves(win, W, H, 0, "a new picture in the same memory");
     poll_some(4);
 
-    /* times: swap interval 0, then 1 */
-    eglSwapInterval(dpy, 0);
-    t0 = hr_seconds();
-    for (i = 0, ok = 1; i < n && ok; i++) {
-        ok = present_image(dpy, ws, img);
-        poll_some(1);
-    }
-    t0 = hr_seconds() - t0;
-    fprintf(out, "      presented, swap interval 0: %d pictures, %.1f ms each (%.1f a second)\n", i,
-            t0 * 1000 / (i ? i : 1), i && t0 > 0 ? i / t0 : 0);
-    CHECK(ok, "every picture presented");
-    eglSwapInterval(dpy, 1);
-    t0 = hr_seconds();
-    for (i = 0, ok = 1; i < n && ok; i++) {
-        ok = present_image(dpy, ws, img);
-        poll_some(1);
-    }
-    t0 = hr_seconds() - t0;
-    fprintf(out, "      presented, swap interval 1: %d pictures, %.1f ms each (%.1f a second)\n", i,
-            t0 * 1000 / (i ? i : 1), i && t0 > 0 ? i / t0 : 0);
-
-    /* the same picture drawn with GL: bound, a quad, swapped */
+    /* times: presented and drawn with GL, presents waited for at once and
+       late (EGL_PRESENT_LATE_RISCOS), with no other work and with 8 ms of
+       the processor's a picture between them (a decoder's share) */
     prog = external_program();
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
@@ -340,19 +323,59 @@ int main(int argc, char **argv)
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
     glEnableVertexAttribArray(0);
     glViewport(0, 0, W, H);
-    eglSwapInterval(dpy, 0);
     i420_fill(pic, red, green);
-    t0 = hr_seconds();
-    for (i = 0; i < n; i++) {
+    {
+        int gl, late, work, all = 1;
+        for (gl = 0; gl < 2; gl++)
+            for (work = 0; work <= 8; work += 8)
+                for (late = 0; late < 2; late++) {
+                    eglSwapInterval(dpy, 0);
+                    eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, late ? EGL_TRUE : EGL_FALSE);
+                    t0 = hr_seconds();
+                    for (i = 0, ok = 1; i < n && ok; i++) {
+                        if (work) {             /* the processor busy, as decoding the next picture */
+                            double w0 = hr_seconds();
+                            while (hr_seconds() - w0 < work / 1000.0)
+                                ;
+                        }
+                        if (gl) {
+                            image_texture(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES) img);
+                            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                            ok = eglSwapBuffers(dpy, ws);
+                        } else {
+                            ok = present_image(dpy, ws, img);
+                        }
+                        poll_some(1);
+                    }
+                    t0 = hr_seconds() - t0;
+                    all &= ok;
+                    fprintf(out, "      %s, %s, %d ms of other work a picture: %.1f ms each (%.1f a second)\n",
+                            gl ? "drawn with GL and swapped" : "presented",
+                            late ? "late (waited for at the next)" : "waited for at once", work,
+                            t0 * 1000 / (i ? i : 1), i && t0 > 0 ? i / t0 : 0);
+                }
+        CHECK(all, "every picture presented or swapped");
+        eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_FALSE);
+        eglSwapInterval(dpy, 1);
+        t0 = hr_seconds();
+        for (i = 0, ok = 1; i < n && ok; i++) {
+            ok = present_image(dpy, ws, img);
+            poll_some(1);
+        }
+        t0 = hr_seconds() - t0;
+        fprintf(out, "      presented, swap interval 1: %d pictures, %.1f ms each (%.1f a second)\n", i,
+                t0 * 1000 / (i ? i : 1), i && t0 > 0 ? i / t0 : 0);
+        /* late, then shown: the screen right once the next present waited for it */
+        eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_TRUE);
+        present_image(dpy, ws, img);
+        present_image(dpy, ws, img);
+        check_halves(win, W, H, 1, "presented late");
+        eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_FALSE);
         image_texture(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES) img);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         eglSwapBuffers(dpy, ws);
-        poll_some(1);
+        check_halves(win, W, H, 1, "drawn with GL");
     }
-    t0 = hr_seconds() - t0;
-    fprintf(out, "      drawn with GL and swapped, swap interval 0: %d pictures, %.1f ms each (%.1f a second)\n", n,
-            t0 * 1000 / (n ? n : 1), n && t0 > 0 ? n / t0 : 0);
-    check_halves(win, W, H, 1, "drawn with GL");
     CHECK(glGetError() == GL_NO_ERROR, "no GL errors");
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

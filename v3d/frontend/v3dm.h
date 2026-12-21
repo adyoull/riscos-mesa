@@ -131,6 +131,7 @@ v3dm_image *v3dm_image_create_yuv(void *base, size_t size, unsigned width, unsig
 unsigned v3dm_yuv_formats(void);
 int v3dm_image_is_yuv(v3dm_image *m);
 int v3dm_present_yuv(v3dm_image *m, const int *rects, unsigned n, unsigned sw, unsigned sh);
+void v3dm_present_late(int on);
 void v3dm_image_destroy(v3dm_image *m);
 int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n);
 unsigned v3dm_fence_number(void *fence);
