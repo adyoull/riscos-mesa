@@ -28,6 +28,7 @@
 #include <string.h>
 #include <kernel.h>
 #include <swis.h>
+#define EGL_EGLEXT_PROTOTYPES 1
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <EGL/eglext_riscos.h>
@@ -102,7 +103,9 @@ static int open_window(int x, int y, int w, int h)
     wb[9] = 3 | (1 << 8) | (12 << 16);
     wb[10] = 0; wb[11] = -(h << yeig); wb[12] = w << xeig; wb[13] = 0;
     wb[14] = 0x07000019;                /* title: text, centred */
-    memcpy(&wb[19], "yuvpresent", 11);
+    wb[16] = 1;                         /* the Wimp's sprite area (0 isn't one) */
+    memcpy(&wb[18], "yuvpresent", 11);  /* (the title's 12 bytes at 72; the number of icons at 84: 0) */
+    wb[21] = 0;
     r.r[1] = (int) wb;
     if (_kernel_swi(Wimp_CreateWindow, &r, &r) != NULL)
         return 0;
