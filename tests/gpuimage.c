@@ -360,6 +360,102 @@ static void damage_check(int frames, GLint *dummy, const GLfloat *quad)
     free(mem);
 }
 
+/* (20.3.5-32) a browser's tile update by the GPU: each changed region
+   uploaded whole into a new texture, made a framebuffer's colour
+   attachment, and glCopyTexSubImage2D'd into the tile texture, which is
+   being drawn with meanwhile (a 256x256 tile, 64x48 regions at offsets
+   that aren't multiples of the GPU's 16x4 grid, in RGBA and in BGRA).
+   Hung the GL thread on the i.MX6 in a browser; here it's done
+   `rounds' times, the tile drawn into an image after each, and the last
+   region's colour looked for in the memory. */
+#ifndef GL_BGRA_EXT
+#define GL_BGRA_EXT 0x80E1
+#endif
+static void copytex_check(int rounds, GLuint prog, const GLfloat *quad)
+{
+    const int w = 256, h = 256, rb = w * 4, rw = 64, rh = 48;
+    unsigned char *mem = pages((size_t) rb * h), *pix = malloc((size_t) w * h * 4), *reg = malloc((size_t) rw * rh * 4);
+    EGLImageKHR img;
+    GLuint rbo, fbo, tile, rt, rf;
+    GLint prev = 0;
+    int i, j, ok = 1, bgra, done = 0, x = 0, y = 0;
+    unsigned got = 0, want = 0;
+    double t0;
+    if (!mem || !pix || !reg)
+        return;
+    img = image(mem, w, h, rb, FOURCC_AB24);
+    if (img == EGL_NO_IMAGE_KHR) {
+        CHECK(0, "copytex: an image to draw into");
+        return;
+    }
+    fbo = framebuffer(img, &rbo);
+    memset(pix, 0x40, (size_t) w * h * 4);
+    glGenTextures(1, &tile);
+    glBindTexture(GL_TEXTURE_2D, tile);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pix);
+    glUseProgram(prog);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glEnableVertexAttribArray(0);
+    t0 = now();
+    for (i = 0; i < rounds; i++) {
+        unsigned char c = (unsigned char) (0x50 + (i * 37) % 160);
+        bgra = i & 1;
+        x = (i * 13) % (w - rw);
+        y = (i * 7) % (h - rh);
+        for (j = 0; j < rw * rh * 4; j++)
+            reg[j] = c;
+        /* 1: the region, uploaded whole into a new texture */
+        glGenTextures(1, &rt);
+        glBindTexture(GL_TEXTURE_2D, rt);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, bgra ? GL_BGRA_EXT : GL_RGBA, rw, rh, 0, bgra ? GL_BGRA_EXT : GL_RGBA,
+                     GL_UNSIGNED_BYTE, reg);
+        /* 2: a framebuffer on it */
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+        glGenFramebuffers(1, &rf);
+        glBindFramebuffer(GL_FRAMEBUFFER, rf);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            ok = 0;
+        /* 3: copied into the tile */
+        glBindTexture(GL_TEXTURE_2D, tile);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x, y, 0, 0, rw, rh);
+        /* 4: put back, let go */
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prev);
+        glDeleteFramebuffers(1, &rf);
+        glDeleteTextures(1, &rt);
+        /* the tile drawn, as the compositor does, into the image */
+        glViewport(0, 0, w, h);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if (i % 10 == 9 || i == rounds - 1)
+            glFinish();
+        want = (unsigned) c << 24 | c << 16 | c << 8 | c;
+        done = i + 1;
+    }
+    got = at(mem, rb, x + rw / 2, y + rh / 2);
+    fprintf(out, "      copytex: %d regions copied into the tile by the GPU in %.2f s\n", done, now() - t0);
+    CHECK(ok, "copytex: the region's framebuffer complete every time");
+    if (drawn)
+        CHECK(got == want && at(mem, rb, 1, 1) != want,
+              "copytex: the last region in the tile, drawn into memory (%08x, wanted %08x)", got, want);
+    CHECK(glGetError() == GL_NO_ERROR, "copytex: no GL errors");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rbo);
+    glDeleteTextures(1, &tile);
+    destroy_image(dpy, img);
+    free(mem);
+    free(pix);
+    free(reg);
+}
+
 int main(int argc, char **argv)
 {
     static const EGLint cfg_attrs[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
@@ -553,6 +649,8 @@ int main(int argc, char **argv)
     /* (20.3.5-32) a texture re-specified at a smaller size */
     respecify(GL_LUMINANCE, "luminance texture", prog, quad);
     respecify(GL_RGBA, "RGBA texture", prog, quad);
+    /* (20.3.5-32) a browser's tile updates by glCopyTexSubImage2D */
+    copytex_check(getenv("GPUImage$CopyRounds") ? atoi(getenv("GPUImage$CopyRounds")) : 200, prog, quad);
     /* (20.3.5-32) eglImageDamageRISCOS */
     damage_check(frames < 30 ? frames : 30, NULL, quad);
 
