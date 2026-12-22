@@ -50,6 +50,7 @@ static void (*r3dw_glFinish)(void);
 static void (*r3dw_glTexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum,
                                  const void *);
 static void (*r3dw_glPixelStorei)(GLenum, GLint);
+static void (*r3dw_glGetIntegerv)(GLenum, GLint *);
 
 static void (*r3dw_find(const char *name))(void)
 {
@@ -116,6 +117,21 @@ static void APIENTRY r3dw_finish(void)
     r3dw_copy_back();
 }
 
+/* w x h pixels with no gaps to the bound texture, the program's own
+   GL_UNPACK_ALIGNMENT put back after (20.3.5-33) */
+static void r3dw_image_upload(int w, int h, const void *rgba)
+{
+    GLint was = 4;
+    if (r3dw_glPixelStorei && r3dw_glGetIntegerv) {
+        r3dw_glGetIntegerv(GL_UNPACK_ALIGNMENT, &was);
+        if (was == 8)                   /* (1, 2 and 4 all fit whole words) */
+            r3dw_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
+    r3dw_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (was == 8)
+        r3dw_glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+}
+
 /* GL_OES_EGL_image on a RISC3D context: an image over the program's
    memory (EGL_RISCOS_image_memory) is the GPU library's own, used in
    place; a sprite's pixels are copied now */
@@ -142,17 +158,12 @@ static void APIENTRY r3dw_image_target(GLenum target, void *image)
                 rgba[(size_t) y * m.width + x] = (p & 0xFF00FF00u) | ((p & 0xFF) << 16) | ((p >> 16) & 0xFF);
             }
         }
-        if (r3dw_glPixelStorei)
-            r3dw_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        r3dw_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m.width, m.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        r3dw_image_upload(m.width, m.height, rgba);
         free(rgba);
     } else {
         /* rows a multiple of 4 bytes: one image, rows m.row_bytes apart */
-        if (r3dw_glPixelStorei && m.row_bytes == m.width * 4)
-            r3dw_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         if (m.row_bytes == m.width * 4) {
-            r3dw_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m.width, m.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                              m.pixels);
+            r3dw_image_upload(m.width, m.height, m.pixels);
         } else {
             unsigned int *rgba = (unsigned int *) malloc((size_t) m.width * m.height * 4);
             int y;
@@ -161,8 +172,7 @@ static void APIENTRY r3dw_image_target(GLenum target, void *image)
             for (y = 0; y < m.height; y++)
                 memcpy(rgba + (size_t) y * m.width, (const char *) m.pixels + (size_t) y * m.row_bytes,
                        (size_t) m.width * 4);
-            r3dw_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m.width, m.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                              rgba);
+            r3dw_image_upload(m.width, m.height, rgba);
             free(rgba);
         }
     }
@@ -241,6 +251,7 @@ static void *r3dw_dispatch(void)
     r3dw_glTexImage2D = (void (*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum,
                                   const void *)) r3dw_find("glTexImage2D");
     r3dw_glPixelStorei = (void (*)(GLenum, GLint)) r3dw_find("glPixelStorei");
+    r3dw_glGetIntegerv = (void (*)(GLenum, GLint *)) r3dw_find("glGetIntegerv");
     r3dw_glGetString = (const GLubyte *(*)(GLenum)) r3dw_find("glGetString");
     fns = r3d_functions();
     for (n = 0; fns[n].name; n++)
@@ -415,6 +426,49 @@ static int r3dw_es3(void)
 /* it's presented too; with an older library it's plotted as before.  */
 
 static void r3dw_place(egl_surface *s);
+
+/* (20.3.5-33) A presented surface's last frame is in its context's GPU
+   buffers. When that context isn't current in any thread (the thread went
+   on to another window's context, or released it), it is made current here
+   for a moment, so that a redraw can still have the frame (it was black).
+   1: done, and r3dw_borrow_end must follow. The surface's frame isn't read
+   back when its context is let go instead, as programs that change context
+   or release it every frame would pay for that every frame. */
+static int r3dw_borrow(const egl_surface *s)
+{
+    const egl_context *by = s->r3d_by;
+    if (!by || by->thread || !by->r3d || s->swaps <= 0)
+        return 0;
+    r3d_make_current(by->r3d);
+    return 1;
+}
+
+static void r3dw_borrow_end(void)
+{
+    const egl_context *c = thr()->active;
+    r3d_make_current(c && c->r3d ? c->r3d : NULL);
+}
+
+/* c (current nowhere, or here) is about to draw another surface than
+   before (keep: the new one, NULL for none), or to be destroyed: the last
+   frame of a presented surface it drew goes into that one's sprite. The
+   caller makes the right context current after. 1 if one was kept. */
+static int r3dw_keep_frames(egl_display *d, egl_context *c, const egl_surface *keep)
+{
+    egl_surface *s;
+    int kept = 0;
+    for (s = d->surfaces; s; s = s->next) {
+        if (s == keep || s->r3d_by != c)
+            continue;
+        if (s->r3d_pres && !s->r3d_lpres && s->swaps > 0) {
+            r3d_make_current(c->r3d);
+            r3dw_frame_into(s, 0);
+            kept = 1;
+        }
+        s->r3d_by = NULL;
+    }
+    return kept;
+}
 
 /* one key for a screen mode, as far as the present cares (never 0) */
 static int r3dw_mode_key(const screen_info *scr)
@@ -628,6 +682,8 @@ static int r3dw_present_rects(egl_surface *s, const int *px, int n, int shown_w,
     return r;
 }
 
+static void r3dw_replot_elsewhere(egl_display *d, egl_surface *s);
+
 /* the rectangles collected: copied by the GPU, or (refused, or the
    surface's context isn't current here) its frame plotted there */
 static void r3dw_present_collected(egl_display *d)
@@ -635,7 +691,7 @@ static void r3dw_present_collected(egl_display *d)
     egl_context *c = thr()->active;
     egl_surface *s = r3dw_pres.s;
     os_rect all;
-    int n = r3dw_pres.n, i, r, was, block[11];
+    int n = r3dw_pres.n, i, r, was, borrowed = 0, block[11];
     _kernel_swi_regs regs;
 
     if (!n)
@@ -655,9 +711,16 @@ static void r3dw_present_collected(egl_display *d)
         }
         s->yuv_gpu = NULL;              /* (a redraw, nobody to tell: the surface's own frame instead) */
     }
-    r = !s->r3d_pres ? -ENOENT : s->r3d_lpres || (c && c->r3d && c->draw == s)
+    if (s->r3d_pres && !s->r3d_lpres && !(c && c->r3d && c->draw == s)) {
+        borrowed = r3dw_borrow(s);
+        if (!borrowed)
+            r3dw_replot_elsewhere(d, s);    /* (current in another thread: read back at its swaps from now on) */
+    }
+    r = !s->r3d_pres ? -ENOENT : s->r3d_lpres || borrowed || (c && c->r3d && c->draw == s)
         ? r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h) : -ENOENT;
     if (r == 0) {
+        if (borrowed)
+            r3dw_borrow_end();
         est.gpu_shown++;
         /* (EGL$OverlayStatus said "plotted" for such windows, which was
            out of date: 0 A.D.) */
@@ -679,6 +742,8 @@ static void r3dw_present_collected(egl_display *d)
        plot_loop does it */
     if (r != -ENOENT && !s->r3d_lpres)
         r3dw_frame_into(s, 0);
+    if (borrowed)
+        r3dw_borrow_end();
     all = r3dw_pres.os[0];
     for (i = 1; i < n; i++) {
         if (r3dw_pres.os[i].x0 < all.x0) all.x0 = r3dw_pres.os[i].x0;
@@ -728,10 +793,11 @@ static void r3dw_replot_elsewhere(egl_display *d, egl_surface *s)
 static int r3dw_present_now(egl_surface *s, const int *block, const screen_info *scr, os_rect clip)
 {
     egl_context *c = thr()->active;
-    int n, r;
+    int n, r, away, borrowed = 0;
     if (!s->r3d_pres && !s->yuv_gpu)
         return 0;
-    if (!s->yuv_gpu && !s->r3d_lpres && (!c || !c->r3d || c->draw != s))
+    away = !s->yuv_gpu && !s->r3d_lpres && (!c || !c->r3d || c->draw != s);
+    if (away && (!s->r3d_by || s->r3d_by->thread || s->swaps <= 0))
         return 0;                       /* (the sprite is plotted as it is) */
     if (s->fixed) {
         os_rect f = fixed_rect(s, block, scr);
@@ -749,8 +815,12 @@ static int r3dw_present_now(egl_surface *s, const int *block, const screen_info 
     r3dw_pres.n = 0;
     if (!n)
         return 1;
+    if (away)
+        borrowed = r3dw_borrow(s);
     r = r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h);
     if (r == 0) {
+        if (borrowed)
+            r3dw_borrow_end();
         est.gpu_shown++;
         return 1;
     }
@@ -766,6 +836,8 @@ static int r3dw_present_now(egl_surface *s, const int *block, const screen_info 
     }
     if (!s->r3d_lpres)
         r3dw_frame_into(s, 0);
+    if (borrowed)
+        r3dw_borrow_end();
     return 0;
 }
 
@@ -879,6 +951,8 @@ static int r3dw_activate(egl_context *c)
        drew into the old surface's memory, which the GPU library then
        mapped at the new height (past the old memory's end) */
     r3dw_place(s);
+    if (s)
+        s->r3d_by = c;
     r3d_surface(s ? s->w : 1, s ? s->h : 1);
     return 1;
 }
@@ -1044,6 +1118,13 @@ static void r3dw_surface_gone(egl_surface *s)
 static void r3dw_context_gone(egl_display *d, struct r3d_context *r)
 {
     egl_surface *s;
+    for (s = d->surfaces; s; s = s->next)
+        if (s->r3d_by && s->r3d_by->r3d == r) {
+            /* (20.3.5-33) windows it presented stay as they are */
+            if (r3dw_keep_frames(d, s->r3d_by, NULL))
+                r3dw_borrow_end();
+            break;
+        }
     for (s = d->surfaces; s; s = s->next)
         if (s->r3d_ovl_ctx == r) {
             s->r3d_ovl = R3O_OFF;       /* r3d_destroy takes the plane away */

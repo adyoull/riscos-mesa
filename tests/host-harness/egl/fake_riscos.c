@@ -884,6 +884,8 @@ int fake_r3d_overlay_ok, fake_r3d_overlays;
 int fake_gpu_fence_done = 1, fake_gpu_fences, fake_gpu_fence_waits, fake_gpu_fences_destroyed;
 unsigned long long fake_gpu_fence_last_timeout;
 static int fake_gpu_fence_token;
+volatile int fake_fence_in_wait, fake_fence_freed_in_use, fake_fence_hold;
+#include <unistd.h>
 void *r3d_gpu_fence_create(void)
 {
     if (!fake_r3d_on || !fr_cur)
@@ -894,11 +896,16 @@ void *r3d_gpu_fence_create(void)
 int r3d_gpu_fence_wait(void *fence, unsigned long long timeout_ns)
 {
     (void) fence;
+    if (fake_fence_hold) {
+        int me = ++fake_fence_in_wait;
+        while (fake_fence_hold == 1 || (fake_fence_hold == 2 && me == 2)) usleep(1000);
+        fake_fence_in_wait--;
+    }
     fake_gpu_fence_waits++;
     fake_gpu_fence_last_timeout = timeout_ns;
     return fake_gpu_fence_done || timeout_ns == ~0ull;
 }
-void r3d_gpu_fence_destroy(void *fence) { (void) fence; fake_gpu_fences_destroyed++; }
+void r3d_gpu_fence_destroy(void *fence) { (void) fence; if (fake_fence_in_wait > 0) fake_fence_freed_in_use = 1; fake_gpu_fences_destroyed++; }
 unsigned r3d_gpu_fence_number(void *fence) { return fence ? 0x8000002Au : 0; }
 
 /* GPU library 6: a function only Mesa 26 has (GL_EXT_clear_texture's) */

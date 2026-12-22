@@ -776,7 +776,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +792,722 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +792,731 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -1406,7 +1406,8 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +   - SDL_SendWakeupEvent (another thread) sets the RMA pollword;
 +   - the pointer entering our window wakes us. While it is over the window
 +     we also wake every 2 cs, because the Wimp has no pointer-motion events
-+     and SDL needs to sample the mouse to report motion.
++     and SDL needs to sample the mouse to report motion;
++   - while we have the input focus, every 2 or 5 cs, for key releases.
 +   Returns 1 if woken (SDL then pumps and checks its queue), 0 on timeout, or
 +   -1 (SDL falls back to polling) when full screen or not the main thread. */
 +int
@@ -1438,8 +1439,16 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        }
 +    }
 +#endif
-+    if (driverdata->pointer_in) {
-+        until = now + 2;
++    if (driverdata->pointer_in || driverdata->has_caret) {
++        /* 2026 (20.3.5-33): with the input focus too, as the Wimp says
++           nothing of a key let go, or of Shift, Ctrl or Alt alone: those
++           waited for the next event with the pointer outside the window.
++           Every 2 cs while a key is down, else 5. */
++        int i, cs = driverdata->pointer_in ? 2 : 5;
++        for (i = 0; i < RISCOS_MAX_KEYS_PRESSED; i++)
++            if (driverdata->key_pressed[i] != 255)
++                cs = 2;
++        until = now + cs;
 +        if (timeout >= 0 && (int)(deadline - until) < 0)
 +            until = deadline;
 +    } else if (timeout >= 0) {

@@ -94,18 +94,22 @@ static int var_set(const char *name)
 
 static const struct riscos_mesa_gpu *gpu;       /* non-NULL: the GPU library draws */
 
-static void decide(void)
+/* (20.3.5-33: once, and a second thread waits for the answer; it could
+   see it as made before it was, and go the other way) */
+static void decide_once(void)
 {
-    static int decided;
     const struct riscos_mesa_gpu *g;
-    if (decided)
-        return;
-    decided = 1;
     if (!riscos_mesa_gpu || var_set("RISC3D$Disable"))
         return;
     g = riscos_mesa_gpu();
     if (g && g->version >= 1 && g->device())
         gpu = g;
+}
+
+static void decide(void)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, decide_once);
 }
 
 int r3d_in_program(void)
@@ -269,18 +273,26 @@ static int gpu_function_cmp(const void *key, const void *entry)
     return strcmp((const char *) key, ((const struct riscos_mesa_gpu_function *) entry)->name);
 }
 
+static const struct r3d_gl_function *gpu_functions_made;
+static void make_gpu_functions(void);
+
 const struct r3d_gl_function *r3d_functions(void)
 {
-    static struct r3d_gl_function *list;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    decide();
+    if (!gpu)
+        return r3ds_gl_functions;
+    pthread_once(&once, make_gpu_functions);
+    return gpu_functions_made;
+}
+
+static void make_gpu_functions(void)
+{
+    struct r3d_gl_function *list;
     const struct riscos_mesa_gpu_function *f;
     const char **names;
     unsigned int slots = 0, off;
     int n, total;
-    decide();
-    if (!gpu)
-        return r3ds_gl_functions;
-    if (list)
-        return list;
     for (n = 0; gpu->functions[n].name; n++)
         ;
     /* (version 6) room for the GPU library's entry points that aren't in
@@ -290,7 +302,8 @@ const struct r3d_gl_function *r3d_functions(void)
     list = (struct r3d_gl_function *) calloc((size_t) n + slots + 1, sizeof *list);
     if (!list) {
         static const struct r3d_gl_function none[1] = { { NULL, NULL } };
-        return none;
+        gpu_functions_made = none;
+        return;
     }
     for (n = 0, f = gpu->functions; f->name; f++, n++) {
         list[n].name = f->name;
@@ -305,8 +318,8 @@ const struct r3d_gl_function *r3d_functions(void)
     }
     if (!gpu_glFinish || !gpu_glFlush) {        /* can't be: the library has both */
         free(list);
-        list = NULL;
-        return r3ds_gl_functions;
+        gpu_functions_made = r3ds_gl_functions;
+        return;
     }
     /* Its list has only the functions Mesa 26 has entry points for by
        name; extension functions (glActiveStencilFaceEXT, ...) are only
@@ -333,7 +346,7 @@ const struct r3d_gl_function *r3d_functions(void)
         }
     }
     free(names);
-    return list;
+    gpu_functions_made = list;
 }
 
 /* ---- the client's API ---- */

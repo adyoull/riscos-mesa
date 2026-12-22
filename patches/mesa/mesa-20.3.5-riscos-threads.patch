@@ -1,0 +1,396 @@
+Software contexts drawing in several threads at once (20.3.5-33)
+
+- swrast/s_span.c, s_context.h: the state of the depth test done before
+  texturing (riscos-zfirst) was one for the program, so two threads each
+  drawing depth-tested textured triangles took each other's: fragments
+  missing or in the wrong colours. It is the context's now.
+- program/prog_execute.c, ro_jit_arm.c: the shader JIT's code memory and
+  cache had no lock. One thread owns them and runs as before; others take
+  a lock to find or compile a program, and the memory isn't emptied while
+  they run code from it.
+
+Checked by tests/host-harness/mesa/arm/threads.c.
+
+--- a/src/mesa/swrast/s_span.c
++++ b/src/mesa/swrast/s_span.c
+@@ -1680,65 +1680,56 @@
+  * tested in place. Returns GL_FALSE, having done nothing, for any other
+  * span.
+  */
+-static struct {
+-   const SWspan *span;          /* the span it was done for, or NULL */
+-   GLint x, y;                  /* (and where it was) */
+-   GLuint end;
+-   GLuint passed;               /* fragments that passed */
+-   GLbitfield interpMask, arrayMask;   /* the span's before */
+-   GLboolean zwrite;            /* Z still to be written (alpha test) */
+-   struct gl_renderbuffer *rb;  /* the colour buffer */
+-   /* how many fragments of recent fast-route spans failed the alpha or
+-    * depth test, of how many (sums that decay by 1/64 a span): depth
+-    * first only pays when a good share of them are hidden */
+-   GLuint frags, failed;
+-} ro_zf;
++/* The state between the two is the context's (struct ro_zfirst in
++ * s_context.h): it was one for the program, and two threads drawing at
++ * once, each with a context, took each other's (20.3.5-33). */
+ 
+ /* depth first when at least 1/RO_ZF_SHARE of recent fragments failed */
+ #define RO_ZF_SHARE 5
+ 
+ /* a span on the fast route: n fragments, passed passed */
+ static inline void
+-ro_zf_count(GLuint n, GLuint passed)
++ro_zf_count(struct ro_zfirst *zf, GLuint n, GLuint passed)
+ {
+-   ro_zf.frags += n - (ro_zf.frags >> 6);
+-   ro_zf.failed += (n - passed) - (ro_zf.failed >> 6);
++   zf->frags += n - (zf->frags >> 6);
++   zf->failed += (n - passed) - (zf->failed >> 6);
+ }
+ 
+ GLboolean
+ _swrast_ro_ztest_first(struct gl_context *ctx, SWspan *span)
+ {
++   struct ro_zfirst *zf = &SWRAST_CONTEXT(ctx)->ZFirst;
+    struct gl_renderbuffer *rb, *zrb;
+-   ro_zf.span = NULL;
+-   if (ro_zf.failed * RO_ZF_SHARE < ro_zf.frags ||
++   zf->span = NULL;
++   if (zf->failed * RO_ZF_SHARE < zf->frags ||
+        !ro_fast_route(ctx, span, &rb))
+       return GL_FALSE;
+    zrb = ctx->DrawBuffer->Attachment[BUFFER_DEPTH].Renderbuffer;
+    if (!zrb || (zrb->Format != MESA_FORMAT_Z24_UNORM_X8_UINT &&
+                 zrb->Format != MESA_FORMAT_Z_UNORM16))
+       return GL_FALSE;
+-   ro_zf.interpMask = span->interpMask;
+-   ro_zf.arrayMask = span->arrayMask;
++   zf->interpMask = span->interpMask;
++   zf->arrayMask = span->arrayMask;
+    memset(span->array->mask, 1, span->end);
+    span->writeAll = GL_TRUE;
+    span->leftClip = 0;        /* as clip_span, for a span inside */
+    if (!(span->arrayMask & SPAN_Z))
+       _swrast_span_interpolate_z(ctx, span);
+-   ro_zf.zwrite = ctx->Color.AlphaEnabled && ctx->Depth.Mask;
+-   if (ro_zf.zwrite) {
++   zf->zwrite = ctx->Color.AlphaEnabled && ctx->Depth.Mask;
++   if (zf->zwrite) {
+       /* the test without writing (Depth.Mask is all the depth test
+        * functions look at for that) */
+       ctx->Depth.Mask = GL_FALSE;
+-      ro_zf.passed = _swrast_depth_test_span(ctx, span);
++      zf->passed = _swrast_depth_test_span(ctx, span);
+       ctx->Depth.Mask = GL_TRUE;
+    }
+    else
+-      ro_zf.passed = _swrast_depth_test_span(ctx, span);
+-   ro_zf.rb = rb;
+-   ro_zf.span = span;
+-   ro_zf.x = span->x;
+-   ro_zf.y = span->y;
+-   ro_zf.end = span->end;
++      zf->passed = _swrast_depth_test_span(ctx, span);
++   zf->rb = rb;
++   zf->span = span;
++   zf->x = span->x;
++   zf->y = span->y;
++   zf->end = span->end;
+    return GL_TRUE;
+ }
+ 
+@@ -1791,6 +1782,7 @@
+ ro_write_rgba_span_fast(struct gl_context *ctx, SWspan *span)
+ {
+    const SWcontext *swrast = SWRAST_CONTEXT(ctx);
++   struct ro_zfirst *zf = &SWRAST_CONTEXT(ctx)->ZFirst;
+    struct gl_renderbuffer *rb;
+    GLbitfield origInterpMask, origArrayMask;
+    GLbitfield64 origArrayAttribs;
+@@ -1799,12 +1791,12 @@
+    GLuint passed;
+    GLint alpha_ok;
+    int blended = 0;   /* 1 blended, 2 blending skipped (all opaque) */
+-   const GLboolean zfirst = ro_zf.span == span && ro_zf.x == span->x &&
+-                            ro_zf.y == span->y && ro_zf.end == span->end;
++   const GLboolean zfirst = zf->span == span && zf->x == span->x &&
++                            zf->y == span->y && zf->end == span->end;
+ 
+-   ro_zf.span = NULL;
++   zf->span = NULL;
+    if (zfirst)
+-      rb = ro_zf.rb;       /* (checked there) */
++      rb = zf->rb;       /* (checked there) */
+    else if (!ro_fast_route(ctx, span, &rb))
+       return GL_FALSE;
+ 
+@@ -1817,9 +1809,9 @@
+    if (zfirst) {
+       /* mask, Z and depth test done: the alpha test, if any, on the
+        * fragments that passed it, then their Z */
+-      origInterpMask = ro_zf.interpMask;
+-      origArrayMask = ro_zf.arrayMask;
+-      passed = ro_zf.passed;
++      origInterpMask = zf->interpMask;
++      origArrayMask = zf->arrayMask;
++      passed = zf->passed;
+       alpha_ok = 1;
+       if (passed && ctx->Color.AlphaEnabled) {
+          alpha_ok = ro_alpha_test_fast(ctx, span);
+@@ -1828,7 +1820,7 @@
+          else if (alpha_ok != 2)
+             passed = ro_mask_count(span->array->mask, span->end);
+       }
+-      if (passed && ro_zf.zwrite)
++      if (passed && zf->zwrite)
+          ro_zf_write(ctx, span);
+    }
+    else {
+@@ -1868,7 +1860,7 @@
+                       span->writeAll ? NULL : span->array->mask);
+    }
+ 
+-   ro_zf_count(span->end, passed);
++   ro_zf_count(zf, span->end, passed);
+    if (_mesa_ro_stats_state && (_mesa_ro_stats_state > 0 || ro_stats_init())) {
+       const int t = _mesa_ro_stats_tex;
+       ro_stats.fast_spans[t]++;
+--- a/src/mesa/swrast/s_context.h
++++ b/src/mesa/swrast/s_context.h
+@@ -217,6 +217,25 @@
+ 
+ 
+ /**
++ * riscos-mesa: the depth test done before a span's texturing
++ * (_swrast_ro_ztest_first in s_span.c), for the write after it.
++ */
++struct ro_zfirst {
++   const SWspan *span;          /* the span it was done for, or NULL */
++   GLint x, y;                  /* (and where it was) */
++   GLuint end;
++   GLuint passed;               /* fragments that passed */
++   GLbitfield interpMask, arrayMask;   /* the span's before */
++   GLboolean zwrite;            /* Z still to be written (alpha test) */
++   struct gl_renderbuffer *rb;  /* the colour buffer */
++   /* how many fragments of recent fast-route spans failed the alpha or
++    * depth test, of how many (sums that decay by 1/64 a span): depth
++    * first only pays when a good share of them are hidden */
++   GLuint frags, failed;
++};
++
++
++/**
+  * \struct SWcontext
+  * \brief  Per-context state that's private to the software rasterizer module.
+  */
+@@ -338,6 +357,8 @@
+       GLubyte *buf1, *buf2, *buf3, *buf4;
+    } stencil_temp;
+ 
++
++   struct ro_zfirst ZFirst;     /**< riscos-mesa, see above */
+ } SWcontext;
+ 
+ 
+--- a/src/mesa/program/prog_execute.c
++++ b/src/mesa/program/prog_execute.c
+@@ -2309,17 +2309,24 @@
+ #endif /* RO_NEON_BATCH */
+ 
+ #ifdef RO_NEON_BATCH
++#include <pthread.h>
+ #include "ro_jit_arm.c"
+ 
+ /* Point dec->jit at the program's compiled code; GL_FALSE if none */
+ static GLboolean
+-rj_prepare(struct prog_decoded *dec, const struct gl_program *prog)
++rj_prepare(struct prog_decoded *dec, const struct gl_program *prog,
++           GLboolean owner)
+ {
+    struct rj_prog *p;
++   GLboolean busy = GL_FALSE;
+    if (dec->jitChecked && dec->jitGen == rj_gen)
+       return dec->jit != NULL;
+-   p = rj_get(prog);
+-   dec->jitChecked = GL_TRUE;
++   if (owner)
++      pthread_mutex_lock(&rj_lock);     /* (the others hold it already) */
++   p = rj_get(prog, owner && !rj_others, &busy);
++   if (owner)
++      pthread_mutex_unlock(&rj_lock);
++   dec->jitChecked = !busy;     /* no room, and it can't be emptied now: ask again */
+    dec->jitGen = rj_gen;
+    dec->jit = NULL;
+    if (!p || !p->any)
+@@ -2342,6 +2349,54 @@
+    return GL_TRUE;
+ }
+ 
++static void
++rj_owner_ended(void *value)
++{
++   (void) value;
++   pthread_mutex_lock(&rj_lock);
++   rj_owned = GL_FALSE;
++   pthread_mutex_unlock(&rj_lock);
++}
++
++static void
++rj_make_key(void)
++{
++   pthread_key_create(&rj_key, rj_owner_ended);
++}
++
++/* Before a batch: find its code (dec->jit). 0: none, it is interpreted;
++ * 1: go on (the owner); 2: go on, and rj_leave after (another thread) */
++static int
++rj_enter(struct prog_decoded *dec, const struct gl_program *prog)
++{
++   const pthread_t self = pthread_self();
++   GLboolean ok;
++   if (likely(rj_owned && pthread_equal(rj_owner, self)))
++      return rj_prepare(dec, prog, GL_TRUE) ? 1 : 0;
++   pthread_once(&rj_key_once, rj_make_key);
++   pthread_mutex_lock(&rj_lock);
++   if (!rj_owned) {
++      rj_owner = self;
++      rj_owned = GL_TRUE;
++      pthread_setspecific(rj_key, &rj_owner);
++      pthread_mutex_unlock(&rj_lock);
++      return rj_prepare(dec, prog, GL_TRUE) ? 1 : 0;
++   }
++   ok = rj_prepare(dec, prog, GL_FALSE);
++   if (ok)
++      rj_others++;
++   pthread_mutex_unlock(&rj_lock);
++   return ok ? 2 : 0;
++}
++
++static void
++rj_leave(void)
++{
++   pthread_mutex_lock(&rj_lock);
++   rj_others--;
++   pthread_mutex_unlock(&rj_lock);
++}
++
+ /* The JIT's arguments for this batch */
+ static void
+ rj_setup(struct rj_args *ja, const struct prog_decoded *dec,
+@@ -2403,11 +2458,11 @@
+  *          time instead, which handles it as before); otherwise a mask
+  *          of the lanes that executed KIL.
+  */
+-GLint64
+-_mesa_execute_program_batch(struct gl_context *ctx,
+-                            const struct gl_program *program,
+-                            struct gl_program_machine *machine,
+-                            const GLuint *cols, GLuint n)
++static GLint64
++execute_program_batch(struct gl_context *ctx,
++                      const struct gl_program *program,
++                      struct gl_program_machine *machine,
++                      const GLuint *cols, GLuint n, GLboolean use_jit)
+ {
+    const struct prog_decoded *dec = machine->Decoded;
+    const GLuint numInst = program->arb.NumInstructions;
+@@ -2454,7 +2509,7 @@
+    struct rj_args ja;
+    struct rj_group jg[PB_LANES / 4] __attribute__((aligned(16)));
+    GLboolean jready = GL_FALSE;
+-   if (rj_enabled() && rj_prepare(machine->Decoded, program))
++   if (use_jit)
+       jp = dec->jit;
+    /* NEON for groups of four lanes, while every lane is active */
+    const GLuint fullmask = exec;
+@@ -4863,3 +4918,20 @@
+ 
+    return dead;
+ }
++
++GLint64
++_mesa_execute_program_batch(struct gl_context *ctx,
++                            const struct gl_program *program,
++                            struct gl_program_machine *machine,
++                            const GLuint *cols, GLuint n)
++{
++#ifdef RO_NEON_BATCH
++   const int jit = rj_enabled() ? rj_enter(machine->Decoded, program) : 0;
++   const GLint64 r = execute_program_batch(ctx, program, machine, cols, n, jit != 0);
++   if (jit == 2)
++      rj_leave();
++   return r;
++#else
++   return execute_program_batch(ctx, program, machine, cols, n, GL_FALSE);
++#endif
++}
+--- a/src/mesa/program/ro_jit_arm.c
++++ b/src/mesa/program/ro_jit_arm.c
+@@ -43,6 +43,15 @@
+  * memory), synchronised with OS_SynchroniseCodeAreas. When it is full,
+  * everything compiled is thrown away and compiled again as needed.
+  *
++ * Threads (20.3.5-33). The code memory and the cache are one for the
++ * program, and contexts can draw in several threads. One thread, the
++ * first to use them, is their owner: it runs code with no lock, and only
++ * it empties them, when no other thread is running any. The others take a
++ * lock to find or compile a program and are counted while they run a
++ * batch (rj_enter, rj_leave). When the owner ends, the next thread to
++ * draw takes over. A program that draws in one thread takes the lock only
++ * to compile.
++ *
+  * MESA_NO_JIT (a system variable) turns it off; so does MESA_NO_NEON, and
+  * it is only used where the CPU has NEON.
+  */
+@@ -94,6 +103,13 @@
+ static size_t rj_arena_words, rj_arena_used;
+ static unsigned rj_gen = 1;     /* bumped when the arena is emptied */
+ 
++static pthread_mutex_t rj_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_once_t rj_key_once = PTHREAD_ONCE_INIT;
++static pthread_key_t rj_key;    /* set in the owner: tells when it ends */
++static pthread_t rj_owner;
++static volatile int rj_owned;
++static int rj_others;           /* other threads running code now (under the lock) */
++
+ /* --------------------------------------------------------------------
+  * The compiled program, and a cache of them by program contents (a
+  * context's one decoded copy is redone whenever the program changes, and
+@@ -1520,7 +1536,7 @@
+ /* The compiled form of a program, or NULL. A pointer returned stays
+  * valid while rj_gen is unchanged. */
+ static struct rj_prog *
+-rj_get(const struct gl_program *prog)
++rj_get(const struct gl_program *prog, GLboolean may_reset, GLboolean *busy)
+ {
+    const GLuint num = prog->arb.NumInstructions;
+    const GLuint numParams = prog->Parameters ? prog->Parameters->NumParameters : 0;
+@@ -1541,15 +1557,25 @@
+          return p;
+    }
+    /* a full cache is emptied rather than one entry freed, as decoded
+-    * copies may still point at any of them */
+-   if (rj_cache_next == RJ_CACHE)
++    * copies may still point at any of them (*busy: it can't be now) */
++   if (rj_cache_next == RJ_CACHE) {
++      if (!may_reset) {
++         *busy = GL_TRUE;
++         return NULL;
++      }
+       rj_reset();
++   }
+    p = rj_compile(prog, h);
+-   if (p && p->full) {
++   if (p && p->full && may_reset) {
+       rj_free(p);
+       rj_reset();
+       p = rj_compile(prog, h);
+    }
++   else if (p && p->full) {
++      rj_free(p);
++      *busy = GL_TRUE;
++      return NULL;
++   }
+    if (!p)
+       return NULL;
+    rj_cache[rj_cache_next++] = p;

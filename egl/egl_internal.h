@@ -284,6 +284,8 @@ typedef struct egl_surface {
     int r3d_place[5];           /* x, y, w, h (pixels) placed or refused at; screen width */
     /* the GPU's present (V3DRender 0.31, parts/risc3d.c) */
     int r3d_pres;               /* drawn in the GPU's tiles, shown by its copy into the screen */
+    struct egl_context *r3d_by; /* (20.3.5-33) the RISC3D context last drawing it: its frame is in that
+                                   context's GPU buffers, until the context draws another surface */
     struct r3d_context *r3d_into;   /* the RISC3D context last drawing into its pixels in place (20.3.5-30) */
     int r3d_pres_no;            /* the screen (r3dw_mode_key) the present was refused for; 0 none */
     int r3d_pres_drop;          /* refused: go back to plotting at the end of this swap */
@@ -526,5 +528,6 @@ static void *gpu_image_lookup(void *image);
 static int images_in_memory(void);
 static unsigned yuv_formats(void);
 static void destroy_images(egl_display *d);
+static void sync_free(egl_sync *y);
 
 #endif /* EGL_INTERNAL_H */

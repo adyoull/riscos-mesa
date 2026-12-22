@@ -56,7 +56,7 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
      /* Create a new one */
      SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &mode);
      if ((SDL_ISPIXELFORMAT_PACKED(mode.format) || SDL_ISPIXELFORMAT_ARRAY(mode.format))) {
-@@ -56,31 +65,51 @@ int RISCOS_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, vo
+@@ -56,32 +65,53 @@ int RISCOS_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, vo
          sprite_mode = (1 | (90 << 1) | (90 << 14) | (6 << 27));
      }
  
@@ -114,9 +114,11 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 -    if (error) {
 +    if (error != NULL) {
          SDL_free(driverdata->fb_area);
++        driverdata->fb_area = NULL;     /* (it was freed again at the next try) */
          return SDL_SetError("Unable to create sprite: %s (%i)", error->errmess, error->errnum);
      }
-@@ -91,31 +120,222 @@ int RISCOS_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, vo
+ 
+@@ -91,31 +121,222 @@ int RISCOS_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, vo
      return 0;
  }
  

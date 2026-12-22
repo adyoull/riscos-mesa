@@ -122,7 +122,7 @@ static EGLint sync_update(egl_sync *y, unsigned long long timeout_ns)
 {
     void *f = y->gpu_fence;
     int done;
-    if (!f)
+    if (!f || y->status == EGL_SIGNALED_KHR)
         return y->status;
     if (!timeout_ns) {
         done = r3d_gpu_fence_wait(f, 0);
@@ -133,10 +133,13 @@ static EGLint sync_update(egl_sync *y, unsigned long long timeout_ns)
         pthread_mutex_lock(&egl_mutex);
         y->waiters--;
     }
-    if (done && y->gpu_fence) {
+    if (done)
+        y->status = EGL_SIGNALED_KHR;
+    /* (20.3.5-33) not while another thread is still in its wait for it:
+       the last one out destroys it */
+    if (y->status == EGL_SIGNALED_KHR && y->gpu_fence && !y->waiters) {
         r3d_gpu_fence_destroy(y->gpu_fence);
         y->gpu_fence = NULL;
-        y->status = EGL_SIGNALED_KHR;
     }
     return y->status;
 }
@@ -269,7 +272,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglGetSyncAttribKHR(EGLDisplay dpy, EGLSyncKHR syn
     case EGL_SYNC_GPU_FENCE_RISCOS:     /* (20.3.5-32) the GPU module's own number; 0: nothing to wait for */
         if (y->type != EGL_SYNC_FENCE_KHR)
             return fail(EGL_BAD_ATTRIBUTE);
-        *value = y->gpu_fence ? (EGLint) r3d_gpu_fence_number(y->gpu_fence) : 0;
+        *value = y->gpu_fence && y->status != EGL_SIGNALED_KHR ? (EGLint) r3d_gpu_fence_number(y->gpu_fence) : 0;
         break;
     default:
         return fail(EGL_BAD_ATTRIBUTE);

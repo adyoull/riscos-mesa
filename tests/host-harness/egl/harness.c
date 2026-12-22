@@ -1123,6 +1123,7 @@ static void test_risc3d_plane(void)
 }
 
 /* a thread running a Wimp redraw loop of its own over one surface */
+static void test_review_33(void);
 static struct { EGLSurface surf; int handle, plotted; } replot;
 static void *replot_thread(void *arg)
 {
@@ -1340,11 +1341,11 @@ static void test_risc3d_present(void)
     CHECK(fake_vsyncs == vs, "swap interval 0: no vsync wait");
     eglSwapInterval(dpy, 1);
 
-    /* not current: a redraw plots the sprite, no present */
+    /* not current in any thread: a redraw still has the frame (20.3.5-33) */
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     pres = fake_r3d_presents;
     block[0] = 0x3100;
-    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_presents == pres, "context not current: redraw plots");
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_presents == pres + 1, "context not current: the redraw is presented");
 
     /* a screen the module won't take, and no present at all */
     fake_r3d_present_screen = -EINVAL;
@@ -1507,6 +1508,7 @@ static void test_risc3d_present_work_area(void)
    isn't alone, and the swap after a picture */
 static void test_present_image_fixes(void)
 {
+    extern int fake_r3d_presents;
     extern int fake_r3d_present, fake_r3d_present_screen, fake_r3d_image, fake_r3d_yuv_presents,
         fake_r3d_yuv_present_fail, fake_r3d_yuv_sw, fake_r3d_yuv_sh, fake_r3d_present_late,
         fake_r3d_overlap_asked, fake_r3d_scaled_ok;
@@ -1567,10 +1569,10 @@ static void test_present_image_fixes(void)
     block[0] = 0x3200;
     CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_yuv_presents == pres + 1, "present image: a redraw shows it again");
     fake_r3d_yuv_present_fail = 1;
-    plots = fake_plots;
+    plots = fake_plots + fake_r3d_presents;
     block[0] = 0x3200;
-    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_plots > plots,
-          "present image: a redraw the GPU refuses is plotted (%d plots)", fake_plots - plots);
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_plots + fake_r3d_presents > plots,
+          "present image: a redraw the GPU refuses shows the surface's own frame (%d)", fake_plots + fake_r3d_presents - plots);
     fake_r3d_yuv_present_fail = 0;
 
     /* late presents: waited for when nothing follows */
@@ -3481,12 +3483,114 @@ static void *run(void *arg)
     test_risc3d_present_scaled();
     test_risc3d_present_work_area();
     test_present_image_fixes();
+    test_review_33();
     test_trgb_screen();
     test_565();
+
     test_overlay(dpy);          /* last: hooks in the fake VideoOverlay */
     return NULL;
 }
 
+extern int fake_gpu_fence_done, fake_gpu_fences, fake_gpu_fences_destroyed; extern volatile int fake_fence_in_wait, fake_fence_freed_in_use, fake_fence_hold;
+static struct { EGLSyncKHR y; int first; } fw;
+static PFNEGLCLIENTWAITSYNCKHRPROC cws;
+static void *wait_thread(void *a){ (void)a; cws(dpy, fw.y, 0, 1000000000ull); return NULL; }
+static int redraw_rc;
+static void *rw_thread(void *a){ int b[64]; (void)a; b[0]=0x3301; redraw_rc = eglRedrawWindowRISCOS(dpy,b); return NULL; }
+/* faults found by the full review of 20.3.5-32 (22 Dec 2026) */
+static void test_review_33(void)
+{
+    extern int fake_r3d_present, fake_r3d_presents, fake_r3d_present_screen, fake_r3d_scaled_ok;
+    EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
+    EGLContext a, b; EGLSurface w1, w2; int block[64], p, i;
+    pthread_t t1, t2; pthread_attr_t pa; size_t ss = 1 << 20;
+    void *st = mmap((void *) 0x63000000, ss, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0);
+    for (i = 0; i < FAKE_MAX_WINDOWS; i++) fake_windows[i].handle = 0;
+    eglBindAPI(EGL_OPENGL_API);
+    fake_r3d_on = 1; fake_r3d_present = 1; fake_r3d_present_screen = 0; fake_r3d_scaled_ok = 1;
+    a = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    b = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    fake_open_window(0x3301, 200, 300, 400, 460, 0, 0);
+    fake_open_window(0x3302, 600, 300, 800, 460, 0, 0);
+    w1 = eglCreateWindowSurface(dpy, cfg, 0x3301, NULL);
+    w2 = eglCreateWindowSurface(dpy, cfg, 0x3302, NULL);
+    eglMakeCurrent(dpy, w1, w1, a); clear(0,0,1); eglSwapBuffers(dpy, w1);
+    CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "window presented by the GPU");
+    eglMakeCurrent(dpy, w2, w2, b); clear(1,0,0); eglSwapBuffers(dpy, w2);
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    block[0] = 0x3301; eglRedrawWindowRISCOS(dpy, block);
+    CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "two contexts, two windows: redraw of the first keeps its picture (%x)", fake_screen_pixel(110,260));
+    eglMakeCurrent(dpy, w1, w1, a); clear(0,0,1); eglSwapBuffers(dpy, w1);
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    block[0] = 0x3301; eglRedrawWindowRISCOS(dpy, block);
+    CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "context released, redraw keeps the picture (%x)", fake_screen_pixel(110,260));
+    /* released, then the context goes to the other window: the first keeps its picture */
+    eglMakeCurrent(dpy, w2, w2, a); clear(1,0,0); eglSwapBuffers(dpy, w2);
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    block[0] = 0x3301; eglRedrawWindowRISCOS(dpy, block);
+    CHECK(box_is(100, 250, 100, 80, BLUE_TBGR), "released, then on another window: redraw of the first (%x)", fake_screen_pixel(110,260));
+    /* releasing every frame reads nothing back */
+    p = fake_r3d_swaps;
+    for (i = 0; i < 5; i++) {
+        eglMakeCurrent(dpy, w2, w2, a); clear(1,0,0); eglSwapBuffers(dpy, w2);
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
+    CHECK(fake_r3d_swaps == p, "context released every frame: %d frames read back", fake_r3d_swaps - p);
+    /* the context destroyed: its window keeps its picture */
+    eglDestroyContext(dpy, a);
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    block[0] = 0x3302; eglRedrawWindowRISCOS(dpy, block);
+    CHECK(box_is(300, 250, 100, 80, RED_TBGR), "context destroyed, redraw keeps the picture (%x)", fake_screen_pixel(310,260));
+    a = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    eglMakeCurrent(dpy, w1, w1, a); clear(0,0,1); eglSwapBuffers(dpy, w1);
+    pthread_attr_init(&pa); pthread_attr_setstack(&pa, st, ss);
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    pthread_create(&t1, &pa, rw_thread, NULL); pthread_join(t1, NULL);
+    clear(0,0,1); eglSwapBuffers(dpy, w1);
+    memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+    pthread_create(&t1, &pa, rw_thread, NULL); pthread_join(t1, NULL);
+    CHECK(redraw_rc && box_is(100, 250, 100, 80, BLUE_TBGR), "eglRedrawWindowRISCOS from another thread, after a second swap (%x)", fake_screen_pixel(110,260));
+    { EGLint d[12] = { 0,0,5,5, 40,40,5,5, 80,70,5,5 };
+      p = fake_r3d_presents; eglSwapBuffersWithDamageKHR(dpy, w1, d, 3);
+      CHECK(fake_r3d_presents == p + 1, "one present for 3 damage rectangles: %d presents", fake_r3d_presents - p); }
+    /* two waiters */
+    cws = (PFNEGLCLIENTWAITSYNCKHRPROC) eglGetProcAddress("eglClientWaitSyncKHR");
+    fw.y = eglCreateSyncKHR(dpy, EGL_SYNC_FENCE_KHR, NULL);
+    fake_gpu_fence_done = 1; fake_fence_hold = 1; fake_fence_freed_in_use = 0;
+    pthread_create(&t1, NULL, wait_thread, NULL); while (fake_fence_in_wait < 1) usleep(1000);
+    pthread_create(&t2, NULL, wait_thread, NULL); while (fake_fence_in_wait < 2) usleep(1000);
+    fake_fence_hold = 2; usleep(100000); fake_fence_hold = 0;
+    pthread_join(t1, NULL); pthread_join(t2, NULL);
+    CHECK(!fake_fence_freed_in_use, "two threads wait for one sync: its fence outlives both waits");
+    ((PFNEGLDESTROYSYNCKHRPROC) eglGetProcAddress("eglDestroySyncKHR"))(dpy, fw.y);
+    fake_gpu_fence_done = 0;
+    { EGLint d[8] = { 10, 10, 2147483647, 2147483647, 0, 0, 5, 5 };
+      p = fake_r3d_presents; clear(1,0,0); eglSwapBuffersWithDamageKHR(dpy, w1, d, 2);
+      CHECK(RGB(fake_screen_pixel(190,255)) == RGB(RED_TBGR), "a huge damage rectangle is clipped, not skipped (%x)", fake_screen_pixel(190,255)); }
+    p = fake_gpu_fences - fake_gpu_fences_destroyed;
+    eglCreateSyncKHR(dpy, EGL_SYNC_FENCE_KHR, NULL);
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy, w1); eglDestroySurface(dpy, w2);
+    /* F: many work area surfaces over a plotted one */
+    fake_r3d_on = 0; fake_r3d_present = 0;
+    { EGLContext o; EGLSurface base, sub[16]; int x, y, n = 0;
+      EGLint wa[] = { EGL_WORK_AREA_X_RISCOS, 0, EGL_WORK_AREA_Y_RISCOS, 0, EGL_WORK_AREA_WIDTH_RISCOS, 10, EGL_WORK_AREA_HEIGHT_RISCOS, 10, EGL_NONE };
+      o = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+      fake_open_window(0x3301, 200, 300, 400, 460, 0, 0);
+      base = eglCreateWindowSurface(dpy, cfg, 0x3301, NULL);
+      for (y = 0; y < 4; y++) for (x = 0; x < 4; x++) { wa[1] = 10 + x * 40; wa[3] = -(10 + y * 36); sub[n++] = eglCreateWindowSurface(dpy, cfg, 0x3301, wa); }
+      eglMakeCurrent(dpy, base, base, o); clear(0,0,1);
+      memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+      eglSwapBuffers(dpy, base);
+      { int bad = 0; for (y = 0; y < 80; y++) for (x = 0; x < 100; x++) { int in = 0, i, j; for (i=0;i<4;i++) for(j=0;j<4;j++) if (x>=5+i*20&&x<15+i*20&&y>=5+j*18&&y<15+j*18) in=1;
+          if (!in && RGB(fake_screen_pixel(100+x,250+y)) != RGB(BLUE_TBGR)) bad++; }
+        CHECK(!bad, "16 subwindows: %d pixels between them not drawn", bad); }
+      eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
+    eglTerminate(dpy);
+    CHECK(fake_gpu_fences - fake_gpu_fences_destroyed == p, "eglTerminate: %d GPU fences leaked", fake_gpu_fences - fake_gpu_fences_destroyed - p);
+}
 int main(void)
 {
     /* Keep every allocation and the test stack below 2 GB (32-bit SWI registers). */

@@ -463,7 +463,9 @@ static int window_surface_in(const egl_surface *surf, int handle)
     return surf->kind == SURF_WINDOW && surf->handle == handle && !surf->destroy_pending;
 }
 
-#define MAX_PIECES 16
+#define MAX_PIECES 128
+
+static int r3dw_pres_hold;      /* plot_loop leaves its rectangles for present_window's one present */
 
 /* Set the graphics window (VDU 24 takes inclusive coordinates). */
 static void set_graphics_window(const os_rect *c)
@@ -629,30 +631,33 @@ static os_rect fixed_rect(const egl_surface *surf, const int *block, const scree
     return r;
 }
 
-/* Remove hole from the list of rectangles (each splits into up to 4). */
+/* Remove hole from the list of rectangles (each splits into up to 4).
+   (20.3.5-33) Where there might be no room for the parts, the rectangle is
+   kept whole: the hole's surface is plotted over it after. Parts were
+   dropped, and left undrawn. */
 static int subtract_rect(os_rect *pieces, int n, const os_rect *hole)
 {
     os_rect out[MAX_PIECES];
     int i, m = 0;
     for (i = 0; i < n; i++) {
         os_rect a = pieces[i];
-        if (hole->x0 >= a.x1 || hole->x1 <= a.x0 || hole->y0 >= a.y1 || hole->y1 <= a.y0) {
-            if (m < MAX_PIECES) out[m++] = a;
+        if (m + 4 + (n - i - 1) > MAX_PIECES || hole->x0 >= a.x1 || hole->x1 <= a.x0 || hole->y0 >= a.y1 || hole->y1 <= a.y0) {
+            out[m++] = a;
             continue;
         }
-        if (hole->y1 < a.y1 && m < MAX_PIECES) {            /* band above */
+        if (hole->y1 < a.y1) {            /* band above */
             out[m].x0 = a.x0; out[m].x1 = a.x1; out[m].y0 = hole->y1; out[m].y1 = a.y1; m++;
         }
-        if (hole->y0 > a.y0 && m < MAX_PIECES) {            /* band below */
+        if (hole->y0 > a.y0) {            /* band below */
             out[m].x0 = a.x0; out[m].x1 = a.x1; out[m].y0 = a.y0; out[m].y1 = hole->y0; m++;
         }
         {
             int y0 = hole->y0 > a.y0 ? hole->y0 : a.y0;
             int y1 = hole->y1 < a.y1 ? hole->y1 : a.y1;
-            if (hole->x0 > a.x0 && m < MAX_PIECES) {        /* left of it */
+            if (hole->x0 > a.x0) {        /* left of it */
                 out[m].x0 = a.x0; out[m].x1 = hole->x0; out[m].y0 = y0; out[m].y1 = y1; m++;
             }
-            if (hole->x1 < a.x1 && m < MAX_PIECES) {        /* right of it */
+            if (hole->x1 < a.x1) {        /* right of it */
                 out[m].x0 = hole->x1; out[m].x1 = a.x1; out[m].y0 = y0; out[m].y1 = y1; m++;
             }
         }
@@ -735,7 +740,8 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
         }
         more = next_redraw_rect(block);
     }
-    r3dw_present_collected(d);          /* before the Wimp can draw anything else there */
+    if (!r3dw_pres_hold)
+        r3dw_present_collected(d);      /* before the Wimp can draw anything else there */
 }
 
 /* ---- damage: what a frame changed ---- */
@@ -842,8 +848,8 @@ static int damage_rects(const egl_surface *surf, const EGLint *rects, int n,
     if (!rects || n <= 0)
         return -1;
     for (i = 0; i < n; i++) {
-        int x0 = rects[i * 4], y0 = rects[i * 4 + 1];
-        int x1 = x0 + rects[i * 4 + 2], y1 = y0 + rects[i * 4 + 3];
+        long long x0 = rects[i * 4], y0 = rects[i * 4 + 1];
+        long long x1 = x0 + rects[i * 4 + 2], y1 = y0 + rects[i * 4 + 3];   /* (sizes as big as INT_MAX) */
         os_rect r;
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
@@ -851,10 +857,10 @@ static int damage_rects(const egl_surface *surf, const EGLint *rects, int n,
         if (y1 > surf->h) y1 = surf->h;
         if (x0 >= x1 || y0 >= y1)
             continue;
-        r.x0 = x0 << s->xeig;
-        r.x1 = x1 << s->xeig;
-        r.y0 = (y0 - surf->h) << s->yeig;
-        r.y1 = (y1 - surf->h) << s->yeig;
+        r.x0 = (int) x0 << s->xeig;
+        r.x1 = (int) x1 << s->xeig;
+        r.y0 = ((int) y0 - surf->h) << s->yeig;
+        r.y1 = ((int) y1 - surf->h) << s->yeig;
         if (m == 0 && !over) {
             box = r;
         } else {
@@ -1108,6 +1114,10 @@ static void present_window(egl_display *d, egl_surface *surf, const screen_info 
         if (nd > 0 && is_scaled(surf))
             stretch_damage(surf, s, dw, dh, dmg, nd);
     }
+    /* (20.3.5-33) several damaged parts: one GPU present for them all, not
+       one each (a whole frame's copy and a wait each on the i.MX6). Nothing
+       else can draw in between: the Wimp isn't polled. */
+    r3dw_pres_hold = nd > 1;
     for (i = 0; i < (nd < 0 ? 1 : nd); i++) {
         block[0] = surf->handle;
         if (nd < 0) {
@@ -1123,9 +1133,13 @@ static void present_window(egl_display *d, egl_surface *surf, const screen_info 
         }
         r.r[1] = (int) block;
         if (_kernel_swi(Wimp_UpdateWindow, &r, &r) != NULL)
-            return;
+            break;
         est.updates++;
         plot_loop(d, surf->handle, surf, block, r.r[0]);
+    }
+    if (r3dw_pres_hold) {
+        r3dw_pres_hold = 0;
+        r3dw_present_collected(d);
     }
 }
 

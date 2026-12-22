@@ -39,6 +39,7 @@
 #define Wimp_SetCaretPosition_  0x400D2
 #define Wimp_GetPointerInfo_    0x400CF
 #define Wimp_GetWindowOutline_  0x400E0
+#define Wimp_SetExtent_         0x400D7
 #define OS_ReadModeVariable_    0x35
 #define OS_Word_                0x07
 
@@ -617,6 +618,26 @@ void fghRiscosModeChanged( void )
         if( window->Window.pContext.Surface != EGL_NO_SURFACE )
             eglSurfaceAttrib( fgDisplay.pDisplay.Display, window->Window.pContext.Surface,
                               EGL_WINDOW_SCALE_RISCOS, fgDisplay.pDisplay.Scale );
+        {
+            /* room to grow as big as the new screen (an error, when the
+               window is bigger than that now, leaves it as it was); and a
+               full screen window covers the new screen */
+            int extent[4];
+            _kernel_swi_regs r;
+            extent[0] = 0; extent[1] = -SCREEN_TOP;
+            extent[2] = fgDisplay.ScreenWidth << XEIG; extent[3] = 0;
+            r.r[0] = window->Window.Handle;
+            r.r[1] = (int) extent;
+            if( window->State.IsFullscreen )
+            {
+                /* smaller first: the extent can't be less than the window */
+                fghOpenWimpWindow( window, 0, 0, fgDisplay.ScreenWidth, fgDisplay.ScreenHeight, -3 );
+                _kernel_swi( Wimp_SetExtent_, &r, &r );
+                fghOpenWimpWindow( window, 0, 0, fgDisplay.ScreenWidth, fgDisplay.ScreenHeight, -3 );
+            }
+            else
+                _kernel_swi( Wimp_SetExtent_, &r, &r );
+        }
         fghReadVisibleArea( window );
         fghRecreateSubSurfaces( window );
         fghVisibleToGlut( window, &x, &y, &w, &h );

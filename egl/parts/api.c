@@ -65,8 +65,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglTerminate(EGLDisplay dpy)
     }
     for (y = d->syncs; y; y = yn) {
         yn = y->next;
-        y->magic = 0;
-        free(y);
+        sync_free(y);                   /* (20.3.5-33: with its GPU fence; one being waited for by its waiter) */
     }
     d->syncs = NULL;
     destroy_images(d);

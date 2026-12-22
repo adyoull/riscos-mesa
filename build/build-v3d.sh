@@ -136,6 +136,10 @@ flags = ['-I' + sys.argv[3]] + os.environ['RO_CFLAGS'].split()
 s = s.replace('@GCCSDK_ENV@', os.environ['GCCSDK_ENV']).replace('@RO_CFLAGS_LIST@', ', '.join("'%s'" % f for f in flags))
 open(sys.argv[2], 'w').write(s)
 EOF
+# (20.3.5-33) Afresh for another toolchain or flags, as every other build
+# directory, and for another version of the patch: a file the patch no
+# longer changes goes back to its older date, so ninja kept its old object.
+fresh_build_dir "$MB" "$PSUM"
 if [ ! -f "$MB/build.ninja" ]; then
   PKG_CONFIG_LIBDIR="$O/pc" PYTHONPATH="${MESON_PYTHONPATH-${PYTHONPATH:-}}" $MESON setup "$MB" "$M" --cross-file "$O/cross.txt" --buildtype=release \
     -Db_staticpic=$([ -n "${RO_PIC:-}" ] && echo true || echo false) -Ddefault_library=static -Dplatforms= -Dgallium-drivers=v3d,vc4,etnaviv,panfrost -Dvulkan-drivers= \

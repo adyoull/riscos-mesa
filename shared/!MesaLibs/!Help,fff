@@ -33,8 +33,9 @@ The libraries (in lib):
   libglut/so/3      freeglut 3.8.0
   libSDL2-2.0/so/0  SDL 2.32.10
   libopenal/so/1    OpenAL Soft 1.19.1
-  libMesaGPU/so/1   Mesa 26.1.6's driver for a Pi 4's GPU, for programs
-                    linked with -lMesaGPU. Other programs never load it.
+  libMesaGPU/so/1   Mesa 26.1.6's drivers for the GPUs of the Pi 2, 3 and 4,
+                    the i.MX6 and the RK3399, for programs linked with
+                    -lMesaGPU. Other programs never load it.
 
 GPUProbe says what the GPU gives programs here (for RISC3D's setup window,
 or *Obey <MesaLibs$Dir>.GPUProbe -o <file> from a task window): for OpenGL,

@@ -59,9 +59,9 @@ build_dir_key() {
   ul=$(arm-riscos-gnueabihf-gcc -print-file-name=libunixlib.a)
   echo "$RO_FPU $RO_CFLAGS $GCCSDK_ENV $(cksum < "$ul" | cut -d' ' -f1)"
 }
-fresh_build_dir() {   # dir: starts afresh when build_dir_key changes
+fresh_build_dir() {   # dir [more]: starts afresh when build_dir_key (or more) changes
   local key
-  key=$(build_dir_key)
+  key="$(build_dir_key)${2:+ $2}"
   if [ -d "$1" ] && [ "$(cat "$1/.ro-fpu" 2>/dev/null)" != "$key" ]; then
     echo "$1: built with other compiler flags, FPU or toolchain, starting afresh"
     rm -rf "$1"

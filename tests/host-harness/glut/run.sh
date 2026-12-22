@@ -103,6 +103,9 @@ expect sc.txt "reshape 320x180" "EX0 EY0: reshape callback gets the size asked f
 expect sc.txt "pixels 0000ff 0000ff 00ff00 00ff00, outside 000000" "EX0 EY0: the window is shown twice its size"
 expect sc.txt "click 20,10" "EX0 EY0: pointer in the program's pixels"
 expect sc.txt "mouse box bottom 0" "an ordinary window: the pointer isn't boxed in"
+FRAMES=60 KEYS=n PPM=mc.ppm ./glutpaths modechange </dev/null >mc.txt 2>&1 || true
+expect mc.txt "before 1280x720" "full screen window covers the screen"
+expect mc.txt "after 1600x900 at 0,0" "  ... and the new one after a screen mode change"
 FRAMES=500 KEYS=n PPM=st.ppm ./glutpaths slowtimer </dev/null >st.txt 2>&1 || true
 expect st.txt "slowtimer: 2 timer calls" "single-buffered window with a slow timer runs"
 expect st.txt "plots [0-4]," "  ... and isn't copied to the screen while the timer waits"

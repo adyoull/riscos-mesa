@@ -54,6 +54,14 @@ for c in $CHECKS glsl-jit; do
         python3 "$HERE/../../qemu/trapped-ranges.py" "$OUT/$c.map" "libOSMesa.a(" "/$c.o" > "$OUT/$c.ignore"
     fi
 done
+# threads.c draws in two threads, so its mutexes are real ones (threads_shim.c)
+cp "$OUT/shim.o" "$OUT/shim-weak.o"
+arm-linux-gnueabihf-objcopy --weaken-symbol ro_pthread_mutex_init_shim \
+    --weaken-symbol ro_pthread_mutex_lock_shim --weaken-symbol ro_pthread_mutex_unlock_shim "$OUT/shim-weak.o"
+$CC -c -O2 -w -mfloat-abi=hard "$HERE/threads_shim.c" -o "$OUT/threads_shim.o"
+$CC -c -O2 -w -mfpu=${RO_FPU:-vfpv3} -mfloat-abi=hard -I"$STAGE/include" "$HERE/threads.c" -o "$OUT/threads.o"
+$CXX -static -o "$OUT/threads" "$OUT/threads.o" "$OUT/shim-weak.o" "$OUT/threads_shim.o" "$OUT/libOSMesa.a" \
+    "$STAGE/lib/libz.a" -lm -Wl,--whole-archive -lpthread -Wl,--no-whole-archive 2>&1 | grep -v "warning:\|NOTE:" || true
 QEMU=qemu-arm
 if [ -n "${QEMU_ALIGN:-}" ]; then
     QEMU=$QEMU_ALIGN
@@ -156,6 +164,14 @@ if tail -1 "$OUT/this/glsl-jit.txt" | grep -qx PASS; then
     printf "ok    %-13s %s (ARM)\n" glsl-jit "$(grep '^random' "$OUT/this/glsl-jit.txt" | sed 's/^random: //; s/;.*//')"
 else
     printf "FAIL  %-13s the JIT and the interpreter differ (ARM): see %s\n" glsl-jit "$OUT/this/glsl-jit.txt"
+    fail=1
+fi
+# two threads drawing at once, each with its context (not under QEMU_ALIGN,
+# whose exempt ranges are made for the one-thread checks)
+if qemu-arm "$OUT/threads" > "$OUT/this/threads.txt" 2>&1; then
+    printf "ok    %-13s two threads drawing at once (ARM)\n" threads
+else
+    printf "FAIL  %-13s two threads drawing at once (ARM): see %s\n" threads "$OUT/this/threads.txt"
     fail=1
 fi
 [ $fail = 0 ] && echo "the RISC OS build renders exactly as expected" || echo "results in $OUT/this"

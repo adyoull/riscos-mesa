@@ -640,3 +640,10 @@ mesa-20.3.5-riscos-proc-names.patch
     library switch (osmesa/r3d_switch.c) asked _glapi_get_proc_name for
     every slot, each a search of the whole table: a fifth of a GPU
     program's start-up instructions before its first frame.
+
+mesa-20.3.5-riscos-threads.patch
+    Software contexts in several threads at once: the depth-first textured
+    spans' state is the context's (it was one for the program, and two
+    threads' pictures came out wrong), and the shader JIT's code memory has
+    an owner thread and a lock for the others. Checked by
+    tests/host-harness/mesa/arm/threads.c.

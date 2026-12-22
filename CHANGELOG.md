@@ -4,6 +4,21 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-33 (in development)
+
+- **From a full review of the code (22 Dec 2026; 33test1):**
+  - **A window the GPU shows went black on a redraw** when the program had gone on to another window's context, or had released its context (`eglMakeCurrent` with `EGL_NO_CONTEXT`, `SDL_GL_MakeCurrent` with NULL), until its next frame. The frame is now shown from the context it was drawn in, and is kept when that context moves on to another window or is destroyed. Letting go of a context every frame costs no more than before.
+  - **`eglRedrawWindowRISCOS` from a thread the context isn't current in** kept giving a black window. From its first such redraw, each swap keeps a copy of the frame for it, as `eglPlotSurfaceRISCOS` has done since 20.3.5-30.
+  - **Drawing in software in two threads at once gave wrong pictures** (since 20.3.5-15): the state of the depth test done before texturing was one for the program. It is each context's now. The shader JIT, which had no lock, is safe between threads too.
+  - **Two threads waiting for one EGL sync:** the first to finish destroyed the GPU's fence while the other was still using it. `eglTerminate` left the fences of syncs behind.
+  - **Many subwindows** (a 4x4 grid, say) left parts of the window between them undrawn.
+  - **A swap with several damage rectangles** is one GPU present, not one each. A damage rectangle with a huge size is clipped, not skipped.
+  - **The choice of GPU or software** is made once even when two threads start together.
+  - An EGLImage of a sprite loaded into a GPU context leaves the program's `GL_UNPACK_ALIGNMENT` as it was.
+  - **SDL:** `SDL_WaitEvent` sees a key let go, and Shift, Ctrl or Alt, with the pointer outside the window. A window surface whose sprite can't be made is no longer freed twice. OpenGL isn't left drawing into a closed window's memory.
+  - **GLUT:** a full screen window covers the new screen after a screen mode change, and other windows can grow as big as it.
+  - **Build:** `build-v3d.sh` starts afresh when its patch, the toolchain or the compiler flags change; a file dropped from the patch could keep its old object.
+
 ## 20.3.5-32: video and program memory on the i.MX6, more of RISC3D 0.17, and fixes from a review
 
 On the i.MX6 (ARMX6), programs that draw into their own memory (browsers) and programs that show video do much less work: only the parts that changed are copied, and a hardware video decoder's pictures are converted and shown by the GPU. On the RK3399, two faults that stopped every program from drawing are fixed, but that isn't confirmed on one yet. Drawing speed on the Pi 4 isn't changed on purpose. RISC3D's stats panel counts frames above 100 a second.

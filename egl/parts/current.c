@@ -215,15 +215,15 @@ static int make_current(egl_display *d, egl_thread *t, egl_context *c,
         old_draw = c->draw;
         old_read = c->read;
         rebind = 1;
-        /* A surface the GPU presents keeps its frames on the GPU only, so
-           when the context moves on to another surface (one context for
-           several windows: Octave's figures), the old one's last frame is
-           read into its sprite first, for the Wimp's redraws of it (they
-           plotted an empty sprite: black). From 20.3.5-29test21. */
-        if (old_draw && old_draw != draw && old_draw->r3d_pres && !old_draw->r3d_lpres &&
-            t->active == c && c->r3d && old_draw->swaps > 0)
-            r3dw_frame_into(old_draw, 0);
     }
+    /* A surface the GPU presents keeps its frames on the GPU only, so when
+       the context moves on to another surface (one context for several
+       windows: Octave's figures), the old one's last frame is read into
+       its sprite first, for the Wimp's redraws of it (they plotted an
+       empty sprite: black). From 20.3.5-29test21; from 20.3.5-33 also when
+       the context was released in between. */
+    if (c->r3d)
+        r3dw_keep_frames(d, c, draw);
     c->draw = draw;
     c->read = read;
     if (draw) {

@@ -2,7 +2,7 @@ diff --git src/video/riscos/SDL_riscosopengl.c src/video/riscos/SDL_riscosopengl
 new file mode 100644
 --- /dev/null
 +++ src/video/riscos/SDL_riscosopengl.c
-@@ -0,0 +1,1160 @@
+@@ -0,0 +1,1169 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2022 Sam Lantinga <slouken@libsdl.org>
@@ -203,16 +203,21 @@ new file mode 100644
 +    return 1;
 +}
 +
++/* the window sprite OSMesa was last bound to */
++static const sprite_area *spr_bound = NULL;
++
 +static int
 +SPR_Bind(SDL_Window *window, const RISCOS_GLContext *ctx)
 +{
 +    SDL_WindowData *data = (SDL_WindowData *) window->driverdata;
 +
++    spr_bound = NULL;
 +    if (!OSMesaMakeCurrent(ctx->osmesa,
 +                           ((Uint8 *) data->fb_sprite) + data->fb_sprite->image_offset,
 +                           RO_GL_UNSIGNED_BYTE, data->gl_w, data->gl_h)) {
 +        return SDL_SetError("OSMesaMakeCurrent failed");
 +    }
++    spr_bound = data->fb_area;
 +    OSMesaPixelStore(OSMESA_Y_UP, 0);   /* sprite rows run top down */
 +    OSMesaPixelStore(OSMESA_ROW_LENGTH, data->gl_w);
 +    return 0;
@@ -1151,6 +1156,10 @@ new file mode 100644
 +    SDL_WindowData *data = (SDL_WindowData *) window->driverdata;
 +    RISCOS_GL_DestroySurface(window);
 +    if (data && data->gl_active && data->fb_area) {   /* the sprite path's sprite */
++        if (spr_bound == data->fb_area) {   /* GL must not draw into it once it's gone */
++            OSMesaMakeCurrent(NULL, NULL, 0, 0, 0);
++            spr_bound = NULL;
++        }
 +        SDL_free(data->fb_area);
 +        data->fb_area = NULL;
 +        data->fb_sprite = NULL;

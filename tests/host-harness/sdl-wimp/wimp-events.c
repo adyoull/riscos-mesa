@@ -1168,6 +1168,37 @@ static void test_warp_and_relative(void)
     fake_ptr_on = 0;
 }
 
+/* SDL_WaitEvent (20.3.5-33): key releases aren't Wimp events, so with the
+   input focus the wait has null events, soon when a key is down, wherever
+   the pointer is; without it, none. */
+static void test_wait_for_keys(void)
+{
+    static int pollword;
+    _kernel_swi_regs in;
+    int i;
+    memset(&in, 0, sizeof in);
+    vdata.wakeup_pollword = &pollword;
+    vdata.main_thread = SDL_ThreadID();
+    vdata.pointer_in = SDL_FALSE;
+    vdata.has_caret = SDL_FALSE;
+    for (i = 0; i < RISCOS_MAX_KEYS_PRESSED; i++) vdata.key_pressed[i] = 255;
+    reset();
+    RISCOS_WaitEventTimeout(&device, -1);
+    CHECK(calls_to(Wimp_PollIdle, &in, NULL) == 1 && (in.r[0] & 1), "no focus: waits with no null events (mask %x)", in.r[0]);
+    vdata.has_caret = SDL_TRUE;
+    reset();
+    RISCOS_WaitEventTimeout(&device, -1);
+    CHECK(calls_to(Wimp_PollIdle, &in, NULL) == 1 && !(in.r[0] & 1) && in.r[2] - (int) RISCOS_MonotonicCs() <= 5,
+          "focus, the pointer outside: wakes within 5 cs");
+    vdata.key_pressed[1] = 98;
+    reset();
+    RISCOS_WaitEventTimeout(&device, -1);
+    CHECK(calls_to(Wimp_PollIdle, &in, NULL) == 1 && !(in.r[0] & 1) && in.r[2] - (int) RISCOS_MonotonicCs() <= 2,
+          "a key down: wakes within 2 cs");
+    vdata.key_pressed[1] = 255;
+    vdata.wakeup_pollword = NULL;
+}
+
 static void *run(void *arg)
 {
     (void)arg;
@@ -1197,6 +1228,7 @@ static void *run(void *arg)
     test_pointer_box();
     test_focus();
     test_warp_and_relative();
+    test_wait_for_keys();
     return NULL;
 }
 

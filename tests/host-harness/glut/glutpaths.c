@@ -18,6 +18,9 @@
  *               320x180 window is shown 640x360 screen pixels (window
  *               scale 2), the program still sees 320x180 and a half size
  *               screen, and pointer positions are in its pixels.
+ *   modechange  a full screen window (glutFullScreen) when the screen mode
+ *               changes to a bigger one: it covers the new screen (from
+ *               20.3.5-33; it kept the old size).
  *
  * Time in the fake runs at 20 ms per Wimp_Poll, so the counts are exact.
  * Part of riscos-mesa, MIT licence.
@@ -131,6 +134,22 @@ static void sc_timer(int v)
            fake_screen_pixel(x + 641, y + 358) & 0xFFFFFF);
 }
 
+/* -- modechange -- */
+void fake_set_screen(int w, int h, int trgb, int log2bpp);
+void fghRiscosModeChanged(void);        /* what Message_ModeChange calls */
+static void mc_timer(int v)
+{
+    if (!v) {
+        printf("before %dx%d\n", glutGet(GLUT_WINDOW_WIDTH), glutGet(GLUT_WINDOW_HEIGHT));
+        fake_set_screen(1600, 900, 0, 5);
+        fghRiscosModeChanged();
+        glutTimerFunc(200, mc_timer, 1);
+        return;
+    }
+    printf("after %dx%d at %d,%d\n", glutGet(GLUT_WINDOW_WIDTH), glutGet(GLUT_WINDOW_HEIGHT),
+           glutGet(GLUT_WINDOW_X), glutGet(GLUT_WINDOW_Y));
+}
+
 int main(int argc, char **argv)
 {
     glutInit(&argc, argv);
@@ -155,6 +174,13 @@ int main(int argc, char **argv)
         glutReshapeFunc(gm_reshape);
         glutMouseFunc(gm_mouse);
         glutTimerFunc(200, sc_timer, 0);
+    } else if (!strcmp(mode, "modechange")) {
+        glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB);
+        glutInitWindowSize(320, 180);
+        glutCreateWindow(mode);
+        glutDisplayFunc(sc_display);
+        glutFullScreen();
+        glutTimerFunc(200, mc_timer, 0);
     } else {
         glutInitDisplayMode(GLUT_SINGLE | GLUT_RGB);
         glutInitWindowSize(200, 150);
