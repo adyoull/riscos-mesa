@@ -96,7 +96,7 @@ and riscos-mesa's EGL and OSMesa draw with whatever it has:
 |---|---|---|
 | Raspberry Pi 4, 400 or CM4, RISC OS 5 | V3DRender ([riscos-v3drender](https://github.com/adyoull/riscos-v3drender), 0.15 or later) | the GPU, through the program's GPU library, `libMesaGPU` (Mesa 26.1.6's v3d) |
 | i.MX6 (ARMX6, Vivante GC2000), RISC OS 5 | EtnaRender (0.06 or later; 0.17 recommended) | the GPU, through `libMesaGPU` (Mesa 26.1.6's etnaviv) |
-| RK3399 (Pinebook Pro, RockPro64, Rock Pi 4), RISC OS 5 | PanRender (0.03, being tested) | the GPU, through `libMesaGPU` (Mesa 26.1.6's panfrost), from 20.3.5-30; not yet run on an RK3399 |
+| RK3399 (Pinebook Pro, RockPro64, Rock Pi 4), RISC OS 5 | PanRender (being tested) | the GPU, through `libMesaGPU` (Mesa 26.1.6's panfrost), from 20.3.5-32: Mesa starts on it, drawing isn't confirmed yet |
 | RISC OS on Linux (Pi 4, Pi 5...) | Linux3D | the GPU, through Linux's own Mesa |
 | anywhere else, or no !RISC3D | none | riscos-mesa's software renderer, as always |
 

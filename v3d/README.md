@@ -10,7 +10,7 @@ and, from 20.3.5-27, its vc4 and etnaviv drivers too:
 | `v3d` | v3d | Pi 4, 400, CM4 (V3D 4.2) | V3DRender | in use since 20.3.5-20 |
 | `vc4` | vc4 | Pi 2, 3 (VideoCore IV, V3D 2.1; the library is ARMv7, so not the Pi 1 or Zero) | VC4Render | built in |
 | `etnaviv` | etnaviv | i.MX6's Vivante GC2000/GC880 | EtnaRender | in use since 20.3.5-29 (GC2000) |
-| `panfrost` | panfrost | RK3399's Arm Mali-T860 (Midgard) and other Malis | PanRender | built in from 20.3.5-30, not yet run on an RK3399 |
+| `panfrost` | panfrost | RK3399's Arm Mali-T860 (Midgard) and other Malis | PanRender | built in from 20.3.5-30; Mesa starts on an RK3399 from 20.3.5-32, drawing not confirmed yet |
 
 VC4Render has no present, imported memory or sync objects, so vc4's
 frames are always drawn into a buffer of the library's own and read back

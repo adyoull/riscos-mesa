@@ -386,7 +386,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
  *   setting off, a surface on an overlay or the whole screen, a work area
  *   surface that isn't its window's only EGL surface): draw it with GL. EGL_BAD_PARAMETER: not a YUV image.
  *
- *   (20.3.5-32's test: with EtnaRender 0.28 the conversion is queued at
+ *   (with EtnaRender 0.28 the conversion is queued at
  *   the bind, which doesn't wait for it (about 6 ms for 720p on the
  *   i.MX6's 2D core); the GPU's draw that samples it is ordered after it.
  *   With 0.26 or 0.27 the bind waits for it. Mesa's tiled copy of the RGB

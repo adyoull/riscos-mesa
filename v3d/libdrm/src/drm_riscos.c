@@ -929,7 +929,7 @@ static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int 
    fence {seq, queue} and each BO's last job on each queue. A wait whose
    work is done is then answered here, in user mode, with no request: from
    an MWC worker a request goes to core 0 and waits for the task's turn
-   there (Strada's compositor: 150-250 ms a fence wait). Not done: the
+   there (a web browser's compositor: 150-250 ms a fence wait). Not done: the
    request is made as before, after a short spin on a worker. A finished
    job holds done[] until V3DRender has invalidated the caches for CPU-read
    buffers, except imports in the application slot: a file with one of

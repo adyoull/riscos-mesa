@@ -1466,7 +1466,7 @@ int v3dm_init(void)
     /* (20.3.5-32) panfrost reads its driconf options as the screen is
        made (its core masks: pan_compute_core_mask and
        pan_fragment_core_mask, all cores by default). With none given they
-       read as 0 and it refused the GPU (Raik's RK3399, MesaPanTest-4), so
+       read as 0 and it refused the GPU (an RK3399, MesaPanTest-4), so
        it gets its own, at their defaults, as Mesa's pipe-loader gives
        them (no drirc is read on RISC OS). The others read none at screen
        creation and are given none, as before */
