@@ -518,6 +518,11 @@ static void stats_bos(void)
 
 static void stats_fences(void);
 
+/* (20.3.5-32) RISC3D's SWIs in V3DM$Stats: not requests, so numbers of
+   our own ('R' &80 on: no driver has them) */
+#define STATS_RISC3D_WAIT 0x5280ul
+#define STATS_YUV_PRESENT 0x5281ul
+
 static const char *request_name(unsigned long request)
 {
     /* (etnaviv's requests have the same numbers as v3d's: named as
@@ -563,12 +568,15 @@ static const char *request_name(unsigned long request)
     case 0x5202: return "IMPORT";
     case 0x5204: return "PRESENT";     /* (20.3.5-32) */
     case 0x5220: return "2D";          /* (EtnaRender's 2D core: YUV images) */
+    case STATS_RISC3D_WAIT: return "RISC3D_WAIT";
+    case STATS_YUV_PRESENT: return "YUV_PRESENT";
     default: return NULL;
     }
 }
 
 static void stats_note(int fd, unsigned long request, void *arg, int r, double secs)
 {
+    static int last_fd = -1;            /* (RISC3D's SWIs have no file: the GPU's own figures from the last) */
     unsigned i;
     double now;
     for (i = 0; i < sizeof st / sizeof st[0] && st[i].n && st[i].request != request; i++)
@@ -581,6 +589,8 @@ static void stats_note(int fd, unsigned long request, void *arg, int r, double s
         if ((request & 0xffff) == 0x6442)
             st[i].bytes += ((struct drm_v3d_create_bo *) arg)->size;
     }
+    if (fd >= 0)
+        last_fd = fd;
     now = stats_now();
     if (!st_start)
         st_start = now;
@@ -603,7 +613,8 @@ static void stats_note(int fd, unsigned long request, void *arg, int r, double s
     fputc('\n', stderr);
     stats_bos();
     stats_fences();
-    stats_gpu(fd);
+    if (last_fd >= 0)
+        stats_gpu(last_fd);
     memset(st, 0, sizeof st);
     st_start = now;
 }
@@ -1290,30 +1301,33 @@ int drm_riscos_gpu_caps(struct drm_riscos_gpu_caps *c)
         caps_state = 0;
     }
     if (!caps_state) {
+        struct drm_riscos_gpu_caps got;     /* (asked again by drm_riscos_present_yuv: never half filled) */
         uint32_t buf[10];
         int filled = 0, e;
         if (gpu_calls_off < 0)
             gpu_calls_off = getenv("V3DM$NoGPUCalls") != NULL;
         memset(buf, 0, sizeof buf);
         e = gpu_calls_off ? -25 : gpu_swi(RISC3D_GPUCaps, (int) buf, (int) sizeof buf, 0, NULL, &filled);
-        memset(&caps, 0, sizeof caps);
+        memset(&got, 0, sizeof got);
         if (e || filled < 8) {
+            caps = got;
             caps_state = -1;
         } else {
             if (filled > (int) sizeof buf)
                 filled = (int) sizeof buf;
             memset((char *) buf + (filled & ~3), 0, sizeof buf - (size_t) (filled & ~3));
-            caps.size = (uint32_t) filled;
-            caps.layouts = buf[1];
-            caps.formats = buf[2];
-            caps.present_flags = buf[3];
-            caps.align_x = (uint16_t) (buf[4] & 0xffff);
-            caps.align_y = (uint16_t) (buf[4] >> 16);
-            caps.src_rows = buf[5];
-            caps.src_pitch_align = buf[6];
-            caps.page = buf[7];
-            caps.features = buf[8];
-            caps.max_rects = filled >= 40 ? buf[9] : 256;
+            got.size = (uint32_t) filled;
+            got.layouts = buf[1];
+            got.formats = buf[2];
+            got.present_flags = buf[3];
+            got.align_x = (uint16_t) (buf[4] & 0xffff);
+            got.align_y = (uint16_t) (buf[4] >> 16);
+            got.src_rows = buf[5];
+            got.src_pitch_align = buf[6];
+            got.page = buf[7];
+            got.features = buf[8];
+            got.max_rects = filled >= 40 ? buf[9] : 256;
+            caps = got;
             caps_state = 1;
         }
         if (trace) {
@@ -1345,6 +1359,8 @@ int drm_riscos_present_yuv(const struct drm_riscos_present_yuv *y, uint32_t *fen
 {
     struct r3d_present_yuv_block b;
     struct drm_riscos_gpu_caps c;
+    double t0 = 0;
+    uint32_t bit;
     int e;
     *fence = 0;
     if (fake > 0 || !program_context)
@@ -1353,7 +1369,13 @@ int drm_riscos_present_yuv(const struct drm_riscos_present_yuv *y, uint32_t *fen
         gpu_calls_off = getenv("V3DM$NoGPUCalls") != NULL;
     if (gpu_calls_off || !drm_riscos_gpu_caps(&c))
         return -ENOTTY;
-    if (!(c.formats & (y->format == R3D_FMT_NV12_FOURCC ? R3D_CAPS_FMT_NV12_BIT : R3D_CAPS_FMT_I420_BIT)))
+    bit = y->format == R3D_FMT_NV12_FOURCC ? R3D_CAPS_FMT_NV12_BIT : R3D_CAPS_FMT_I420_BIT;
+    if (!(c.formats & bit)) {           /* (the 2D setting may have been turned on since: asked again) */
+        caps_state = 0;
+        if (!drm_riscos_gpu_caps(&c))
+            return -ENOTTY;
+    }
+    if (!(c.formats & bit))
         return -ENODEV;                 /* (not now: the 2D setting off, or Turbo Graphics has the core) */
     memset(&b, 0, sizeof b);
     b.p.size = sizeof b;
@@ -1373,11 +1395,15 @@ int drm_riscos_present_yuv(const struct drm_riscos_present_yuv *y, uint32_t *fen
     b.p.rects = y->rects;
     b.plane1 = y->plane1;
     b.plane2 = y->plane2;
+    if (stats)
+        t0 = stats_now();
     e = gpu_swi(RISC3D_Present, (int) &b, 0, 0, (int *) fence, NULL);
     if (e == -116 && b.p.rect_count) {  /* (-ESTALE: the screen changed; the driver has noted it) */
         b.p.fence = 0;
         e = gpu_swi(RISC3D_Present, (int) &b, 0, 0, (int *) fence, NULL);
     }
+    if (stats)
+        stats_note(-1, STATS_YUV_PRESENT, NULL, e, stats_now() - t0);
     if (e == -25)
         return -ENOTTY;
     if (!e && b.p.fence)
@@ -1388,16 +1414,31 @@ int drm_riscos_present_yuv(const struct drm_riscos_present_yuv *y, uint32_t *fen
 int drm_riscos_present_wait(uint32_t fence, uint64_t timeout_ns)
 {
     struct drm_riscos_gpu_caps c;
+    uint64_t start;
+    double t0 = 0;
     int cs, e;
     if (!fence)
         return 0;
     if (!drm_riscos_gpu_caps(&c) || !(c.features & DRM_RISCOS_CAPS_FENCE_WAIT))
         return -ENOTTY;
+    start = (uint64_t) drm_riscos_now_ns();
     cs = timeout_ns == ~(uint64_t) 0 || timeout_ns / 10000000u >= 0x7fffffffu ? -1
          : (int) ((timeout_ns + 9999999u) / 10000000u);
-    do                                  /* (-EINTR: Escape, or a nested wait the driver can't block in: ask again) */
-        e = gpu_swi(RISC3D_Wait, (int) fence, cs, 0, NULL, NULL);
-    while (e == -4);
+    if (stats)
+        t0 = stats_now();
+    /* (-EINTR: Escape, or a nested wait the driver can't block in: ask
+       again, for what is left of the time) */
+    while ((e = gpu_swi(RISC3D_Wait, (int) fence, cs, 0, NULL, NULL)) == -4)
+        if (cs >= 0) {
+            uint64_t gone = (uint64_t) drm_riscos_now_ns() - start;
+            if (gone >= timeout_ns) {
+                e = -110;               /* (Linux's ETIMEDOUT) */
+                break;
+            }
+            cs = (int) ((timeout_ns - gone + 9999999u) / 10000000u);
+        }
+    if (stats)
+        stats_note(-1, STATS_RISC3D_WAIT, NULL, e, stats_now() - t0);
     if (e == -25)
         return -ENOTTY;
     return e < 0 ? -from_linux_errno(-e) : 0;

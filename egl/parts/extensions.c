@@ -625,6 +625,8 @@ EGLAPI EGLBoolean EGLAPIENTRY eglPresentImageRISCOS(EGLDisplay dpy, EGLSurface s
     egl_surface *s;
     egl_image *m;
     screen_info scr;
+    unsigned presents = r3dw_presents;
+    int changed;
     ENTER();
     if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
         return EGL_FALSE;
@@ -632,18 +634,33 @@ EGLAPI EGLBoolean EGLAPIENTRY eglPresentImageRISCOS(EGLDisplay dpy, EGLSurface s
         return EGL_FALSE;
     if (!m->gpu || !m->yuv)
         return fail(EGL_BAD_PARAMETER);         /* (not a YUV image) */
-    if (s->kind != SURF_WINDOW || s->handle <= 0 || s->dmx || s->banks || s->direct || s->ovl_shown ||
-        s->r3d_ovl == R3O_ON)
+    if (s->kind != SURF_WINDOW || s->handle <= 0 || (s->fixed && !r3dw_alone(s)) || s->dmx || s->banks ||
+        s->direct || s->ovl_shown || s->r3d_ovl == R3O_ON)
         return fail(EGL_BAD_MATCH);             /* (a desktop window's surface only) */
     if (!r3d_in_program() || !r3dw_present_setting())
         return fail(EGL_BAD_MATCH);
     read_screen(&scr);
+    /* the window's size and the screen's mode as they are now, as a swap
+       does it afterwards (a program showing only pictures makes no swaps),
+       unless another thread is drawing into the surface */
+    if (!s->locked && (!s->bound || s->thread == thr())) {
+        changed = update_window_buffer(s, &scr);
+        if (changed < 0)
+            return EGL_FALSE;
+        if (changed && !surface_changed(s))
+            return fail(EGL_BAD_ALLOC);
+    }
     s->yuv_gpu = m->gpu;
+    s->swapped = 0;                     /* (the next swap's frame is shown by that swap: see swap) */
     s->yuv_failed = 0;
     est.in_swap = 1;
+    r3dw_image_surf = s;
     r3dw_present_vsync(s);
     present(d, s, &scr, NULL, 0);
+    r3dw_image_surf = NULL;
     est.in_swap = 0;
+    if (r3dw_presents == presents)
+        r3dw_late_done();               /* (nothing shown: no next present to wait at) */
     if (s->yuv_failed) {
         s->yuv_gpu = NULL;
         return fail(EGL_BAD_MATCH);

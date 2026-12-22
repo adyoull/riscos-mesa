@@ -143,8 +143,9 @@ extern "C" {
    window or menu opened over the picture in those few milliseconds can
    have that picture copied over it, until the next redraw. With
    eglPresentImageRISCOS the image's memory may then be read until the
-   next present of the surface returns (or eglDestroyImageKHR), so a
-   decoder's buffer is given back one picture later. EGL_FALSE (the
+   next present of the surface returns (or eglDestroyImageKHR,
+   eglDestroySurface, or a swap or present with nothing of the window to
+   see), so a decoder's buffer is given back one picture later. EGL_FALSE (the
    default; *Set EGL$PresentLate 1 makes EGL_TRUE every surface's
    default): waited for before returning. */
 #define EGL_PRESENT_LATE_RISCOS         0x3FEF
@@ -373,7 +374,8 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
  *   0.18 with EtnaRender 0.28 on the i.MX6: the 2D core converts and
  *   scales it into the window's visible rectangles, about 6 ms for 720p,
  *   bilinear when scaled to the size the surface is shown at). Timed as a
- *   swap (the surface's swap interval). When it returns the picture is in
+ *   swap (the surface's swap interval), and follows the window's size as a
+ *   swap does. When it returns the picture is in
  *   the screen, so the decoder can have the buffer back. Redraws of the
  *   window show it again until the surface's next eglSwapBuffers (its own
  *   GL frame) or another call. For pictures with nothing drawn over them:
@@ -381,8 +383,8 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
  *   image to a texture). The image's Y plane must start at its memory's
  *   start (plane 0 offset 0). EGL_FALSE with EGL_BAD_MATCH: the GPU
  *   can't present it here or now (RISC3D before 0.18, the 2D core's
- *   setting off, a surface on an overlay or the whole screen): draw it
- *   with GL. EGL_BAD_PARAMETER: not a YUV image.
+ *   setting off, a surface on an overlay or the whole screen, a work area
+ *   surface that isn't its window's only EGL surface): draw it with GL. EGL_BAD_PARAMETER: not a YUV image.
  *
  *   (20.3.5-32's test: with EtnaRender 0.28 the conversion is queued at
  *   the bind, which doesn't wait for it (about 6 ms for 720p on the

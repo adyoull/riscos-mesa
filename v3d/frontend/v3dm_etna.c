@@ -26,7 +26,11 @@ void v3dm_etna_resolve(struct pipe_context *pipe, struct pipe_resource *res)
     pipe->flush_resource(pipe, res);
 }
 
-void *v3dm_etna_imported;
+static void *v3dm_etna_imported;
+/* (20.3.5-32test16) held from v3dm_etna_import to v3dm_etna_import_done: a
+   YUV image's copy is made at its first bind, in any thread, while another
+   may be making an image */
+static simple_mtx_t import_lock = SIMPLE_MTX_INITIALIZER;
 
 int v3dm_etna_source(struct pipe_resource *res, struct v3dm_etna_src *s)
 {
@@ -77,6 +81,7 @@ int v3dm_etna_import(struct pipe_screen *screen, uint32_t handle, uint32_t size)
     struct etna_bo *bo = etna_bo_from_handle_riscos(etna_screen(screen)->dev, handle, size);
     if (!bo)
         return -1;
+    simple_mtx_lock(&import_lock);
     v3dm_etna_imported = bo;
     return 0;
 }
@@ -87,6 +92,7 @@ void v3dm_etna_import_done(void)
     if (v3dm_etna_imported)
         etna_bo_del((struct etna_bo *) v3dm_etna_imported);
     v3dm_etna_imported = NULL;
+    simple_mtx_unlock(&import_lock);
 }
 
 /* An imported image's memory made right for the CPU (for_read: the GPU's

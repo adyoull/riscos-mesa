@@ -443,6 +443,8 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroySurface(EGLDisplay dpy, EGLSurface surfa
     ENTER();
     if (!(d = get_display(dpy, 1)) || !(s = get_surface(d, surface)))
         return EGL_FALSE;
+    if (s->kind == SURF_WINDOW)
+        r3dw_late_done();               /* (its last present: the program's pictures are its own again) */
     if (s->bound)
         s->destroy_pending = 1;         /* when it stops being current */
     else
@@ -1143,6 +1145,7 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
     egl_surface *s;
     screen_info scr;
     int changed, is_current, hud, n_given;
+    unsigned presents = r3dw_presents;
     hud_under under;
 
     est.calls++;
@@ -1252,6 +1255,8 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
         if (s->r3d_lpres)
             r3dw_present_end_swap(s, &scr);
     }
+    if (r3dw_presents == presents)
+        r3dw_late_done();               /* (nothing presented: no next present to wait at) */
     est.in_swap = 0;
     est_tick();
     s->swaps++;

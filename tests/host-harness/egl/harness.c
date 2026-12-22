@@ -1501,6 +1501,112 @@ static void test_risc3d_present_work_area(void)
     }
 }
 
+/* eglPresentImageRISCOS and EGL_PRESENT_LATE_RISCOS, from the review of
+   22 Dec 2026 (20.3.5-32test16): a resized window, a covered one, a
+   redraw the GPU refuses, a surface destroyed, a work area surface that
+   isn't alone, and the swap after a picture */
+static void test_present_image_fixes(void)
+{
+    extern int fake_r3d_present, fake_r3d_present_screen, fake_r3d_image, fake_r3d_yuv_presents,
+        fake_r3d_yuv_present_fail, fake_r3d_yuv_sw, fake_r3d_yuv_sh, fake_r3d_present_late,
+        fake_r3d_overlap_asked, fake_r3d_scaled_ok;
+    extern unsigned fake_r3d_yuv;
+    static char room[8192 + 4096];
+    char *mem = (char *) (((uintptr_t) room + 4095) & ~(uintptr_t) 4095);
+    EGLint nv12[] = { EGL_WIDTH, 64, EGL_HEIGHT, 16, EGL_LINUX_DRM_FOURCC_EXT, 0x3231564E,
+                      EGL_DMA_BUF_PLANE0_PITCH_EXT, 64,
+                      EGL_DMA_BUF_PLANE1_OFFSET_EXT, 1024, EGL_DMA_BUF_PLANE1_PITCH_EXT, 64, EGL_NONE };
+    EGLint wa[] = { EGL_WORK_AREA_X_RISCOS, 20, EGL_WORK_AREA_Y_RISCOS, -10,
+                    EGL_WORK_AREA_WIDTH_RISCOS, 40, EGL_WORK_AREA_HEIGHT_RISCOS, 20, EGL_NONE };
+    EGLConfig cfg = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
+    PFNEGLPRESENTIMAGERISCOSPROC show = (PFNEGLPRESENTIMAGERISCOSPROC) eglGetProcAddress("eglPresentImageRISCOS");
+    PFNEGLCREATEIMAGEKHRPROC create = (PFNEGLCREATEIMAGEKHRPROC) eglGetProcAddress("eglCreateImageKHR");
+    PFNEGLDESTROYIMAGEKHRPROC destroy = (PFNEGLDESTROYIMAGEKHRPROC) eglGetProcAddress("eglDestroyImageKHR");
+    EGLContext r;
+    EGLSurface ws, fx, other;
+    EGLImageKHR y;
+    EGLint w = 0, h = 0;
+    int block[64], pres, plots, asked, i;
+
+    eglBindAPI(EGL_OPENGL_API);
+    fake_r3d_on = 1;
+    fake_r3d_present = 1;
+    fake_r3d_present_screen = 0;
+    fake_r3d_scaled_ok = 1;
+    fake_r3d_image = 1;
+    fake_r3d_yuv = 5;
+    r = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    fake_open_window(0x3200, 200, 300, 400, 460, 0, 0);         /* 100x80 */
+    ws = eglCreateWindowSurface(dpy, cfg, 0x3200, NULL);
+    y = create(dpy, EGL_NO_CONTEXT, EGL_MEMORY_RISCOS, mem, nv12);
+    CHECK(ws != EGL_NO_SURFACE && y != EGL_NO_IMAGE_KHR, "present image fixes: set up");
+
+    /* resized with no swap in between */
+    CHECK(show(dpy, ws, y) && fake_r3d_yuv_sw == 100 && fake_r3d_yuv_sh == 80, "present image: at the window's size");
+    fake_open_window(0x3200, 200, 300, 480, 500, 0, 0);         /* 140x100 */
+    CHECK(show(dpy, ws, y) && fake_r3d_yuv_sw == 140 && fake_r3d_yuv_sh == 100 &&
+          eglQuerySurface(dpy, ws, EGL_WIDTH, &w) && eglQuerySurface(dpy, ws, EGL_HEIGHT, &h) && w == 140 && h == 100,
+          "present image: the window resized, shown at its new size at once (%dx%d, surface %dx%d)",
+          fake_r3d_yuv_sw, fake_r3d_yuv_sh, w, h);
+
+    /* the swap after a picture isn't one of a run of GL frames */
+    eglMakeCurrent(dpy, ws, ws, r);
+    clear(0, 0, 1); eglSwapBuffers(dpy, ws);
+    asked = fake_r3d_overlap_asked;
+    clear(0, 0, 1); eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_overlap_asked == asked + 1, "GL frame after GL frame: overlapped");
+    CHECK(show(dpy, ws, y), "present image: with a context current");
+    asked = fake_r3d_overlap_asked;
+    clear(0, 0, 1); eglSwapBuffers(dpy, ws);
+    CHECK(fake_r3d_overlap_asked == asked, "present image, then a GL frame: that frame shown, not the one before");
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+
+    /* a redraw the GPU refuses: plotted, not left as it is */
+    CHECK(show(dpy, ws, y), "present image: again");
+    pres = fake_r3d_yuv_presents;
+    block[0] = 0x3200;
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_r3d_yuv_presents == pres + 1, "present image: a redraw shows it again");
+    fake_r3d_yuv_present_fail = 1;
+    plots = fake_plots;
+    block[0] = 0x3200;
+    CHECK(eglRedrawWindowRISCOS(dpy, block) && fake_plots > plots,
+          "present image: a redraw the GPU refuses is plotted (%d plots)", fake_plots - plots);
+    fake_r3d_yuv_present_fail = 0;
+
+    /* late presents: waited for when nothing follows */
+    eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_TRUE);
+    CHECK(show(dpy, ws, y) && fake_r3d_present_late == 1, "present late: queued");
+    fake_open_window(0x3200, 200, 300, 200, 300, 0, 0);         /* (nothing of it to see) */
+    pres = fake_r3d_yuv_presents;
+    show(dpy, ws, y);
+    CHECK(fake_r3d_yuv_presents == pres && fake_r3d_present_late == 0,
+          "present late: nothing to show, the one before waited for (%d)", fake_r3d_present_late);
+    fake_open_window(0x3200, 200, 300, 400, 460, 0, 0);
+    CHECK(show(dpy, ws, y) && fake_r3d_present_late == 1, "present late: queued again");
+    eglDestroySurface(dpy, ws);
+    CHECK(fake_r3d_present_late == 0, "present late: the surface destroyed, its last present waited for");
+
+    /* a work area surface: only when it's alone in its window */
+    fake_open_window(0x3200, 200, 300, 500, 420, 10, -4);
+    fx = eglCreateWindowSurface(dpy, cfg, 0x3200, wa);
+    CHECK(show(dpy, fx, y), "present image: a work area surface, alone in its window");
+    other = eglCreateWindowSurface(dpy, cfg, 0x3200, NULL);
+    CHECK(other != EGL_NO_SURFACE && !show(dpy, fx, y) && eglGetError() == EGL_BAD_MATCH,
+          "present image: not alone: EGL_BAD_MATCH");
+    eglDestroySurface(dpy, other);
+    eglDestroySurface(dpy, fx);
+    destroy(dpy, y);
+    eglDestroyContext(dpy, r);
+    fake_r3d_yuv = 0;
+    fake_r3d_image = 0;
+    fake_r3d_present = 0;
+    fake_r3d_scaled_ok = 0;
+    fake_r3d_on = 0;
+    for (i = 0; i < FAKE_MAX_WINDOWS; i++)
+        if (fake_windows[i].handle == 0x3200)
+            fake_windows[i].handle = 0;
+}
+
 /* Scaled windows (a render size, or a window scale) presented too: the
    GPU scales the frame to the visible area first (GPU library version 8);
    with an older library, plotted as before */
@@ -3374,6 +3480,7 @@ static void *run(void *arg)
     test_risc3d_present();
     test_risc3d_present_scaled();
     test_risc3d_present_work_area();
+    test_present_image_fixes();
     test_trgb_screen();
     test_565();
     test_overlay(dpy);          /* last: hooks in the fake VideoOverlay */

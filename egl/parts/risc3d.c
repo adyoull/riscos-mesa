@@ -591,11 +591,31 @@ static int r3dw_present_late(const egl_surface *s)
     return var;
 }
 
+/* The presents asked of the GPU library so far, and whether the last was
+   to be waited for at the next (EGL_PRESENT_LATE_RISCOS). Where no next
+   one follows in this call (a swap or an image with nothing to show: the
+   window covered or shut; the surface going), r3dw_late_done waits for
+   it now, as the program may write that picture's memory from here on
+   (20.3.5-32test16) */
+static unsigned r3dw_presents;
+static int r3dw_late_on;
+static egl_surface *r3dw_image_surf;    /* eglPresentImageRISCOS's, during the call */
+
+static void r3dw_late_done(void)
+{
+    if (r3dw_late_on) {
+        r3dw_late_on = 0;
+        r3d_present_late(0);
+    }
+}
+
 /* n rectangles (6 ints each) of s presented: its GL frame, or its picture */
 static int r3dw_present_rects(egl_surface *s, const int *px, int n, int shown_w, int shown_h)
 {
     int r;
-    r3d_present_late(r3dw_present_late(s));
+    r3dw_presents++;
+    r3dw_late_on = r3dw_present_late(s);
+    r3d_present_late(r3dw_late_on);
     if (s->yuv_gpu)                     /* (20.3.5-32) eglPresentImageRISCOS's picture, filling the surface */
         return r3d_present_yuv(s->yuv_gpu, px, n, shown_w ? shown_w : s->w, shown_h ? shown_h : s->h);
     if (!s->r3d_lpres)
@@ -615,21 +635,27 @@ static void r3dw_present_collected(egl_display *d)
     egl_context *c = thr()->active;
     egl_surface *s = r3dw_pres.s;
     os_rect all;
-    int n = r3dw_pres.n, i, r, block[11];
+    int n = r3dw_pres.n, i, r, was, block[11];
     _kernel_swi_regs regs;
 
     if (!n)
         return;
     r3dw_pres.n = 0;
     if (s->yuv_gpu) {                   /* (20.3.5-32) a YUV picture: shown, or the caller told */
-        s->yuv_failed = r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h);
-        if (s->yuv_failed)
-            est.gpu_refused++;
-        else
+        r = r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h);
+        if (r == 0) {
             est.gpu_shown++;
-        return;
+            return;
+        }
+        if (r3dw_image_surf == s) {     /* (the first failure: a later part shown doesn't undo it) */
+            if (!s->yuv_failed)
+                s->yuv_failed = r;
+            est.gpu_refused++;
+            return;
+        }
+        s->yuv_gpu = NULL;              /* (a redraw, nobody to tell: the surface's own frame instead) */
     }
-    r = s->r3d_lpres || (c && c->r3d && c->draw == s)
+    r = !s->r3d_pres ? -ENOENT : s->r3d_lpres || (c && c->r3d && c->draw == s)
         ? r3dw_present_rects(s, r3dw_pres.px, n, r3dw_pres.shown_w, r3dw_pres.shown_h) : -ENOENT;
     if (r == 0) {
         est.gpu_shown++;
@@ -666,10 +692,11 @@ static void r3dw_present_collected(egl_display *d)
     block[3] = all.x1 - r3dw_pres.wa_dx;
     block[4] = all.y1 - r3dw_pres.wa_dy;
     regs.r[1] = (int) block;
+    was = s->r3d_pres;
     s->r3d_pres = 0;                    /* (for plot_loop: plot it) */
     if (_kernel_swi(Wimp_UpdateWindow, &regs, &regs) == NULL)
         plot_loop(d, block[0], s, block, regs.r[0]);
-    s->r3d_pres = 1;
+    s->r3d_pres = was;
 }
 
 /* eglPlotSurfaceRISCOS from a thread other than the one s's context is

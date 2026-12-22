@@ -20,6 +20,8 @@
 #                   (tests/host-harness/mesa/perf.sh; needs valgrind)
 #   egl             libEGL and libbcm_host against a fake RISC OS
 #                   (tests/host-harness/egl, over 400 checks)
+#   libc            the GPU library's own vasprintf (v3d/frontend/v3dm_libc.c)
+#                   (tests/host-harness/libc)
 #   sdl             SDL's GL glue with emulated SWIs (tests/host-harness)
 #   sdl-wimp        SDL's Wimp event handling: desktop quit, close icon,
 #                   icon bar menu (tests/host-harness/sdl-wimp)
@@ -156,6 +158,7 @@ else
     skip perf "needs valgrind"
 fi
 step egl egl_harness
+step libc sh -c "gcc -fno-builtin -Wall -o '$OUT/libc' '$H/libc/vasprintf.c' && '$OUT/libc'"
 step sdl sdl_harness
 step sdl-wimp env SDL="$SRC/SDL-release-$SDL_V" OUT="$OUT/sdl-wimp" "$H/sdl-wimp/run.sh"
 step sdl-sem env SDL="$SRC/SDL-release-$SDL_V" OUT="$OUT/sdl-sem" "$H/sdl-sem/run.sh"

@@ -443,7 +443,7 @@ struct v3dm_image {
     struct v3dm_image *next;
     uint32_t synced;            /* etnaviv: the level's sequence number when last made right for the CPU (0 never) */
     /* (20.3.5-32, EGL_RISCOS_image_memory_yuv) a YUV image: res is an RGB
-       copy of the GPU's own, made again from the program's YUV memory
+       copy of the GPU's own (NULL until the first bind), made again from the program's YUV memory
        (imported as yuv_handle) by the GPU each time the image is bound
        to a texture (yuv set: the 2D request with its source and
        destination filled in) */
@@ -451,6 +451,7 @@ struct v3dm_image {
     struct drm_riscos_etna_2d *yuv;
     void *yuv_bo;               /* the picture's memory as Mesa's etnaviv holds it (closes yuv_handle) */
     int yuv_cached;             /* the CPU caches the picture's memory: cleaned before each conversion */
+    int yuv_made;               /* res has had a picture put in it */
 };
 
 static simple_mtx_t images_lock = SIMPLE_MTX_INITIALIZER;
@@ -601,6 +602,16 @@ static void image_free(struct v3dm_image *m)
     FREE(m);
 }
 
+/* onto the list, m filled in (other threads walk it) */
+static v3dm_image *image_link(v3dm_image *m)
+{
+    simple_mtx_lock(&images_lock);
+    m->next = images;
+    images = m;
+    simple_mtx_unlock(&images_lock);
+    return m;
+}
+
 static v3dm_image *image_add(struct pipe_resource *r)
 {
     v3dm_image *m = CALLOC_STRUCT(v3dm_image);
@@ -610,11 +621,7 @@ static v3dm_image *image_add(struct pipe_resource *r)
         return NULL;
     }
     m->res = r;
-    simple_mtx_lock(&images_lock);
-    m->next = images;
-    images = m;
-    simple_mtx_unlock(&images_lock);
-    return m;
+    return image_link(m);
 }
 
 /* ---- YUV images (20.3.5-32, EGL_RISCOS_image_memory_yuv) ----
@@ -657,7 +664,12 @@ static const char *etna_2d_state(unsigned state)
 unsigned v3dm_yuv_formats(void)
 {
     struct drm_riscos_etna_2d a;
+    const char *name = drm_riscos_device();
     int r;
+    /* (eglQueryString and eglCreateImage ask: Mesa's driver isn't started
+       on a GPU that can't have them, or on none) */
+    if (!name || strcmp(name, "etnaviv"))
+        return 0;
     if (!v3dm_init() || dev.kind != KIND_ETNAVIV || dev.no_import)
         return 0;
     memset(&a, 0, sizeof a);
@@ -725,16 +737,68 @@ static int yuv_convert(struct pipe_resource *res, struct drm_riscos_etna_2d *a, 
     return 0;
 }
 
+/* m's RGB copy, made at its first bind (images_lock held): a picture only
+   ever shown by v3dm_present_yuv needs none (1280x720: 3.5 MB an image,
+   and a video decoder has 4 or more; from 20.3.5-32test16). A buffer of
+   the GPU's, write-combined (the CPU never reads it), rows a multiple of
+   64 bytes and the height of 4, as Mesa's etnaviv and the resolve engine
+   take linear memory */
+static int yuv_copy(struct v3dm_image *m)
+{
+    struct drm_riscos_etna_2d *a = m->yuv;
+    struct drm_etnaviv_gem_new nw;
+    struct pipe_resource t, *r = NULL;
+    unsigned stride = (a->src_width * 4 + 63) & ~63u;
+    if (m->res)
+        return 0;
+    memset(&nw, 0, sizeof nw);
+    nw.size = (uint64_t) stride * ((a->src_height + 3) & ~3u);
+    nw.flags = ETNA_BO_WC;
+    if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_NEW, &nw)) {
+        snprintf(dev.error, sizeof dev.error, "no GPU memory for the picture's RGB copy (%d)", errno);
+        return -ENOMEM;
+    }
+    memset(&t, 0, sizeof t);
+    t.target = PIPE_TEXTURE_2D;
+    t.format = PIPE_FORMAT_B8G8R8X8_UNORM;     /* (the 2D core's A8R8G8B8: B, G, R, A bytes) */
+    t.width0 = a->src_width;
+    t.height0 = a->src_height;
+    t.depth0 = 1;
+    t.array_size = 1;
+    t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR;
+    if (!v3dm_etna_import(dev.screen, nw.handle, (uint32_t) nw.size)) {
+        r = from_handle(&t, nw.handle, stride);
+        v3dm_etna_import_done();        /* (the resource holds it now, or it's closed) */
+    }
+    if (!r) {
+        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the picture's RGB copy");
+        return -EINVAL;
+    }
+    a->dst_handle = etna_resource_handle(r);
+    if (!a->dst_handle) {
+        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv gave no buffer for the RGB copy");
+        pipe_resource_reference(&r, NULL);
+        return -EINVAL;
+    }
+    a->dst_stride = stride;
+    a->dst_width = a->src_width;
+    a->dst_height = a->src_height;
+    m->res = r;
+    if (dev.trace)
+        fprintf(stderr, "v3dm: YUV image %p: its RGB copy, %ux%u, %s\n", (void *) m, a->src_width, a->src_height,
+                v3dm_etna_samples_directly(r) ? "sampled as it is (the GPU reads linear textures)"
+                                              : "sampled through Mesa's tiled copy (the resolve engine)");
+    return 0;
+}
+
 static v3dm_image *image_make_yuv(void *base, size_t size, unsigned width, unsigned height, unsigned fourcc,
                                   const unsigned *offsets, const unsigned *pitches, unsigned flags)
 {
     struct drm_etnaviv_gem_userptr up;
-    struct drm_etnaviv_gem_new nw;
     struct drm_riscos_etna_2d *a;
-    struct pipe_resource t, *r;
     struct v3dm_image *m;
     void *bo;
-    unsigned c_rows = (height + 1) / 2, c_bytes, stride;
+    unsigned c_rows = (height + 1) / 2, c_bytes;
     uintptr_t missing = 0;
     uint64_t end;
     int uncached;
@@ -809,38 +873,6 @@ static v3dm_image *image_make_yuv(void *base, size_t size, unsigned width, unsig
         free(a);
         return NULL;
     }
-    /* the RGB copy: a buffer of the GPU's, write-combined (the CPU never
-       reads it), rows a multiple of 64 bytes and the height of 4, as
-       Mesa's etnaviv and the resolve engine take linear memory */
-    stride = (width * 4 + 63) & ~63u;
-    memset(&nw, 0, sizeof nw);
-    nw.size = (uint64_t) stride * ((height + 3) & ~3u);
-    nw.flags = ETNA_BO_WC;
-    if (drmIoctl(dev.fd, DRM_IOCTL_ETNAVIV_GEM_NEW, &nw)) {
-        snprintf(dev.error, sizeof dev.error, "no GPU memory for the picture's RGB copy (%d)", errno);
-        v3dm_etna_bo_release(bo);
-        free(a);
-        return NULL;
-    }
-    memset(&t, 0, sizeof t);
-    t.target = PIPE_TEXTURE_2D;
-    t.format = PIPE_FORMAT_B8G8R8X8_UNORM;     /* (the 2D core's A8R8G8B8: B, G, R, A bytes) */
-    t.width0 = width;
-    t.height0 = height;
-    t.depth0 = 1;
-    t.array_size = 1;
-    t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR;
-    r = NULL;
-    if (!v3dm_etna_import(dev.screen, nw.handle, (uint32_t) nw.size)) {
-        r = from_handle(&t, nw.handle, stride);
-        v3dm_etna_import_done();        /* (the resource holds it now, or it's closed) */
-    }
-    if (!r) {
-        snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv refused the picture's RGB copy");
-        v3dm_etna_bo_release(bo);
-        free(a);
-        return NULL;
-    }
     a->op = DRM_RISCOS_2D_YUV;
     a->flags = flags & V3DM_YUV_BT709 ? DRM_RISCOS_2D_F_BT709 : 0;
     a->src_handle = up.handle;
@@ -857,22 +889,10 @@ static v3dm_image *image_make_yuv(void *base, size_t size, unsigned width, unsig
         a->u_offset = offsets[1];
         a->v_offset = fourcc == DRM_FORMAT_NV12 ? 0 : offsets[2];
     }
-    a->dst_handle = etna_resource_handle(r);
-    a->dst_stride = stride;
-    a->dst_width = width;
-    a->dst_height = height;
-    /* converted once now, so an image the 2D core can't make is refused
-       here rather than drawn black */
-    if (!a->dst_handle || yuv_convert(r, a, uncached ? NULL : bo)) {
-        if (!a->dst_handle)
-            snprintf(dev.error, sizeof dev.error, "Mesa's etnaviv gave no buffer for the RGB copy");
-        pipe_resource_reference(&r, NULL);
-        v3dm_etna_bo_release(bo);
-        free(a);
-        return NULL;
-    }
-    m = image_add(r);
+    /* (the RGB copy, and a->dst_*, at the first bind: yuv_copy) */
+    m = CALLOC_STRUCT(v3dm_image);
     if (!m) {
+        snprintf(dev.error, sizeof dev.error, "no memory");
         v3dm_etna_bo_release(bo);
         free(a);
         return NULL;
@@ -880,9 +900,8 @@ static v3dm_image *image_make_yuv(void *base, size_t size, unsigned width, unsig
     m->yuv_handle = up.handle;
     m->yuv_bo = bo;
     m->yuv_cached = !uncached;
-    m->yuv = a;                         /* (the program can't bind m before it has it; a fence wait in
-                                           between may make the copy right for the CPU once: harmless) */
-    return m;
+    m->yuv = a;
+    return image_link(m);
 }
 
 /* (20.3.5-32, interface version 16) a YUV image's picture presented
@@ -936,8 +955,7 @@ int v3dm_present_yuv(v3dm_image *m, const int *rects, unsigned n, unsigned sw, u
     }
     y.rect_count = n;
     y.rects = rects;
-    if (present_pending_wait())
-        return -EIO;
+    (void) present_pending_wait();      /* (the one before: its failure isn't this one's) */
     r = drm_riscos_present_yuv(&y, &fence);
     if (r) {
         if (dev.trace)
@@ -974,10 +992,8 @@ v3dm_image *v3dm_image_create_yuv(void *base, size_t size, unsigned width, unsig
 {
     v3dm_image *m = image_make_yuv(base, size, width, height, fourcc, offsets, pitches, flags);
     if (dev.trace && m)
-        fprintf(stderr, "v3dm: YUV image %p over %p, %ux%u %.4s, %s; its RGB copy %s\n", (void *) m, base, width,
-                height, (const char *) &fourcc, flags & V3DM_YUV_BT709 ? "BT.709" : "BT.601",
-                v3dm_etna_samples_directly(m->res) ? "sampled as it is (the GPU reads linear textures)"
-                                                   : "sampled through Mesa's tiled copy (the resolve engine)");
+        fprintf(stderr, "v3dm: YUV image %p over %p, %ux%u %.4s, %s\n", (void *) m, base, width, height,
+                (const char *) &fourcc, flags & V3DM_YUV_BT709 ? "BT.709" : "BT.601");
     else if (dev.trace)
         fprintf(stderr, "v3dm: no YUV image over %p (%s)\n", base, dev.error);
     return m;
@@ -998,7 +1014,7 @@ static unsigned image_needs_sync(const struct v3dm_image *m)
 void v3dm_images_for_cpu(void)
 {
     struct v3dm_image *m, **p, *freed = NULL;
-    struct pipe_resource **res = NULL;
+    struct { struct pipe_resource *res; unsigned seqno; } *res = NULL;
     unsigned n = 0, i;
     if (dev.kind != KIND_ETNAVIV || (!images && !images_gone))
         return;
@@ -1034,20 +1050,32 @@ void v3dm_images_for_cpu(void)
         i = 0;
         for (m = images; m && i < n; m = m->next)
             if (image_needs_sync(m)) {
-                m->synced = v3dm_etna_seqno(m->res);
-                pipe_resource_reference(&res[i++], m->res);
+                res[i].seqno = v3dm_etna_seqno(m->res);
+                pipe_resource_reference(&res[i++].res, m->res);
             }
         for (m = images_gone; m && i < n; m = m->next)
             if (image_needs_sync(m)) {
-                m->synced = v3dm_etna_seqno(m->res);
-                pipe_resource_reference(&res[i++], m->res);
+                res[i].seqno = v3dm_etna_seqno(m->res);
+                pipe_resource_reference(&res[i++].res, m->res);
             }
         n = i;
     }
     simple_mtx_unlock(&images_lock);
-    for (i = 0; res && i < n; i++) {
-        v3dm_etna_sync(res[i], 1, 0);
-        pipe_resource_reference(&res[i], NULL);
+    for (i = 0; res && i < n; i++)
+        v3dm_etna_sync(res[i].res, 1, 0);
+    if (res) {                          /* (noted only now: another thread waiting for the same image waits too) */
+        simple_mtx_lock(&images_lock);
+        for (i = 0; i < n; i++) {
+            for (m = images; m && m->res != res[i].res; m = m->next)
+                ;
+            for (m = m ? m : images_gone; m && m->res != res[i].res; m = m->next)
+                ;
+            if (m)
+                m->synced = res[i].seqno;
+        }
+        simple_mtx_unlock(&images_lock);
+        for (i = 0; i < n; i++)
+            pipe_resource_reference(&res[i].res, NULL);
     }
     free(res);
     while (freed) {
@@ -1107,7 +1135,11 @@ int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n)
         simple_mtx_unlock(&images_lock);
         return -EINVAL;
     }
-    res = m->res;
+    res = m->res;                       /* (NULL: a YUV image's copy, not made yet; the GPU never draws into it) */
+    if (m->yuv) {
+        simple_mtx_unlock(&images_lock);
+        return 0;
+    }
     if (dev.kind != KIND_ETNAVIV || !dev.screen->set_damage_region) {
         simple_mtx_unlock(&images_lock);
         return 0;
@@ -1154,16 +1186,23 @@ static bool get_egl_image(struct pipe_frontend_screen *fscreen, void *image, str
     struct v3dm_image *m;
     struct drm_riscos_etna_2d yuv;
     void *yuv_bo = NULL;
-    bool is_yuv = false;
+    bool is_yuv = false, had_picture = false;
     (void) fscreen;
     simple_mtx_lock(&images_lock);
     for (m = images; m && m != image; m = m->next)
         ;
     if (m) {
+        if (m->yuv && yuv_copy(m)) {
+            simple_mtx_unlock(&images_lock);
+            if (dev.trace)
+                fprintf(stderr, "v3dm: YUV image %p: %s\n", image, dev.error);
+            return false;
+        }
         if (m->yuv) {                   /* (converted below, without the lock: it takes a few ms) */
             yuv = *m->yuv;
             yuv_bo = m->yuv_cached ? m->yuv_bo : NULL;     /* (held while out->texture is: m can't go) */
             is_yuv = true;
+            had_picture = m->yuv_made;
         } else if (dev.kind == KIND_ETNAVIV) {  /* (the program's writes reach the GPU: see image_make_etna) */
             v3dm_etna_sync(m->res, 0, 1);
         }
@@ -1176,9 +1215,24 @@ static bool get_egl_image(struct pipe_frontend_screen *fscreen, void *image, str
     simple_mtx_unlock(&images_lock);
     /* (20.3.5-32) a YUV image: a bind says the program's memory has a new
        picture, so the RGB copy is made again from it (if the 2D core
-       refuses now, the last picture stays: V3DM$Trace says why) */
-    if (is_yuv && yuv_convert(out->texture, &yuv, yuv_bo) && dev.trace)
-        fprintf(stderr, "v3dm: YUV image %p: %s\n", image, dev.error);
+       refuses now, the last picture stays, or with none before the bind
+       is refused: V3DM$Trace says why) */
+    if (is_yuv && yuv_convert(out->texture, &yuv, yuv_bo)) {
+        if (dev.trace)
+            fprintf(stderr, "v3dm: YUV image %p: %s\n", image, dev.error);
+        if (!had_picture) {
+            pipe_resource_reference(&out->texture, NULL);
+            return false;
+        }
+    } else if (is_yuv && !had_picture) {
+        simple_mtx_lock(&images_lock);
+        for (m = images; m && m != image; m = m->next)
+            ;
+        if (m)
+            m->yuv_made = 1;
+        simple_mtx_unlock(&images_lock);
+        return true;
+    }
     return m != NULL;
 }
 
@@ -2310,7 +2364,7 @@ static int present_pending_wait(void)
 {
     uint32_t f = dev.present_pending;
     dev.present_pending = 0;
-    return f ? present_fence_wait(f) : 0;
+    return f ? present_fence_wait(f) : 0;       /* (says so in V3DM$Trace if it failed) */
 }
 
 /* a present's fence: waited for now, or (late) left for the next */
@@ -2429,8 +2483,7 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     unsigned done = 0;
     if (dev.etna_no_present)
         return -ENOTTY;
-    if (present_pending_wait())
-        return -EIO;
+    (void) present_pending_wait();      /* (the one before: its failure isn't this one's) */
     gt_finish(c);
     /* The present's copies are made in a context of their own: the frame
        shown (the one before) was submitted at the last swap, while the

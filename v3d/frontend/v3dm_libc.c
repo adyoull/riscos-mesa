@@ -14,6 +14,12 @@
  * - mmap64, munmap, mprotect, poll: panthor (Mali Valhall's kernel
  *   driver, not PanRender's) and pandecode's debug dumps; they fail.
  * - getpagesize: RISC OS's pages are 4 KB.
+ * - vasprintf, asprintf (20.3.5-32): UnixLib has them, but its first pass,
+ *   which works out the length, takes a long long argument (%llx) as an
+ *   int, so the arguments after it are read from the wrong place: panfrost
+ *   labels every buffer with "%s format=%s extent=%ux%ux%u ...
+ *   modifier=0x%<PRIx64>%s", and the last %s was read from address
+ *   &08000000. Made here from vsnprintf, which is right.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
@@ -22,6 +28,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 
@@ -36,6 +43,8 @@ void perror(const char *s);
 long random(void);
 int strncasecmp(const char *a, const char *b, size_t n);
 char *strncat(char *d, const char *s, size_t n);
+int vasprintf(char **out, const char *format, va_list ap);
+int asprintf(char **out, const char *format, ...);
 
 int getpagesize(void)
 {
@@ -122,4 +131,36 @@ char *strncat(char *d, const char *s, size_t n)
         *p++ = *s++;
     *p = 0;
     return d;
+}
+
+int vasprintf(char **out, const char *format, va_list ap)
+{
+    char small[256];                    /* (not NULL and 0: a real buffer is what everything passes) */
+    va_list again;
+    char *p;
+    int n;
+    *out = NULL;
+    va_copy(again, ap);
+    n = vsnprintf(small, sizeof small, format, ap);
+    if (n >= 0 && (p = malloc((size_t) n + 1)) != NULL) {
+        if ((size_t) n < sizeof small)
+            memcpy(p, small, (size_t) n + 1);
+        else
+            vsnprintf(p, (size_t) n + 1, format, again);
+        *out = p;
+    } else {
+        n = -1;
+    }
+    va_end(again);
+    return n;
+}
+
+int asprintf(char **out, const char *format, ...)
+{
+    va_list ap;
+    int n;
+    va_start(ap, format);
+    n = vasprintf(out, format, ap);
+    va_end(ap);
+    return n;
 }
