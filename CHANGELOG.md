@@ -4,7 +4,11 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
-## 20.3.5-33 (in development)
+## 20.3.5-33: windows that went black, software drawing in two threads, and fixes from a full review
+
+A full review of the code found that a window the GPU shows could go black when it was redrawn, in programs with several windows or that let go of their context, and that drawing in software from two threads at once gave wrong pictures. Both are fixed, with a number of smaller faults. Checked on a Pi 4 and an ARMX6: the redraw test that fails five of its nine checks on 20.3.5-32 passes on both, and drawing speed is as in 20.3.5-32.
+
+It takes the place of 20.3.5-32, which was withdrawn soon after it was published because of the black windows; everything listed under 20.3.5-32 below is in this release.
 
 - **From a full review of the code (22 Dec 2026; 33test1):**
   - **A window the GPU shows went black on a redraw** when the program had gone on to another window's context, or had released its context (`eglMakeCurrent` with `EGL_NO_CONTEXT`, `SDL_GL_MakeCurrent` with NULL), until its next frame. The frame is now shown from the context it was drawn in, and is kept when that context moves on to another window or is destroyed. Letting go of a context every frame costs no more than before.
@@ -18,8 +22,9 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
   - **SDL:** `SDL_WaitEvent` sees a key let go, and Shift, Ctrl or Alt, with the pointer outside the window. A window surface whose sprite can't be made is no longer freed twice. OpenGL isn't left drawing into a closed window's memory.
   - **GLUT:** a full screen window covers the new screen after a screen mode change, and other windows can grow as big as it.
   - **Build:** `build-v3d.sh` starts afresh when its patch, the toolchain or the compiler flags change; a file dropped from the patch could keep its old object.
+  - **Tests:** a new test, `gpu-redraw`, checks from the screen that windows keep their picture, and times letting go of the context every frame (Pi 4: 0.24 ms a frame against 0.23 kept). A swap with three damage rectangles takes 12 ms on the Pi 4, from 22. `gpu-yuvpresent` and it wait for each present whatever `EGL$PresentLate` says.
 
-## 20.3.5-32: video and program memory on the i.MX6, more of RISC3D 0.17, and fixes from a review
+## 20.3.5-32 (withdrawn): video and program memory on the i.MX6, more of RISC3D 0.17, and fixes from a review
 
 On the i.MX6 (ARMX6), programs that draw into their own memory (browsers) and programs that show video do much less work: only the parts that changed are copied, and a hardware video decoder's pictures are converted and shown by the GPU. On the RK3399, two faults that stopped every program from drawing are fixed, but that isn't confirmed on one yet. Drawing speed on the Pi 4 isn't changed on purpose. RISC3D's stats panel counts frames above 100 a second.
 
