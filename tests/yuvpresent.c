@@ -255,6 +255,8 @@ int main(int argc, char **argv)
     }
     win = open_window(16, 48, W, H);
     ws = eglCreateWindowSurface(dpy, cfg, win, NULL);
+    if (ws != EGL_NO_SURFACE)           /* whatever EGL$PresentLate says: the screen is read at once */
+        eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_FALSE);
     ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, es2);
     CHECK(ws != EGL_NO_SURFACE && ctx != EGL_NO_CONTEXT && eglMakeCurrent(dpy, ws, ws, ctx),
           "a 1280x720 window, its surface and a GLES 2 context");
@@ -290,6 +292,8 @@ int main(int argc, char **argv)
     /* a 640x360 window over it: the picture scaled down */
     win2 = open_window(96, 128, W / 2, H / 2);
     ws2 = win2 ? eglCreateWindowSurface(dpy, cfg, win2, NULL) : EGL_NO_SURFACE;
+    if (ws2 != EGL_NO_SURFACE)
+        eglSurfaceAttrib(dpy, ws2, EGL_PRESENT_LATE_RISCOS, EGL_FALSE);
     poll_some(4);
     ok = ws2 != EGL_NO_SURFACE && present_image(dpy, ws2, img);
     CHECK(ok, "presented into a 640x360 window, scaled (error %x)", ok ? 0x3000 : eglGetError());

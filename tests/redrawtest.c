@@ -10,7 +10,8 @@
  *   5. a swap with three damage rectangles;
  *   6. the context destroyed: its window redrawn.
  * and times swaps with the context released and made current every frame.
- * Results go to -o FILE. It takes a couple of seconds; no keys needed.
+ * -nofill: windows with no background colour, so that the Wimp doesn't fill
+ * them before each redraw. Results go to -o FILE. It takes a couple of seconds; no keys needed.
  *
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
@@ -38,7 +39,7 @@
 static FILE *out;
 static EGLDisplay dpy;
 static EGLSurface surf[2];
-static int handle[2], x0[2] = { 200, 900 }, y0 = 300, checks, fails, use_thread, redraws;
+static int handle[2], x0[2] = { 200, 900 }, y0 = 300, checks, fails, use_thread, redraws, no_fill;
 
 static void say(const char *fmt, ...)
 {
@@ -132,7 +133,7 @@ static void check(const char *what, int w, unsigned rgb)
 {
     _kernel_swi_regs r;
     int i, sh, good = 0;
-    long long c[4];
+    long long c[4], mid;
     redraws = 0;
     r.r[0] = handle[w];
     r.r[1] = 0; r.r[2] = -H * 2; r.r[3] = W * 2; r.r[4] = 0;
@@ -145,11 +146,24 @@ static void check(const char *what, int w, unsigned rgb)
         c[i] = read_point(x0[w] / 2 + (i & 1 ? W - 10 : 10), sh - y0 / 2 - (i & 2 ? H - 10 : 10));
         good += colour_is(c[i], rgb);
     }
+    mid = read_point(x0[w] / 2 + W / 2, sh - y0 / 2 - H / 2);
     checks++;
     if (good != 4 || !redraws)
         fails++;
     say("%s: %s (%d redraws, colours &%X &%X &%X &%X)\n", what, good == 4 && redraws ? "ok" : "FAIL", redraws,
         (unsigned) c[0], (unsigned) c[1], (unsigned) c[2], (unsigned) c[3]);
+    if (good != 4) {                    /* was it only late? */
+        double t = hr_seconds(), ms = 0;
+        do {
+            for (i = good = 0; i < 4; i++) {
+                c[i] = read_point(x0[w] / 2 + (i & 1 ? W - 10 : 10), sh - y0 / 2 - (i & 2 ? H - 10 : 10));
+                good += colour_is(c[i], rgb);
+            }
+            ms = 1000 * (hr_seconds() - t);
+        } while (good != 4 && ms < 500);
+        say("    the middle was %s; the corners %s %.2f ms later\n", colour_is(mid, rgb) ? "right" : "wrong",
+            good == 4 ? "came right" : "were still wrong", ms);
+    }
 }
 
 static void frame(int w, unsigned rgb)
@@ -175,6 +189,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "-o") && i + 1 < argc)
             out = fopen(argv[++i], "w");
+        else if (!strcmp(argv[i], "-nofill"))
+            no_fill = 1;                /* the Wimp doesn't fill the windows' background first */
     r.r[0] = 380; r.r[1] = TASK; r.r[2] = (int) "RedrawTest"; r.r[3] = (int) messages;
     if (_kernel_swi(Wimp_Initialise, &r, &r) != NULL) { say("no desktop\n"); return 1; }
     task = r.r[1];
@@ -185,6 +201,8 @@ int main(int argc, char **argv)
         wb[7] = (int) 0x87000002u;
         wb[8] = 7 | (2 << 8) | (7 << 16) | (7 << 24);           /* (black, where nothing is drawn) */
         wb[9] = 3 | (1 << 8) | (12 << 16);
+        if (no_fill)
+            wb[8] = (wb[8] & 0xFFFFFF) | 0xFF000000;
         wb[11] = -H * 2; wb[12] = W * 2;
         wb[14] = 0x07000019;
         memcpy(&wb[18], "RedrawTest", 11);
@@ -201,8 +219,11 @@ int main(int argc, char **argv)
     if (!eglChooseConfig(dpy, attrs, &cfg, 1, &n) || n < 1) { say("no config\n"); return 1; }
     a = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
     b = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
-    for (i = 0; i < 2; i++)
+    for (i = 0; i < 2; i++) {
         surf[i] = eglCreateWindowSurface(dpy, cfg, handle[i], NULL);
+        /* waited for, whatever EGL$PresentLate says: the screen is read at once */
+        eglSurfaceAttrib(dpy, surf[i], EGL_PRESENT_LATE_RISCOS, EGL_FALSE);
+    }
 
     eglMakeCurrent(dpy, surf[0], surf[0], a);
     say("GL_RENDERER %s\n", (const char *) glGetString(GL_RENDERER));
