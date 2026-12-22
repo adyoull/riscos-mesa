@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-34 (in development)
+
+- **SDL: a Website row in the icon bar menu's Info window (GitHub pull request #9, from David Sharp):** a program that sets `SDL_RISCOS_APP_WEBSITE` to its address gets it as the last row. A click opens it in a web browser: through the URI module if it's loaded, else by asking a running browser, else by starting one the Filer has seen, else an error box gives the address.
+
 ## 20.3.5-33: windows that went black, software drawing in two threads, and fixes from a full review
 
 A full review of the code found that a window the GPU shows could go black when it was redrawn, in programs with several windows or that let go of their context, and that drawing in software from two threads at once gave wrong pictures. Both are fixed, with a number of smaller faults. Checked on a Pi 4 and an ARMX6: the redraw test that fails five of its nine checks on 20.3.5-32 passes on both, and drawing speed is as in 20.3.5-32.

@@ -76,7 +76,9 @@ context from SDL has no window code to change.
   program": the program's name, and `SDL_RISCOS_APP_PURPOSE`,
   `SDL_RISCOS_APP_AUTHOR`, `SDL_RISCOS_APP_PORTED_BY` and
   `SDL_RISCOS_APP_VERSION` where the program has set them with
-  `SDL_SetHint`. Values are held up to 255 characters; a field is no wider
+  `SDL_SetHint`. `SDL_RISCOS_APP_WEBSITE` (the whole address, with its
+  `https://`, up to 235 characters) adds a Website row, and a click on it
+  opens the address in a web browser. Values are held up to 255 characters; a field is no wider
   than 1200 OS units (or the screen), and a longer value is cut off.
   `SDL_RISCOS_MENU_OPTIONS` (`"Label=Variable;..."`, as a hint or a system
   variable) adds up to four options with a tick, each ticked while its
