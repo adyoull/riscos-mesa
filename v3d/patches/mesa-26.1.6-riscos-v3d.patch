@@ -948,7 +948,19 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_s
  
          caps->clip_planes = 0;
          caps->depth_clip_disable = screen->devinfo.ver >= 71;
-@@ -876,7 +901,11 @@
+@@ -792,6 +817,11 @@
+         screen->ro = ro;
+ 
+         list_inithead(&screen->bo_cache.time_list);
++        /* riscos-mesa: Mesa never made this lock ready. With glibc a mutex of
++           zeros works; UnixLib refuses to lock one (EINVAL), so the cache had
++           no lock at all, and two threads could take the same BO (0 A.D. with
++           the GL thread crashed in v3d_bo_alloc). */
++        (void)mtx_init(&screen->bo_cache.lock, mtx_plain);
+         (void)mtx_init(&screen->bo_handles_mutex, mtx_plain);
+         screen->bo_handles = util_hash_table_create_ptr_keys();
+ 
+@@ -876,7 +906,11 @@
          return pscreen;
  
  fail:
@@ -2923,7 +2935,19 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_s
          ralloc_free(pscreen);
  }
  
-@@ -538,7 +545,9 @@
+@@ -476,6 +483,11 @@
+         screen->ro = ro;
+ 
+         list_inithead(&screen->bo_cache.time_list);
++        /* riscos-mesa: Mesa never made this lock ready. With glibc a mutex of
++           zeros works; UnixLib refuses to lock one (EINVAL), so the cache had
++           no lock at all, and two threads could take the same BO (0 A.D. with
++           the GL thread crashed in v3d_bo_alloc). */
++        (void)mtx_init(&screen->bo_cache.lock, mtx_plain);
+         (void) mtx_init(&screen->bo_handles_mutex, mtx_plain);
+         screen->bo_handles = util_hash_table_create_ptr_keys();
+ 
+@@ -538,7 +550,9 @@
          return pscreen;
  
  fail:
@@ -3993,6 +4017,16 @@ diff -ruN a/src/gallium/drivers/panfrost/pan_device.c b/src/gallium/drivers/panf
  
     dev->arch = pan_arch(dev->kmod.dev->props.gpu_id);
     dev->model = pan_get_model(dev->kmod.dev->props.gpu_id,
+@@ -77,6 +85,9 @@
+ 
+    util_sparse_array_init(&dev->bo_map, sizeof(struct panfrost_bo), 512);
+ 
++   /* riscos-mesa: Mesa never made this one ready; UnixLib doesn't lock a
++      mutex of zeros, as glibc does (see v3d_screen.c) */
++   pthread_mutex_init(&dev->bo_map_lock, NULL);
+    pthread_mutex_init(&dev->bo_cache.lock, NULL);
+    list_inithead(&dev->bo_cache.lru);
+ 
 diff -ruN a/src/gallium/drivers/panfrost/pan_disk_cache.c b/src/gallium/drivers/panfrost/pan_disk_cache.c
 --- a/src/gallium/drivers/panfrost/pan_disk_cache.c
 +++ b/src/gallium/drivers/panfrost/pan_disk_cache.c
