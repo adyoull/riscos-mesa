@@ -999,7 +999,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    scheme = SDL_strchr(url, ':') ? (size_t)(SDL_strchr(url, ':') - url) : 0;
 +    if (scheme > 0 && scheme < 16) {
 +        SDL_snprintf(alias, sizeof(alias), "Alias$URLOpen_%.*s", (int)scheme, url);
-+        if (_kernel_getenv(alias, command, sizeof(command)) == NULL) {
++        if (RISCOS_ReadVar(alias, command, sizeof(command)) == 0) {
 +            SDL_snprintf(command, sizeof(command), "URLOpen_%.*s %s", (int)scheme, url, url);
 +            regs.r[0] = (int)command;
 +            if (_kernel_swi(Wimp_StartTask, &regs, &regs) == NULL)
