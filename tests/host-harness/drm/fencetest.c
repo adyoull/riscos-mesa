@@ -1,6 +1,6 @@
 /*
  * fencetest.c - v3d/libdrm/src/drm_riscos.c's GPU waits from an MWC worker
- * core (the mwc branch): the real file, for ARM Linux under qemu-arm, over
+ * core: the real file, for ARM Linux under qemu-arm, over
  * a stand-in GPU module and MWC (this file's _swix). TPIDRURO is never 0
  * in an ARM Linux program, so every thread is "on a worker" while the
  * stand-in MWC is loaded. A second thread is the GPU: it finishes jobs.

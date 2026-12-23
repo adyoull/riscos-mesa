@@ -21,7 +21,7 @@
  *   -n 200 a phase; -d 1500 a frame; -w 5 ms of the program's own work
  *   -v 4: the vertices of each draw from the program's memory. Thousands make
  *   the program's thread and the GL thread both take buffers from the
- *   driver's cache all the time (whose lock didn't work before 20.3.5-34)
+ *   driver's cache all the time (whose lock didn't work before 20.3.5-35)
  * Needs the MWC module and UnixLib 5.0.3.13 or later for the thread;
  * without them the three are alike, and it says so.
  *
