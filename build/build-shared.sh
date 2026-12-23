@@ -170,6 +170,20 @@ mixed() {   # mixed NAME SOURCES... -- LIBRARIES...
   libs=("$@")
   $CC $RO_CFLAGS $INC "${src[@]}" -o "$M/$name" $MIXED "${libs[@]}" -lm
 }
+# Programs whose threads go on Multicore (MWC) cores need UnixLib 5.0.3.13 or
+# later linked in (riscos-crossdev 1.15). MWC_TOOLCHAIN=<its directory>
+# links those with it, while everything else, the libraries above all, is
+# built with GCCSDK_ENV's (riscos-crossdev 1.14): built with a newer UnixLib
+# libMesaGPU would need names older mixed programs don't export (the imports
+# check above: __errno_location, qsort_r and secure_getenv with 5.0.3.16).
+mixed_mwc() {
+  if [ -n "${MWC_TOOLCHAIN:-}" ]; then
+    CC=$MWC_TOOLCHAIN/bin/$HOST-gcc \
+      MIXED="-rdynamic -Wl,-rpath-link=$MWC_TOOLCHAIN/$HOST/lib/mixed-stubs -L$LIB" mixed "$@"
+  else
+    mixed "$@"
+  fi
+}
 # !MesaLibs.GPUProbe's program (shared/gpuprobe.c): what the GPU RISC3D
 # has gives, for RISC3D's setup window, with no other program running
 $CC $RO_CFLAGS $INC "$R/shared/gpuprobe.c" -o "$OUT/gpuprobe" $MIXED -lEGL -lOSMesa -lMesaGPU -lm
@@ -192,14 +206,14 @@ mixed gpu-redraw   "$T/redrawtest.c" "$T/hrtime.c"              -- -lEGL -lOSMes
 mixed gpu-cachetest "$T/cachetest.c" "$T/hrtime.c"              -- -lOSMesa -lMesaGPU
 # (regdraw: a game-like draw load with register and flag checks, beside
 # worker threads on Multicore (MWC) cores; for 0 A.D.'s ARMX6 crashes. Its
-# workers only go on MWC cores when linked with UnixLib 5.0.3.13 or later,
-# riscos-crossdev 1.15: with 1.14 they stay on core 0, as it reports)
+# workers only go on MWC cores with MWC_TOOLCHAIN, above: without it they
+# stay on core 0, as it reports)
 # (workergl: GL drawn by a thread on an MWC worker core; as regdraw, only
-# on a worker when linked with UnixLib 5.0.3.13 or later)
-mixed gpu-workergl "$T/workergl.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
+# on a worker with MWC_TOOLCHAIN)
+mixed_mwc gpu-workergl "$T/workergl.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
 # (glthread: Mesa's GL thread asked for by the program, the same)
-mixed gpu-glthread "$T/glthread.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
-mixed gpu-regdraw  "$T/regdraw.c" "$T/hrtime.c"                 -- -lEGL -lOSMesa -lMesaGPU
+mixed_mwc gpu-glthread "$T/glthread.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
+mixed_mwc gpu-regdraw  "$T/regdraw.c" "$T/hrtime.c"                 -- -lEGL -lOSMesa -lMesaGPU
 # SDL: -ldl as well. The shared SDL holds all of SDL, SDL_LoadObject
 # included, which calls dlopen; a static SDL only brings it in for programs
 # that use it. (UnixLib's libdl.a: the program's own, as with UnixLib.)
