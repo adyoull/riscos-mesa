@@ -804,6 +804,7 @@ static int read_context_attribs(const EGLint *attrib_list, EGLenum api, context_
     q->release_flush = 1;
     q->es = 0;
     q->software = 0;
+    q->gl_thread = 0;
     for (i = 0; attrib_list && attrib_list[i] != EGL_NONE; i += 2) {
         EGLint a = attrib_list[i], v = attrib_list[i + 1];
         switch (a) {
@@ -829,6 +830,11 @@ static int read_context_attribs(const EGLint *attrib_list, EGLenum api, context_
             if (v != EGL_TRUE && v != EGL_FALSE)
                 return fail(EGL_BAD_ATTRIBUTE);
             q->software = (v == EGL_TRUE);
+            break;
+        case EGL_CONTEXT_GL_THREAD_RISCOS:  /* EGL_RISCOS_gl_thread */
+            if (v < 0 || v > 3)
+                return fail(EGL_BAD_ATTRIBUTE);
+            q->gl_thread = v == EGL_TRUE ? 2 : v;
             break;
         default:
             return fail(EGL_BAD_ATTRIBUTE);
@@ -922,7 +928,11 @@ EGLAPI EGLContext EGLAPIENTRY eglCreateContext(EGLDisplay dpy, EGLConfig config,
         return EGL_NO_CONTEXT;
     }
     /* RISC3D (a hardware path) where it has a driver; OSMesa otherwise */
+    if (q.gl_thread)
+        r3d_gl_thread(q.gl_thread);     /* (EGL_RISCOS_gl_thread; under EGL's lock) */
     ctx->r3d = r3dw_create(api, &q, share, c);
+    if (q.gl_thread)
+        r3d_gl_thread(0);
     if (ctx->r3d)
         ctx->r3d_overlapped = r3dw_want_overlapped();
     else if (share && share->r3d)
@@ -1077,6 +1087,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglQueryContext(EGLDisplay dpy, EGLContext context
     case EGL_CONTEXT_CLIENT_TYPE:    *value = c->api; break;
     case EGL_CONTEXT_CLIENT_VERSION: *value = c->es; break;   /* ES only; 0 for GL */
     case EGL_CONTEXT_SOFTWARE_RISCOS: *value = c->r3d ? EGL_FALSE : EGL_TRUE; break;
+    case EGL_CONTEXT_GL_THREAD_RISCOS: *value = c->r3d && r3d_has_gl_thread(c->r3d) ? EGL_TRUE : EGL_FALSE; break;
     case EGL_RENDER_BUFFER:
         if (!c->thread || !c->draw)
             *value = EGL_NONE;
@@ -1203,9 +1214,12 @@ static EGLBoolean swap(EGLDisplay dpy, EGLSurface surface, const EGLint *rects, 
                frame (the swap before was under 100 ms ago): a frame drawn
                after a pause (Octave's figure, redrawn when a button is
                clicked) is shown by its own swap, not left until the next
-               one (from 20.3.5-29test19; they showed the frame before) */
+               one (from 20.3.5-29test19; they showed the frame before).
+               Under a second with a GL thread: a program that asks for one
+               draws frame after frame, and one with slow frames has the
+               most to gain from not waiting for the thread at the swap */
             unsigned now = monotonic_cs();
-            int animating = s->swapped && now - s->swap_cs < 10;
+            int animating = s->swapped && now - s->swap_cs < (r3d_has_gl_thread(c->r3d) ? 100u : 10u);
             s->swap_cs = now;
             s->swapped = 1;
             r3d_end_frame_shown(animating && n_given == 0 && !s->age_queried &&

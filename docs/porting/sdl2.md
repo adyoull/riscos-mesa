@@ -231,6 +231,16 @@ second drawing at full size, 134 drawing at 640x480, and 214 drawing at
   sprite), though OSMesa itself now draws through RISC3D where it can
   (`LIBGL_ALWAYS_SOFTWARE` set keeps it in software); `"1"` uses EGL
   everywhere, which without RISC3D is only useful for testing.
+- `"SDL_RISCOS_GL_THREAD"` = `"1"`, set before the GL context is made
+  (20.3.5-34): with the MWC module (Multicore) and a GPU, the game's OpenGL
+  calls are carried out on another core while its own code goes on. Worth
+  it for a game that makes many draws a frame. `"3"` adds a third colour
+  buffer. Nothing changes where there's no MWC or no GPU, or with a UnixLib
+  before 5.0.3.13. Frames are shown one later (two with `"3"`), and
+  `glGet...`, `glGetError`, `glReadPixels` and texture uploads from the
+  program's memory (not from a pixel buffer object) wait for the other
+  core, so keep them out of the frame where you can. The user's `V3DM$GLThread` (0 or 1) counts
+  instead when it's set.
 - Tried on a Pi 4 so far: the figures above and the mouse. Other windows
   and menus over the game, full screen and screen mode changes have only
   been tested on a PC against a stand-in for the Pi's display.

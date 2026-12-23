@@ -56,10 +56,10 @@
 #define EGL_RISCOS_EXTENSIONS EGL_RISCOS_EXTENSIONS_KHR EGL_RISCOS_EXTENSIONS_OWN
 /* with the GPU library drawing (images over the program's memory) */
 #define EGL_RISCOS_EXTENSIONS_GPU \
-    EGL_RISCOS_EXTENSIONS_KHR "EGL_RISCOS_image_memory " EGL_RISCOS_EXTENSIONS_OWN
+    EGL_RISCOS_EXTENSIONS_KHR "EGL_RISCOS_gl_thread EGL_RISCOS_image_memory " EGL_RISCOS_EXTENSIONS_OWN
 /* (20.3.5-32) and the GPU able to convert YUV pictures now */
 #define EGL_RISCOS_EXTENSIONS_GPU_YUV \
-    EGL_RISCOS_EXTENSIONS_KHR "EGL_RISCOS_image_memory EGL_RISCOS_image_memory_yuv " EGL_RISCOS_EXTENSIONS_OWN
+    EGL_RISCOS_EXTENSIONS_KHR "EGL_RISCOS_gl_thread EGL_RISCOS_image_memory EGL_RISCOS_image_memory_yuv " EGL_RISCOS_EXTENSIONS_OWN
 /* Client extensions: eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS) */
 #define EGL_RISCOS_CLIENT_EXTENSIONS \
     "EGL_EXT_client_extensions EGL_EXT_platform_base " \
@@ -224,6 +224,8 @@ void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsig
                            const unsigned *offsets, const unsigned *pitches, unsigned flags);
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh);
 void r3d_present_late(int on);
+void r3d_gl_thread(int buffers);        /* (version 18) */
+int r3d_has_gl_thread(struct r3d_context *ctx);
 const char *r3d_error(void);
 
 #include "r3d_hud.h"         /* RISC3D's stats panel (risc3d/lib) */
@@ -324,6 +326,7 @@ typedef struct context_request {
     int explicit_version, explicit_profile;
     int release_flush;          /* EGL_KHR_context_flush_control */
     int es;                     /* OpenGL ES version: 1 or 2 (0 = desktop GL) */
+    int gl_thread;              /* EGL_CONTEXT_GL_THREAD_RISCOS: 0, or 2 or 3 colour buffers */
     int software;               /* EGL_CONTEXT_SOFTWARE_RISCOS: OSMesa even with RISC3D */
 } context_request;
 

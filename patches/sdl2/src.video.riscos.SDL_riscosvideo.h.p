@@ -9,7 +9,7 @@ diff --git src/video/riscos/SDL_riscosvideo.h src/video/riscos/SDL_riscosvideo.h
  
  #define RISCOS_MAX_KEYS_PRESSED 6
  
-@@ -31,8 +32,107 @@ typedef struct SDL_VideoData
+@@ -31,8 +32,108 @@ typedef struct SDL_VideoData
  {
      int last_mouse_buttons;
      Uint8 key_pressed[RISCOS_MAX_KEYS_PRESSED];
@@ -91,6 +91,7 @@ diff --git src/video/riscos/SDL_riscosvideo.h src/video/riscos/SDL_riscosvideo.h
 +   render size or "1" for the overlay also select it; otherwise GL renders
 +   into the window's sprite, as before) */
 +#define SDL_HINT_RISCOS_GL_EGL "SDL_RISCOS_GL_EGL"
++#define SDL_HINT_RISCOS_GL_THREAD "SDL_RISCOS_GL_THREAD"
 +/* 2026: the same for software framebuffers (SDL_GetWindowSurface /
 +   SDL_UpdateWindowSurface): SDL_RISCOS_FB_RENDER_SIZE "WxH" makes the
 +   window surface the program draws into WxH, stretched to fill the window

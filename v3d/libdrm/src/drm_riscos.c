@@ -840,6 +840,12 @@ static void mwc_find(void)
     __atomic_store_n(&mwc_asked, 1, __ATOMIC_RELEASE);
 }
 
+int drm_riscos_mwc(void)
+{
+    mwc_find();
+    return mwc_base != 0;
+}
+
 /* whether this thread is on an MWC worker core: MWC gives each thread its
    thread pointer in TPIDRURO there, and it's 0 on core 0. (RISC OS on
    Linux has Linux's own there on every core, so MWC is asked for too.) */
@@ -1830,6 +1836,12 @@ int drmIoctl(int fd, unsigned long request, void *arg)
             else if (request == DRM_IOCTL_SYNCOBJ_WAIT)
                 kind = 1;
             else if (request == DRM_IOCTL_V3D_SUBMIT_CL && !strcmp(device.name, "v3d"))
+                kind = 2;
+            else if (request == DRM_IOCTL_ETNAVIV_GEM_CPU_PREP)
+                kind = ((struct drm_etnaviv_gem_cpu_prep *) arg)->op & ETNA_PREP_NOSYNC ? 0 : 1;
+            else if (request == DRM_IOCTL_ETNAVIV_WAIT_FENCE)
+                kind = 1;
+            else if (request == DRM_IOCTL_ETNAVIV_GEM_SUBMIT)
                 kind = 2;
         }
         do

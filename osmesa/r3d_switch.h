@@ -62,6 +62,10 @@ void *r3d_image_create_yuv(void *base, size_t size, int width, int height, unsig
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh);
 /* (version 17) presents waited for at the next present (on 1) or before returning */
 void r3d_present_late(int on);
+/* (version 18) contexts made from now on ask for Mesa's GL thread on an MWC
+   worker core, with 2 or 3 colour buffers (0: none), and whether one got it */
+void r3d_gl_thread(int buffers);
+int r3d_has_gl_thread(struct r3d_context *ctx);
 
 /* With the GPU library (version 5) and V3DRender 0.31: the current
    context draws into a frame of its own in the GPU's tiles (r3d_draw_tiled

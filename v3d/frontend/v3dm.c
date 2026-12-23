@@ -102,6 +102,7 @@ struct v3dm_context {
     unsigned long gl_thread;            /* V3DM$GLThread: its thread, its waits polled; 0: none */
     /* V3DM$GLThread's swaps (gs_*): the frame's end runs on the GL thread
        (gs_end_frame) and the swap presents the frame before it */
+    int gl_frames;                      /* its swaps' colour buffers: 2, or 3 (V3DM$GLFrames, v3dm_gl_thread) */
     int gs_started;                     /* a frame has ended that way */
     int gs_async;                       /* this swap's frame did */
     struct util_queue_fence gs_ended;   /* the last gs_end_frame has run */
@@ -142,7 +143,7 @@ static struct {
     int overlap;                /* v3dm_end_frame_shown may overlap frames (V3DM$Overlap 0: not) */
     int gl_swap;                /* with V3DM$GLThread, swaps don't wait for the GL thread (V3DM$GLSwap 0: they do) */
     int gl_spin_ms;             /* ...and wait for the frame before in user mode, up to this (V3DM$GLSpin, 0: off) */
-    int gl_frames;              /* ...and show a frame 1 (2, the default) or 2 (3) behind (V3DM$GLFrames) */
+    int gl_frames;              /* ...and show a frame 1 (2) or 2 (3) behind (V3DM$GLFrames; 0: not set) */
     int present_compute;        /* V3DM$PresentCompute 1: 1:1 presents as a "scaled" one, on the compute engine */
     int keep_colour;            /* V3DM$KeepColour: an overlapped frame's colour buffer is loaded as before */
     uint32_t present_sync;      /* syncobj v3dm_present waits on (0: not made yet) */
@@ -1413,7 +1414,7 @@ int v3dm_init(void)
         v = getenv("V3DM$GLSpin");
         dev.gl_spin_ms = v ? atoi(v) : 0;   /* (MWC 0.19 serves the GL thread's requests inside the module's wait) */
         v = getenv("V3DM$GLFrames");
-        dev.gl_frames = v && atoi(v) >= 3 ? 3 : 2;
+        dev.gl_frames = !v ? 0 : atoi(v) >= 3 ? 3 : 2;
         v = getenv("V3DM$PresentCompute");
         dev.present_compute = v && atoi(v) > 0;
     }
@@ -1602,10 +1603,30 @@ static const enum pipe_format depth_formats[] = {
    the context itself first waits for the thread to catch up
    (gt_finish). */
 extern int riscos_mesa_thread_on_worker;        /* (c11/impl/threads_posix.c) */
+extern int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) __attribute__((weak));  /* (UnixLib 5.0.3.13) */
 static int glthread_mode = -1;
+static int glthread_used;               /* a context has one */
+
+/* (version 18) what the contexts made from now on ask for: 0 no GL thread;
+   2 or 3 one, with that many colour buffers (V3DM$GLFrames). Only on an
+   MWC worker core: without the MWC module none is started, as on one core
+   the two threads would only take turns. V3DM$GLThread, if it's set, is
+   the user's choice and counts instead. */
+static int glthread_asked;
+
+void v3dm_gl_thread(int buffers)
+{
+    glthread_asked = buffers <= 0 ? 0 : buffers >= 3 ? 3 : 2;
+}
+
+int v3dm_has_gl_thread(v3dm_context *c)
+{
+    return c && c->st && c->st->ctx->GLThread.enabled;
+}
 
 static void glthread_start(v3dm_context *c)
 {
+    int mode;
     struct gl_context *ctx = c->st->ctx;
     static int said;
     if (glthread_mode < 0) {
@@ -1613,8 +1634,12 @@ static void glthread_start(v3dm_context *c)
         glthread_mode = v && *v ? atoi(v) : 0;
         if (glthread_mode < 0 || glthread_mode > 2)
             glthread_mode = 0;
+        if (!v || !*v)
+            glthread_mode = 3;          /* (not set: as the program asks) */
     }
-    if (!glthread_mode)
+    mode = glthread_mode == 3 ? glthread_asked && pthread_attr_setmwc_np && drm_riscos_mwc() : glthread_mode;
+    c->gl_frames = dev.gl_frames ? dev.gl_frames : glthread_mode == 3 && glthread_asked ? glthread_asked : 2;
+    if (!mode)
         return;
     /* (20.3.5-30) riscos_mesa_thread_on_worker is one flag for every
        context: set, consumed by thrd_create and read back under a lock, so
@@ -1622,36 +1647,48 @@ static void glthread_start(v3dm_context *c)
     static simple_mtx_t start_lock = SIMPLE_MTX_INITIALIZER;
     int on_worker;
     simple_mtx_lock(&start_lock);
-    riscos_mesa_thread_on_worker = glthread_mode == 1;
+    riscos_mesa_thread_on_worker = mode == 1;
     _mesa_glthread_init(ctx);
     on_worker = riscos_mesa_thread_on_worker < 0;
     riscos_mesa_thread_on_worker = 0;
     simple_mtx_unlock(&start_lock);
+    if (ctx->GLThread.enabled)
+        glthread_used = 1;
     if (ctx->GLThread.enabled && on_worker) {
         c->gl_thread = (unsigned long) ctx->GLThread.queue.threads[0];
         drm_riscos_poll_waits(c->gl_thread, 1);
     }
-    if (!said++)
+    if (glthread_mode != 3 && !said++)  /* (a test switch says what it did; a program asks: v3dm_has_gl_thread) */
         fprintf(stderr, "riscos-mesa: V3DM$GLThread %d (up to %u batches queued, V3DM$GLQueue; swaps %s, %d colour buffers,"
                 " V3DM$GLFrames; waits %s, V3DM$GLSpin): %s\n", glthread_mode,
                 ctx->GLThread.enabled ? (unsigned) ctx->GLThread.queue.max_jobs : 0u,
-                dev.gl_swap ? "don't wait for the GL thread" : "wait for the GL thread (V3DM$GLSwap 0)", dev.gl_frames,
+                dev.gl_swap ? "don't wait for the GL thread" : "wait for the GL thread (V3DM$GLSwap 0)", c->gl_frames,
                 dev.gl_spin_ms > 0 ? "polled from user mode" : "in the GPU module (MWC 0.19 serves inside them)",
                 !ctx->GLThread.enabled ? "Mesa's GL thread isn't available" :
                 on_worker ? "GL calls on their own thread, asked for an MWC worker core" :
-                glthread_mode == 1 ? "GL calls on their own thread, on core 0 (UnixLib has no MWC)" :
+                mode == 1 ? "GL calls on their own thread, on core 0 (UnixLib has no MWC)" :
                 "GL calls on their own thread, on core 0");
 }
 
 /* V3DM$GLThread: a line every 5 s on where the time went, from the
    frames' ends (drm_riscos_gt: the GL thread's batches and GPU
    requests, the program's thread's waits for it) */
+static int getenv_stats(void)           /* (V3DM$Stats, asked once) */
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("V3DM$Stats") != NULL;
+    return on;
+}
+
 static void gt_report(v3dm_context *c)
 {
     static unsigned long long since;
     static unsigned frames;
     unsigned long long now;
     struct drm_riscos_gt_stats g;
+    if (glthread_mode == 3 && !getenv_stats())
+        return;                         /* (a program's own: the lines only with V3DM$Stats) */
     double f, ms = 1e-6;
     if (!c->st->ctx->GLThread.enabled)
         return;
@@ -1719,7 +1756,7 @@ static void gt_finish(v3dm_context *c)
 static void gt_finish_current(void)
 {
     struct st_context *st;
-    if (glthread_mode > 0 && (st = st_api_get_current()) != NULL && st->ctx->GLThread.enabled)
+    if (glthread_used && (st = st_api_get_current()) != NULL && st->ctx->GLThread.enabled)
         _mesa_glthread_finish(st->ctx);
 }
 
@@ -2078,8 +2115,8 @@ static void gs_end_frame(void *cv)
         /* (V3DM$GLThread's lines) does the GPU still have our last job as
            this frame's go to it? If so, its bin can run beside that job's
            render; if not, the GPU has been waiting for this frame */
-        struct v3d_context *v3d = v3d_context(pipe);
-        if (v3d->out_sync) {
+        struct v3d_context *v3d = dev.kind == KIND_V3D ? v3d_context(pipe) : NULL;
+        if (v3d && v3d->out_sync) {
             drm_riscos_wait_for("frame-end check");
             drm_riscos_gt.end_checks++;
             if (drmSyncobjWait(dev.fd, &v3d->out_sync, 1, 0, 0, NULL))
@@ -2146,7 +2183,7 @@ static void gs_end_frame_shown(v3dm_context *c)
 {
     struct v3dm_buffer *b = c->fb;
     gt_report(c);
-    if (b->rotated || c->unflushed || !b->other || (dev.gl_frames >= 3 && !b->third)) {
+    if (b->rotated || c->unflushed || !b->other || (c->gl_frames >= 3 && !b->third)) {
         /* from frames overlapped without the GL thread (or the first):
            with the GL thread idle, as those did */
         gt_finish(c);
@@ -2170,7 +2207,7 @@ static void gs_end_frame_shown(v3dm_context *c)
                 return;
             }
         }
-        if (dev.gl_frames >= 3 && !b->third) {
+        if (c->gl_frames >= 3 && !b->third) {
             struct pipe_resource t = *b->textures[b->main];
             pipe_reference_init(&t.reference, 1);
             t.screen = dev.screen;
@@ -2484,7 +2521,23 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
     if (dev.etna_no_present)
         return -ENOTTY;
     (void) present_pending_wait();      /* (the one before: its failure isn't this one's) */
-    gt_finish(c);
+    if (c->gs_started) {
+        /* swaps that don't wait for the GL thread (gs_present, for V3D): the
+           frame before this swap's, or in a redraw the newest ended. The GL
+           thread has done with it, and the copies below are made in a
+           context of their own, so it carries on meanwhile */
+        if (c->gs_async) {
+            if (!c->gs_show) {          /* the first: wait for it to end */
+                gs_wait_ended(c);
+                pipe_resource_reference(&c->gs_show, c->gs_ready);
+            }
+            res = c->gs_show;
+        } else {
+            gt_finish(c);
+            res = c->gs_ready;
+        }
+    } else
+        gt_finish(c);
     /* The present's copies are made in a context of their own: the frame
        shown (the one before) was submitted at the last swap, while the
        newest frame's jobs are still queued in c's context, so they go
@@ -2494,8 +2547,12 @@ static int etna_present(v3dm_context *c, const int *rects, unsigned n,
        compare. */
     if (!c->etna_pipe && !dev.etna_one_context)
         c->etna_pipe = dev.screen->context_create(dev.screen, NULL, 0);
+    if (!c->etna_pipe && c->gs_started)
+        gt_finish(c);                   /* (no memory for one: the GL thread idle) */
     pipe = c->etna_pipe ? c->etna_pipe : c->st->pipe;
-    if (c->fb && c->fb->show)
+    if (c->gs_started)
+        ;                               /* (chosen above) */
+    else if (c->fb && c->fb->show)
         res = c->fb->show;
     else if (c->fb && c->fb->rotated && c->fb->other)
         res = c->fb->other;
@@ -3046,7 +3103,8 @@ void v3dm_end_frame_shown(v3dm_context *c, int overlap)
     c->gs_async = 0;
     b = c->fb;
     if (overlap && dev.overlap && dev.gl_swap && b->tiled && !dev.late_flush && b->textures[b->main] &&
-        dev.kind == KIND_V3D && c->st->ctx->GLThread.enabled) {
+        (dev.kind == KIND_V3D || (dev.kind == KIND_ETNAVIV && !dev.etna_one_context)) &&
+        c->st->ctx->GLThread.enabled) {
         gs_end_frame_shown(c);
         return;
     }

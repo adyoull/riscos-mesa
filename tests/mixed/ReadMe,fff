@@ -59,6 +59,13 @@ they draw in software, as the others do.
                       workergl. (On core 0 without MWC, or when it was
                       linked with a UnixLib before 5.0.3.13.)
                       Loads PThreadTicker.
+  mx-gpu-glthread     Mesa's GL thread on an MWC worker core, asked for by
+                      the program (EGL_CONTEXT_GL_THREAD_RISCOS): a game's
+                      frame without it, with it, and with a third colour
+                      buffer; the pictures and the screen checked. Results
+                      in glthread. (There is none without MWC, or when it
+                      was linked with a UnixLib before 5.0.3.13.) Loads
+                      PThreadTicker.
 *Set V3DM$Stats 1 before one of them prints, every 5 seconds, what it
 asked the GPU for and how long the GPU took (see v3d/README.md in the
 source).

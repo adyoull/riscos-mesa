@@ -948,7 +948,19 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_s
  
          caps->clip_planes = 0;
          caps->depth_clip_disable = screen->devinfo.ver >= 71;
-@@ -876,7 +901,11 @@
+@@ -792,6 +817,11 @@
+         screen->ro = ro;
+ 
+         list_inithead(&screen->bo_cache.time_list);
++        /* riscos-mesa: Mesa never made this lock ready. With glibc a mutex of
++           zeros works; UnixLib refuses to lock one (EINVAL), so the cache had
++           no lock at all, and two threads could take the same BO (0 A.D. with
++           the GL thread crashed in v3d_bo_alloc). */
++        (void)mtx_init(&screen->bo_cache.lock, mtx_plain);
+         (void)mtx_init(&screen->bo_handles_mutex, mtx_plain);
+         screen->bo_handles = util_hash_table_create_ptr_keys();
+ 
+@@ -876,7 +906,11 @@
          return pscreen;
  
  fail:
@@ -2923,7 +2935,19 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_s
          ralloc_free(pscreen);
  }
  
-@@ -538,7 +545,9 @@
+@@ -476,6 +483,11 @@
+         screen->ro = ro;
+ 
+         list_inithead(&screen->bo_cache.time_list);
++        /* riscos-mesa: Mesa never made this lock ready. With glibc a mutex of
++           zeros works; UnixLib refuses to lock one (EINVAL), so the cache had
++           no lock at all, and two threads could take the same BO (0 A.D. with
++           the GL thread crashed in v3d_bo_alloc). */
++        (void)mtx_init(&screen->bo_cache.lock, mtx_plain);
+         (void) mtx_init(&screen->bo_handles_mutex, mtx_plain);
+         screen->bo_handles = util_hash_table_create_ptr_keys();
+ 
+@@ -538,7 +550,9 @@
          return pscreen;
  
  fail:
@@ -3865,7 +3889,69 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_transfer.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
-@@ -307,6 +307,15 @@
+@@ -49,6 +49,34 @@
+ 
+ #define ETNA_PIPE_MAP_DISCARD_LEVEL   (PIPE_MAP_DRV_PRV << 0)
+ 
++#ifdef __riscos__
++/* riscos-mesa (the GL thread): glthread maps its upload buffers on the
++ * program's thread while the GL thread uses the context, so the transfer of
++ * such a map comes from the heap, not the context's pool, as iris does.
++ * Nothing else such a map does is the context's: it's unsynchronized, and
++ * the buffer object, the bo cache and the valid range have their own locks. */
++static struct etna_transfer *
++etna_buffer_transfer_alloc(struct etna_context *ctx, unsigned usage)
++{
++   if (usage & PIPE_MAP_THREAD_SAFE)
++      return CALLOC_STRUCT(etna_transfer);
++   return slab_zalloc(&ctx->transfer_pool);
++}
++
++static void
++etna_buffer_transfer_free(struct etna_context *ctx, struct etna_transfer *trans,
++                          unsigned usage)
++{
++   if (usage & PIPE_MAP_THREAD_SAFE)
++      FREE(trans);
++   else
++      slab_free(&ctx->transfer_pool, trans);
++}
++#else
++#define etna_buffer_transfer_alloc(ctx, usage) slab_zalloc(&(ctx)->transfer_pool)
++#define etna_buffer_transfer_free(ctx, trans, usage) slab_free(&(ctx)->transfer_pool, trans)
++#endif
++
+ static void *
+ etna_buffer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+                 unsigned level, unsigned usage, const struct pipe_box *box,
+@@ -58,7 +86,7 @@
+    struct etna_context *ctx = etna_context(pctx);
+    struct etna_transfer *trans;
+ 
+-   trans = slab_zalloc(&ctx->transfer_pool);
++   trans = etna_buffer_transfer_alloc(ctx, usage);
+    if (!trans)
+       return NULL;
+ 
+@@ -105,7 +133,7 @@
+    return trans->mapped + box->x;
+ 
+ free_trans:
+-   slab_free(&ctx->transfer_pool, trans);
++   etna_buffer_transfer_free(ctx, trans, usage);
+    return NULL;
+ }
+ 
+@@ -125,7 +153,7 @@
+                      ptrans->box.x, ptrans->box.x + ptrans->box.width);
+ 
+    pipe_resource_reference(&ptrans->resource, NULL);
+-   slab_free(&ctx->transfer_pool, trans);
++   etna_buffer_transfer_free(ctx, trans, ptrans->usage);
+ }
+ 
+ static void
+@@ -307,6 +335,15 @@
  
     assert(level <= prsc->last_level);
  
@@ -3881,7 +3967,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
     /* Upgrade DISCARD_RANGE to WHOLE_RESOURCE if the whole resource is
      * being mapped. If we add buffer reallocation to avoid CPU/GPU sync this
      * check needs to be extended to coherent mappings and shared resources.
-@@ -376,6 +385,8 @@
+@@ -376,6 +413,8 @@
        templ.height0 = res_level->height;
        templ.nr_samples = 0;
        templ.bind = PIPE_BIND_RENDER_TARGET;
@@ -3893,7 +3979,19 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/etnaviv/etnaviv_screen.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_screen.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_screen.c
-@@ -986,6 +986,11 @@
+@@ -265,6 +265,11 @@
+    caps->max_stream_output_interleaved_components = 64;
+ 
+    caps->max_vertex_attrib_stride = 128;
++#ifdef __riscos__
++   /* riscos-mesa (the GL thread): see etna_buffer_map. Only glthread reads
++    * this, and only v3dm starts glthread. */
++   caps->map_unsynchronized_thread_safe = true;
++#endif
+    caps->max_vertex_element_src_offset = 255;
+    caps->max_vertex_buffers = screen->info->gpu.stream_count;
+    caps->vs_instanceid =
+@@ -986,6 +991,11 @@
        bo = etna_bo_from_name(screen->dev, whandle->handle);
     } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
        bo = etna_bo_from_dmabuf(screen->dev, whandle->handle);
@@ -3993,6 +4091,16 @@ diff -ruN a/src/gallium/drivers/panfrost/pan_device.c b/src/gallium/drivers/panf
  
     dev->arch = pan_arch(dev->kmod.dev->props.gpu_id);
     dev->model = pan_get_model(dev->kmod.dev->props.gpu_id,
+@@ -77,6 +85,9 @@
+ 
+    util_sparse_array_init(&dev->bo_map, sizeof(struct panfrost_bo), 512);
+ 
++   /* riscos-mesa: Mesa never made this one ready; UnixLib doesn't lock a
++      mutex of zeros, as glibc does (see v3d_screen.c) */
++   pthread_mutex_init(&dev->bo_map_lock, NULL);
+    pthread_mutex_init(&dev->bo_cache.lock, NULL);
+    list_inithead(&dev->bo_cache.lru);
+ 
 diff -ruN a/src/gallium/drivers/panfrost/pan_disk_cache.c b/src/gallium/drivers/panfrost/pan_disk_cache.c
 --- a/src/gallium/drivers/panfrost/pan_disk_cache.c
 +++ b/src/gallium/drivers/panfrost/pan_disk_cache.c

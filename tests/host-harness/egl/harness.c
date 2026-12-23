@@ -935,6 +935,50 @@ static void test_risc3d(void)
                             CHECK(fake_r3d_present_late == 0 && eglQuerySurface(dpy, ws, EGL_PRESENT_LATE_RISCOS, &late) &&
                                   late == EGL_FALSE, "present late: off by default (the GPU library told %d)",
                                   fake_r3d_present_late);
+                            {
+                                /* EGL_RISCOS_gl_thread: asked for only while its context is made */
+                                extern int fake_r3d_gl_thread, fake_r3d_gl_thread_max;
+                                EGLint at[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_CONTEXT_GL_THREAD_RISCOS, EGL_TRUE, EGL_NONE };
+                                EGLint got = -1;
+                                EGLConfig tc;
+                                EGLint tn = 0;
+                                static const EGLint ta[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+                                EGLContext t2;
+                                EGLenum api_was = eglQueryAPI();
+                                eglBindAPI(EGL_OPENGL_ES_API);
+                                eglChooseConfig(dpy, ta, &tc, 1, &tn);
+                                CHECK(tn == 1 && strstr(eglQueryString(dpy, EGL_EXTENSIONS), "EGL_RISCOS_gl_thread ") != NULL,
+                                      "gl_thread: listed with the GPU library");
+                                fake_r3d_gl_thread_max = 0;
+                                t2 = eglCreateContext(dpy, tc, EGL_NO_CONTEXT, at);
+                                CHECK(t2 != EGL_NO_CONTEXT && fake_r3d_gl_thread_max == 2 && fake_r3d_gl_thread == 0 &&
+                                      eglQueryContext(dpy, t2, EGL_CONTEXT_GL_THREAD_RISCOS, &got) && got == EGL_TRUE,
+                                      "gl_thread: EGL_TRUE asks for one with 2 buffers, for that context only (%d, %d, %d)",
+                                      fake_r3d_gl_thread_max, fake_r3d_gl_thread, got);
+                                eglDestroyContext(dpy, t2);
+                                at[3] = 3;
+                                t2 = eglCreateContext(dpy, tc, EGL_NO_CONTEXT, at);
+                                CHECK(t2 != EGL_NO_CONTEXT && fake_r3d_gl_thread_max == 3, "gl_thread: 3 buffers");
+                                eglDestroyContext(dpy, t2);
+                                fake_r3d_gl_thread_max = 0;
+                                at[3] = EGL_FALSE;
+                                t2 = eglCreateContext(dpy, tc, EGL_NO_CONTEXT, at);
+                                CHECK(t2 != EGL_NO_CONTEXT && fake_r3d_gl_thread_max == 0, "gl_thread: EGL_FALSE: not asked for");
+                                eglDestroyContext(dpy, t2);
+                                at[3] = 3;
+                                t2 = eglCreateContext(dpy, tc, EGL_NO_CONTEXT, at);
+                                eglDestroyContext(dpy, t2);
+                                fake_r3d_gl_thread_max = 0;
+                                at[2] = EGL_NONE;       /* (the attribute not given, after a context with it) */
+                                t2 = eglCreateContext(dpy, tc, EGL_NO_CONTEXT, at);
+                                CHECK(t2 != EGL_NO_CONTEXT && fake_r3d_gl_thread_max == 0, "gl_thread: not given: not asked for");
+                                eglDestroyContext(dpy, t2);
+                                at[2] = EGL_CONTEXT_GL_THREAD_RISCOS;
+                                at[3] = 4;
+                                CHECK(eglCreateContext(dpy, tc, EGL_NO_CONTEXT, at) == EGL_NO_CONTEXT &&
+                                      eglGetError() == EGL_BAD_ATTRIBUTE, "gl_thread: 4: EGL_BAD_ATTRIBUTE");
+                                eglBindAPI(api_was);
+                            }
                             CHECK(!eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, 7) &&
                                   eglGetError() == EGL_BAD_PARAMETER, "present late: not a boolean: EGL_BAD_PARAMETER");
                             CHECK(eglSurfaceAttrib(dpy, ws, EGL_PRESENT_LATE_RISCOS, EGL_TRUE) &&
@@ -1229,6 +1273,20 @@ static void test_risc3d_present(void)
             ov = fake_r3d_overlap_asked;
             eglSwapBuffers(dpy, ws);
             CHECK(fake_r3d_overlap_asked == ov, "a swap after a pause: no overlap (the new frame shown at once)");
+            {
+                /* with a GL thread (EGL_RISCOS_gl_thread) a second's pause */
+                extern int fake_r3d_gl_thread_max;
+                int was = fake_r3d_gl_thread_max;
+                fake_r3d_gl_thread_max = 2;
+                fake_time_us += 500000;
+                eglSwapBuffers(dpy, ws);
+                CHECK(fake_r3d_overlap_asked == ov + 1, "with a GL thread half a second later: overlap");
+                fake_time_us += 1500000;
+                eglSwapBuffers(dpy, ws);
+                CHECK(fake_r3d_overlap_asked == ov + 1, "with a GL thread 1.5 s later: no overlap");
+                fake_r3d_gl_thread_max = was;
+                ov = fake_r3d_overlap_asked;
+            }
             fake_time_us += 20000;
             eglSwapBuffers(dpy, ws);
             CHECK(fake_r3d_overlap_asked == ov + 1, "the next swap 20 ms later: overlap allowed again");

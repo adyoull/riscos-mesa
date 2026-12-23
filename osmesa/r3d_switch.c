@@ -527,6 +527,19 @@ void r3d_present_late(int on)
         gpu->present_late(on);
 }
 
+/* (version 18) Mesa's GL thread, for the contexts made from now on */
+void r3d_gl_thread(int buffers)
+{
+    decide();
+    if (gpu && gpu->version >= 18)
+        gpu->gl_thread(buffers);
+}
+
+int r3d_has_gl_thread(struct r3d_context *ctx)
+{
+    return gpu && gpu->version >= 18 && ctx ? gpu->has_gl_thread(ctx->c) : 0;
+}
+
 /* (version 16) a YUV image's picture presented onto the screen */
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh)
 {

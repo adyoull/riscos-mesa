@@ -574,6 +574,24 @@ else
 
 All four are also available through `eglGetProcAddress` (`PFNEGLREDRAWWINDOWRISCOSPROC`, `PFNEGLPLOTSURFACERISCOSPROC`, `PFNEGLCHECKOVERLAYSRISCOSPROC`, `PFNEGLSWAPWOULDWAITRISCOSPROC`).
 
+**`EGL_CONTEXT_GL_THREAD_RISCOS`** (an attribute for `eglCreateContext`; extension `EGL_RISCOS_gl_thread`, from 20.3.5-34)
+
+With the MWC module (Multicore) and a GPU, has another core carry out the program's OpenGL calls while the program goes on: worth it for a game or a 3D program that makes many draws a frame.
+
+```c
+EGLint attribs[8] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+if (strstr(eglQueryString(dpy, EGL_EXTENSIONS), "EGL_RISCOS_gl_thread")) {
+    attribs[2] = EGL_CONTEXT_GL_THREAD_RISCOS;
+    attribs[3] = EGL_TRUE;              /* or 3: a third colour buffer */
+    attribs[4] = EGL_NONE;
+}
+```
+
+- Where MWC isn't loaded, or the program's UnixLib is before 5.0.3.13, there's no thread and nothing changes. `eglQueryContext` with the attribute says whether there is one.
+- A swap less than a second after the last shows the frame before it (with 3, two before).
+- Calls that give a value back (`glGet...`, `glGetError`, `glReadPixels`, a mapped buffer) and texture uploads from the program's memory (not from a pixel buffer object) wait for the other core: keep them out of the frame where you can.
+- The user's `V3DM$GLThread` (`0` never, `1` always) counts instead when it's set.
+
 **Standard EGL 1.4 on RISC OS: behaviour worth knowing**
 
 | Call | RISC OS behaviour |

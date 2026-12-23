@@ -274,6 +274,32 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
 #endif /* EGL_RISCOS_renderer */
 
 /*
+ * EGL_RISCOS_gl_thread (riscos-mesa 20.3.5-34 and later)
+ *   Listed where the GPU library (libMesaGPU) draws. With the MWC module
+ *   (Multicore) loaded, a context's OpenGL work can go on another core:
+ *   the program's calls are only recorded, and a thread of Mesa's own on
+ *   one of MWC's worker cores carries them out while the program goes on.
+ *   Worth it for a program whose main thread spends long in OpenGL (many
+ *   draws a frame). In eglCreateContext's attributes:
+ *     EGL_CONTEXT_GL_THREAD_RISCOS: EGL_FALSE none (the default); EGL_TRUE
+ *     or 2 one; 3 one, with a third colour buffer.
+ *   The program needs UnixLib 5.0.3.13 or later. Where MWC isn't loaded
+ *   there's no thread and nothing changes, so it can always be asked for;
+ *   eglQueryContext with it says whether the context has one.
+ *   What changes with one: a swap less than a second after the last shows
+ *   the frame before it (with 3, two before), as it doesn't wait for the
+ *   thread. So it's for programs that draw frame after frame, not for
+ *   ones that draw when something changes. Calls that give a value back (glGet..., glReadPixels, a
+ *   mapped buffer, glGetError) wait for it, and so do glTexImage2D and
+ *   glTexSubImage2D from the program's memory (not from a pixel buffer
+ *   object): keep them out of the frame.
+ */
+#ifndef EGL_RISCOS_gl_thread
+#define EGL_RISCOS_gl_thread 1
+#define EGL_CONTEXT_GL_THREAD_RISCOS    0x3FEE
+#endif /* EGL_RISCOS_gl_thread */
+
+/*
  * EGL_RISCOS_image_memory (riscos-mesa 20.3.5-23 and later)
  *   Listed in the display's EGL_EXTENSIONS only where the GPU library
  *   (libMesaGPU, natively: RISC3D with V3DRender on a Pi 4) draws OpenGL

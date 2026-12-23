@@ -197,6 +197,8 @@ mixed gpu-cachetest "$T/cachetest.c" "$T/hrtime.c"              -- -lOSMesa -lMe
 # (workergl: GL drawn by a thread on an MWC worker core; as regdraw, only
 # on a worker when linked with UnixLib 5.0.3.13 or later)
 mixed gpu-workergl "$T/workergl.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
+# (glthread: Mesa's GL thread asked for by the program, the same)
+mixed gpu-glthread "$T/glthread.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-regdraw  "$T/regdraw.c" "$T/hrtime.c"                 -- -lEGL -lOSMesa -lMesaGPU
 # SDL: -ldl as well. The shared SDL holds all of SDL, SDL_LoadObject
 # included, which calls dlopen; a static SDL only brings it in for programs

@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RISCOS_MESA_GPU_VERSION 17
+#define RISCOS_MESA_GPU_VERSION 18
 
 /* a gl function by its GL name, as RISC3D's client lists its own */
 struct riscos_mesa_gpu_function { const char *name; void (*fn)(void); };
@@ -181,6 +181,14 @@ struct riscos_mesa_gpu {
        memory may then be read until the next present returns. 0: waited
        for before returning (the default) */
     void (*present_late)(int on);
+    /* (version 18) the contexts made from now on ask for Mesa's GL thread
+       (EGL_CONTEXT_GL_THREAD_RISCOS): 0 none; 2 or 3 one, on a Multicore
+       (MWC) worker core, with that many colour buffers (a swap shows a
+       frame one or two behind). Without the MWC module, or a UnixLib that
+       knows it, no thread is started. has_gl_thread: whether a context
+       got one */
+    void (*gl_thread)(int buffers);
+    int (*has_gl_thread)(void *context);
 };
 
 /* the library's one exported name */

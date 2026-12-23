@@ -132,6 +132,8 @@ unsigned v3dm_yuv_formats(void);
 int v3dm_image_is_yuv(v3dm_image *m);
 int v3dm_present_yuv(v3dm_image *m, const int *rects, unsigned n, unsigned sw, unsigned sh);
 void v3dm_present_late(int on);
+void v3dm_gl_thread(int buffers);
+int v3dm_has_gl_thread(v3dm_context *c);
 void v3dm_image_destroy(v3dm_image *m);
 int v3dm_image_damage(v3dm_image *m, const int *rects, unsigned n);
 unsigned v3dm_fence_number(void *fence);

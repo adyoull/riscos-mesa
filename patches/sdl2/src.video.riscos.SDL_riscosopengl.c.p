@@ -2,7 +2,7 @@ diff --git src/video/riscos/SDL_riscosopengl.c src/video/riscos/SDL_riscosopengl
 new file mode 100644
 --- /dev/null
 +++ src/video/riscos/SDL_riscosopengl.c
-@@ -0,0 +1,1169 @@
+@@ -0,0 +1,1180 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2022 Sam Lantinga <slouken@libsdl.org>
@@ -51,6 +51,9 @@ new file mode 100644
 + *        with EGL's fallbacks to the sprite plot;
 + *      SDL_RISCOS_GL_EGL "1": the EGL path on its own ("0": never, unless
 + *        a render size or the overlay asks for it).
++ *      SDL_RISCOS_GL_THREAD "1" (or "3": a third colour buffer) asks EGL for
++ *        Mesa's GL thread on a Multicore (MWC) worker core where it has one
++ *        (EGL_RISCOS_gl_thread); it doesn't choose the path.
 + *    It is also the default where riscos-mesa's EGL gives GL contexts to
 + *    RISC3D, a hardware path (RISCOS_GL_RISC3D): the sprite path is OSMesa
 + *    drawing in software, so only the EGL path reaches the hardware.
@@ -398,7 +401,7 @@ new file mode 100644
 +EGL_CreateContext(_THIS, SDL_Window *window)
 +{
 +    RISCOS_GLContext *ctx, *share = NULL;
-+    EGLint cattrs[6], sattrs[12];
++    EGLint cattrs[8], sattrs[12];
 +    EGLConfig configs[32];
 +    EGLint n = 0, i, v, visual;
 +    int es = 0, gl3 = 0;
@@ -474,6 +477,14 @@ new file mode 100644
 +    if (es == 3 || gl3) {
 +        cattrs[i++] = EGL_CONTEXT_MINOR_VERSION_KHR;
 +        cattrs[i++] = minor;
++    }
++    {
++        const char *hint = SDL_GetHint(SDL_HINT_RISCOS_GL_THREAD);
++        const char *ext = hint && SDL_GetStringBoolean(hint, SDL_FALSE) ? eglQueryString(gl_dpy, EGL_EXTENSIONS) : NULL;
++        if (ext && SDL_strstr(ext, "EGL_RISCOS_gl_thread")) {   /* (an older shared libEGL would refuse it) */
++            cattrs[i++] = EGL_CONTEXT_GL_THREAD_RISCOS;
++            cattrs[i++] = hint[0] == '3' ? 3 : EGL_TRUE;
++        }
 +    }
 +    cattrs[i] = EGL_NONE;
 +    ctx->eglctx = eglCreateContext(gl_dpy, ctx->config,

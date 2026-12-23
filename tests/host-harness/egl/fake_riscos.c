@@ -997,6 +997,9 @@ unsigned r3d_yuv_formats(void) { return fake_r3d_image ? fake_r3d_yuv : 0; }
 int fake_r3d_yuv_presents, fake_r3d_yuv_present_fail, fake_r3d_yuv_sw, fake_r3d_yuv_sh;
 int fake_r3d_present_late = -1;
 void r3d_present_late(int on) { fake_r3d_present_late = on; }
+int fake_r3d_gl_thread, fake_r3d_gl_thread_max;    /* (version 18) asked for now; the most asked for */
+void r3d_gl_thread(int n) { fake_r3d_gl_thread = n; if (n > fake_r3d_gl_thread_max) fake_r3d_gl_thread_max = n; }
+int r3d_has_gl_thread(struct r3d_context *c) { return c && fake_r3d_gl_thread_max; }
 int r3d_present_yuv(void *image, const int *rects, int n, int sw, int sh)
 {
     (void) image; (void) rects;
