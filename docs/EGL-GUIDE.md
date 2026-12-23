@@ -1,6 +1,6 @@
 # RISC OS EGL programming guide
 
-For riscos-mesa v20.3.5-33 (December 2026). Andrew Youll.
+For riscos-mesa v20.3.5-34 (December 2026). Andrew Youll.
 
 > **New to OpenGL, EGL or cross-compiling?** Start with the devkit's
 > beginner's guide (`README.md` at the top of the devkit, `devkit/README.md`
@@ -574,7 +574,7 @@ else
 
 All four are also available through `eglGetProcAddress` (`PFNEGLREDRAWWINDOWRISCOSPROC`, `PFNEGLPLOTSURFACERISCOSPROC`, `PFNEGLCHECKOVERLAYSRISCOSPROC`, `PFNEGLSWAPWOULDWAITRISCOSPROC`).
 
-**`EGL_CONTEXT_GL_THREAD_RISCOS`** (an attribute for `eglCreateContext`; extension `EGL_RISCOS_gl_thread`, from 20.3.5-34)
+**`EGL_CONTEXT_GL_THREAD_RISCOS`** (an attribute for `eglCreateContext`; extension `EGL_RISCOS_gl_thread`, from 20.3.5-35)
 
 With the MWC module (Multicore) and a GPU, has another core carry out the program's OpenGL calls while the program goes on: worth it for a game or a 3D program that makes many draws a frame.
 

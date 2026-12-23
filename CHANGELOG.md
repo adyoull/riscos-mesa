@@ -4,7 +4,7 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
-## 20.3.5-34 (in development)
+## 20.3.5-35 (in development)
 
 - **OpenGL from a thread on a Multicore (MWC) worker core no longer holds up core 0 (the mwc branch).** A GPU wait made there went to core 0, which then waited for the GPU itself. Now a finished one is answered on the worker from the fences the GPU module publishes, and one not finished is watched from the worker. Programs set nothing: it is only for threads on worker cores, with the MWC module (interface level 15 or later) and V3DRender 0.59 or EtnaRender 0.15 or later; everything else is as before. It works on the i.MX6 too, whose processor has no timer programs can read (MWC's is used), and there an uncached buffer is made ready for the processor with no request.
   - Pi 4, a worker drawing 640x480 frames of 200 draws while the desktop runs: requests to the GPU module down from 15,267 to 1,698 for 800 frames; a frame takes 1.56 ms, from 2.09, and core 0 keeps all of its time, from 56%. In a window: 2.1 ms a frame, from 3.1, and 93% of core 0, from 59%.
@@ -19,7 +19,12 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
   - A swap less than a second after the last shows the frame before it (without the thread, 0.1 s), so programs with slow frames gain too: 4000 draws beside 130 ms of work, 6.2 frames a second from 4.8 on the ARMX6, 7.4 from 6.3 on the Pi 4.
   - Texture uploads from the program's memory (`glTexSubImage2D`, not from a pixel buffer object) and calls that give a value back wait for the thread, as in Mesa everywhere.
   - The GPU library's interface is version 18 (`gl_thread`, `has_gl_thread`). New test program `gpu-glthread`.
-- **A crash with two threads on the GPU (found by 0 A.D. with the GL thread, after ten minutes):** the lock of the cache of GPU buffers was never made ready by Mesa. That works with glibc, but UnixLib refuses to lock such a mutex, so on the Pi 4 the cache had no lock at all, and two threads could take the same buffer. It's made ready now, on the Pi 4 (v3d), on the Pi 3 (vc4), and for a similar lock on the RK3399 (panfrost). Programs that draw in several threads had the same risk, in every release with the GPU library. `gpu-glthread -v 2000`, in which both threads take buffers of one size all the time, crashed at once without the fix on the Pi 4, and passes with it.
+
+## 20.3.5-34: a crash in programs that use the GPU from two threads
+
+A program that uses the GPU from two threads could crash or draw wrongly on the Pi 4, in every release with the GPU library, because a lock never worked. It is fixed. Nothing else changed in the libraries but SDL's Info window. Checked on a Pi 4 and an ARMX6.
+
+- **The lock of the cache of GPU buffers never worked (found by 0 A.D., which crashed after ten minutes with Mesa's GL thread on).** Mesa doesn't make that lock ready. On Linux it works all the same, but UnixLib refuses to lock such a mutex (`EINVAL`), so there was no lock at all, and two threads could take the same buffer. It is made ready now, on the Pi 4 (v3d) and the Pi 3 (vc4), and so is a similar lock on the RK3399 (panfrost). The i.MX6's driver has a lock of another kind, which did work. A test in which two threads take buffers of one size all the time crashed at once on the Pi 4 without the fix, and passes with it.
 - **SDL: a Website row in the icon bar menu's Info window (GitHub pull request #9, from David Sharp):** a program that sets `SDL_RISCOS_APP_WEBSITE` to its address gets it as the last row. A click opens it in a web browser: through the URI module if it's loaded, else by asking a running browser, else by starting one the Filer has seen, else an error box gives the address.
 
 ## 20.3.5-33: windows that went black, software drawing in two threads, and fixes from a full review

@@ -232,7 +232,7 @@ second drawing at full size, 134 drawing at 640x480, and 214 drawing at
   (`LIBGL_ALWAYS_SOFTWARE` set keeps it in software); `"1"` uses EGL
   everywhere, which without RISC3D is only useful for testing.
 - `"SDL_RISCOS_GL_THREAD"` = `"1"`, set before the GL context is made
-  (20.3.5-34): with the MWC module (Multicore) and a GPU, the game's OpenGL
+  (20.3.5-35): with the MWC module (Multicore) and a GPU, the game's OpenGL
   calls are carried out on another core while its own code goes on. Worth
   it for a game that makes many draws a frame. `"3"` adds a third colour
   buffer. Nothing changes where there's no MWC or no GPU, or with a UnixLib

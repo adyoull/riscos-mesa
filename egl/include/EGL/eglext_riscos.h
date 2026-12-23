@@ -274,7 +274,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglSwapWouldWaitRISCOS (EGLDisplay dpy, EGLSurface
 #endif /* EGL_RISCOS_renderer */
 
 /*
- * EGL_RISCOS_gl_thread (riscos-mesa 20.3.5-34 and later)
+ * EGL_RISCOS_gl_thread (riscos-mesa 20.3.5-35 and later)
  *   Listed where the GPU library (libMesaGPU) draws. With the MWC module
  *   (Multicore) loaded, a context's OpenGL work can go on another core:
  *   the program's calls are only recorded, and a thread of Mesa's own on
