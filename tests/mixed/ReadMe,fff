@@ -53,6 +53,12 @@ they draw in software, as the others do.
                       another context is current, or none (they went
                       black before 20.3.5-33), results in gpuredraw.
                       Loads PThreadTicker.
+  mx-gpu-workergl     OpenGL drawn by a thread on a Multicore (MWC) worker
+                      core while the desktop runs: frame times, the share
+                      of core 0 left, and the picture checked. Results in
+                      workergl. (On core 0 without MWC, or when it was
+                      linked with a UnixLib before 5.0.3.13.)
+                      Loads PThreadTicker.
 *Set V3DM$Stats 1 before one of them prints, every 5 seconds, what it
 asked the GPU for and how long the GPU took (see v3d/README.md in the
 source).

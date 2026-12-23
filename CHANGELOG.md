@@ -6,6 +6,11 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 
 ## 20.3.5-34 (in development)
 
+- **OpenGL from a thread on a Multicore (MWC) worker core no longer holds up core 0 (the mwc branch).** A GPU wait made there went to core 0, which then waited for the GPU itself. Now a finished one is answered on the worker from the fences the GPU module publishes, and one not finished is watched from the worker. Programs set nothing: it is only for threads on worker cores, with the MWC module (interface level 15 or later) and V3DRender 0.59 or EtnaRender 0.15 or later; everything else is as before. It works on the i.MX6 too, whose processor has no timer programs can read (MWC's is used), and there an uncached buffer is made ready for the processor with no request.
+  - Pi 4, a worker drawing 640x480 frames of 200 draws while the desktop runs: requests to the GPU module down from 15,267 to 1,698 for 800 frames; a frame takes 1.56 ms, from 2.09, and core 0 keeps all of its time, from 56%. In a window: 2.1 ms a frame, from 3.1, and 93% of core 0, from 59%.
+  - ARMX6, the same: requests to the GPU module down from 6,439 to 1,662 for 800 frames; a frame takes 6.1 ms, from 7.1, and core 0 keeps 92% of its time, from 56%. In a window: 12.9 ms a frame, from 15.2, and 87% of core 0, from 41%.
+  - `*Set V3DM$PollWaits 0` and `*Set V3DM$Fences 0` give the old way. `V3DM$Stats` counts the requests made from workers.
+  - New test program `gpu-workergl`, and a host test of the waits (`tests/host-harness/drm`).
 - **SDL: a Website row in the icon bar menu's Info window (GitHub pull request #9, from David Sharp):** a program that sets `SDL_RISCOS_APP_WEBSITE` to its address gets it as the last row. A click opens it in a web browser: through the URI module if it's loaded, else by asking a running browser, else by starting one the Filer has seen, else an error box gives the address.
 
 ## 20.3.5-33: windows that went black, software drawing in two threads, and fixes from a full review
