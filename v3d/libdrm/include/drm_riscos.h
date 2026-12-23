@@ -223,8 +223,8 @@ void drm_riscos_wait_for(const char *what);
 extern struct drm_riscos_gt_stats drm_riscos_gt;
 /* V3DM$Fences (V3DRender 0.59): a syncobj's published fence, {seq, queue}
    (1; 0: none, or not available), and whether it's done, answered in user
-   mode; ..._wait also spins for it (up to V3DM$FenceSpin ms, on an MWC
-   worker only) when the caller would wait that long anyway */
+   mode; on an MWC worker ..._wait also waits for it there. 1: done; -1:
+   not in the time; 0: not known, make the requests */
 int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue);
 int drm_riscos_fence_wait(int fd, uint32_t seq, uint32_t queue, uint64_t timeout_ns);
 

@@ -541,9 +541,9 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fe
          MESA_TRACE_FUNC();
  
 +#ifdef __riscos__
-+        if (fence->riscos_has &&
-+            drm_riscos_fence_wait(screen->fd, fence->riscos_seq, fence->riscos_queue, timeout_ns))
-+                return true;
++        int known = fence->riscos_has ? drm_riscos_fence_wait(screen->fd, fence->riscos_seq, fence->riscos_queue, timeout_ns) : 0;
++        if (known)
++                return known > 0;
 +#endif
 +
          ret = drmSyncobjCreate(screen->fd, 0, &syncobj);

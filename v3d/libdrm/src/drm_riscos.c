@@ -60,9 +60,11 @@
    request on stderr), read once ---- */
 
 static int fake = -1, trace, stats;
-static int poll_all;            /* V3DM$PollWaits 1: every thread on an MWC worker polls its GPU waits */
+static int poll_all;            /* V3DM$PollWaits: threads on MWC workers don't hold core 0 for the GPU: 1 (the
+                                   default from the mwc branch); 0: only the GL thread's */
 static int poll_us = -1;       /* V3DM$WorkerPoll: a polled wait's pause, us (read in modes) */
-static int fences_want, fence_spin_ms;  /* V3DM$Fences, V3DM$FenceSpin (see drm_riscos_fence_wait) */
+static int fences_want, fence_spin_ms;  /* V3DM$Fences (0 never; 1 always; -1, not set: on MWC workers),
+                                           V3DM$FenceSpin (see fence_watch) */
 static long refuse_after = -1;  /* V3DM$Refuse <n>: CREATE_BO refused after n more (testing) */
 
 /* (getenv: only whether it is set is kept, never the pointer, which
@@ -82,11 +84,11 @@ static void modes(void)
         stats = var_set("V3DM$Stats");
         {
             const char *v = getenv("V3DM$PollWaits");
-            poll_all = v && atoi(v) > 0;
+            poll_all = v ? atoi(v) > 0 : 1;
         }
         {
             const char *v = getenv("V3DM$Fences");
-            fences_want = v && atoi(v) > 0;
+            fences_want = v ? atoi(v) > 0 : -1;
             v = getenv("V3DM$FenceSpin");
             fence_spin_ms = v ? atoi(v) : 2;
             if (fence_spin_ms < 0)
@@ -725,8 +727,23 @@ static int is_timeout(int r)
     return r == -62 || r == -110;       /* ETIME, ETIMEDOUT (Linux's) */
 }
 
+static int on_worker(void);
+static unsigned long worker_requests;   /* V3DM$Stats: requests made from workers (each goes to core 0) */
+
+/* before a request from a worker: what this core has written (uncached
+   buffers and command lists, still in its write buffer) reaches memory
+   before core 0 gives the GPU the work */
+static void worker_request(void)
+{
+    if (!on_worker())
+        return;
+    __asm__ volatile("dsb sy" ::: "memory");
+    __atomic_fetch_add(&worker_requests, 1, __ATOMIC_RELAXED);
+}
+
 static _kernel_oserror *module_ioctl(int fd, unsigned long request, void *arg, int *r)
 {
+    worker_request();
     return _swix(device.ioctl_swi, _INR(0, 2) | _OUT(0), fd, request, arg, r);
 }
 
@@ -805,19 +822,45 @@ void drm_riscos_poll_waits(unsigned long t, int on)
         poll_thread[poll_threads++] = th;
 }
 
+/* MWC's SWIs used here, all answered on the worker itself: MWC_FutexWait
+   (3), MWC_Yield (5) and MWC_ReadCounter (14). Found by name once; 0:
+   no MWC, or one older than interface level 15, whose MWC_ReadCounter
+   went through core 0 and gave no rate. */
+static unsigned mwc_base;
+static int mwc_asked;
+
+static void mwc_find(void)
+{
+    unsigned base = 0, level = 0;
+    if (__atomic_load_n(&mwc_asked, __ATOMIC_ACQUIRE))
+        return;
+    if (!_swix(OS_SWINumberFromString, _IN(1) | _OUT(0), "MWC_Info", &base) &&
+        !_swix(base, _OUT(8), &level) && level >= 15)
+        mwc_base = base & ~0x20000u;
+    __atomic_store_n(&mwc_asked, 1, __ATOMIC_RELEASE);
+}
+
+/* whether this thread is on an MWC worker core: MWC gives each thread its
+   thread pointer in TPIDRURO there, and it's 0 on core 0. (RISC OS on
+   Linux has Linux's own there on every core, so MWC is asked for too.) */
 static int on_worker(void)
 {
     unsigned v;
     __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));   /* TPIDRURO */
-    return v != 0;
+    if (!v)
+        return 0;
+    mwc_find();
+    return mwc_base != 0;
 }
 
-/* (20.3.5-30) Polling is timed by the ARM generic timer (CNTVCT, CNTFRQ),
-   which the i.MX6's Cortex-A9 doesn't have (CNTFRQ there is an undefined
-   instruction): so never with EtnaRender, whose machine that is. The Pi 2,
-   3 and 4's cores have it. */
+/* The counter is read with one instruction (CNTVCT) where the core has
+   the ARM generic timer. The i.MX6's Cortex-A9 hasn't: there
+   MWC_ReadCounter gives MWC's own, answered on the worker (level 15). */
 static int has_generic_timer(void)
 {
+#ifdef DRM_RISCOS_NO_CNTVCT             /* (tests/host-harness/drm: qemu-arm doesn't give it to programs) */
+    return 0;
+#endif
     return strcmp(device.name, "etnaviv") != 0;
 }
 
@@ -825,10 +868,8 @@ static int polls_waits(void)
 {
     pthread_t self;
     int i;
-    if (!has_generic_timer())
-        return 0;
     if (poll_all)
-        return on_worker();             /* (V3DM$PollWaits 1: any thread on a worker) */
+        return on_worker();             /* (any thread on a worker) */
     if (!poll_threads)
         return 0;
     self = pthread_self();
@@ -838,16 +879,31 @@ static int polls_waits(void)
     return 0;
 }
 
+/* (both only on a worker) */
 static uint64_t worker_ticks(void)
 {
     uint32_t lo, hi;
+    if (!has_generic_timer()) {
+        unsigned l = 0, h = 0;
+        _swix(mwc_base + 14, _OUTR(0, 1), &l, &h);
+        return (uint64_t) h << 32 | l;
+    }
     __asm__ volatile("isb\n\tmrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));   /* CNTVCT */
     return (uint64_t) hi << 32 | lo;
 }
 
 static uint64_t worker_ticks_per_s(void)
 {
+    static unsigned rate;               /* (the same whoever writes it) */
     uint32_t f;
+    if (!has_generic_timer()) {
+        if (!rate) {
+            unsigned r = 0;
+            _swix(mwc_base + 14, _OUT(2), &r);
+            rate = r ? r : 1000000;
+        }
+        return rate;
+    }
     __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(f));   /* CNTFRQ */
     return f ? f : 54000000;
 }
@@ -862,7 +918,7 @@ void drm_riscos_wait_for(const char *what)
 
 unsigned long long drm_riscos_now_ns(void)
 {
-    if ((poll_threads || poll_all) && has_generic_timer() && on_worker()) {
+    if ((poll_threads || poll_all) && on_worker()) {
         uint64_t t = worker_ticks(), hz = worker_ticks_per_s();
         return t / hz * 1000000000ull + t % hz * 1000000000ull / hz;   /* (exact for any rate) */
     }
@@ -933,7 +989,16 @@ static _kernel_oserror *poll_wait(int fd, unsigned long request, void *arg, int 
    request is made as before, after a short spin on a worker. A finished
    job holds done[] until V3DRender has invalidated the caches for CPU-read
    buffers, except imports in the application slot: a file with one of
-   those makes every request, as before. */
+   those makes every request, as before.
+   EtnaRender 0.15 on publishes the same way: done[0], the last job
+   finished (etnaviv fences), and by handle - 1 each BO's last job and
+   last job that wrote it. A buffer the CPU caches still needs its
+   GEM_CPU_PREP (its caches), so only buffers known to be uncached
+   (fences_uncached, by handle) are answered here.
+   From the mwc branch this is what a thread on an MWC worker does unless
+   V3DM$Fences is 0: a request from there takes the thread off its core,
+   waits for core 0 and, in the desktop, for the program's turn. A wait
+   not over is watched from the worker (fence_watch) instead of asked. */
 static int fences_state;                /* 0: not asked; 1: on; -1: off */
 static int fences_fd, fences_app_import;
 static const volatile uint32_t *fences_done;
@@ -941,13 +1006,19 @@ static const volatile uint64_t *fences_sync;
 static const volatile uint8_t *fences_bo;
 static uint32_t fences_nsync, fences_nbo, fences_bostride;
 static unsigned long fences_answered, fences_spun, fences_asked;
+static int fences_etna;                 /* EtnaRender's */
+#define ETNA_HANDLES 4096
+static uint32_t fences_uncached[ETNA_HANDLES / 32 + 1];
 
 static void stats_fences(void)
 {
+    unsigned long n = __atomic_exchange_n(&worker_requests, 0, __ATOMIC_RELAXED);
+    if (n)
+        fprintf(stderr, "V3DM$Stats: %lu requests made from MWC workers (core 0 carried them out)\n", n);
     if (fences_state <= 0 || !(fences_answered + fences_spun + fences_asked))
         return;
-    fprintf(stderr, "V3DM$Stats: fences: %lu waits answered in user mode (done), %lu after a spin on a worker, %lu asked"
-            " of V3DRender (not done)\n", fences_answered, fences_spun, fences_asked);
+    fprintf(stderr, "V3DM$Stats: fences: %lu waits answered in user mode (done), %lu watched from a worker, %lu asked"
+            " of the GPU module (not done)\n", fences_answered, fences_spun, fences_asked);
     fences_answered = fences_spun = fences_asked = 0;
 }
 
@@ -965,7 +1036,9 @@ static int fences_mapped(int fd);
 
 static int fences_on(int fd)
 {
-    return fences_want && fences_mapped(fd) && !fences_app_import;
+    if (!fences_want || (fences_want < 0 && !on_worker()) || !fences_mapped(fd))
+        return 0;
+    return fences_etna || !fences_app_import;   /* (EtnaRender: caches are GEM_CPU_PREP's, which is made) */
 }
 
 static int fences_mapped(int fd)
@@ -977,7 +1050,8 @@ static int fences_mapped(int fd)
         struct drm_riscos_fences f;
         int r = -1, now = -1;
         memset(&f, 0, sizeof f);
-        if (!fake && device.ioctl_swi && !strcmp(device.name, "v3d") &&
+        int etna = !strcmp(device.name, "etnaviv");
+        if (!fake && device.ioctl_swi && (etna || !strcmp(device.name, "v3d")) &&
             !module_ioctl(fd, DRM_IOCTL_RISCOS_FENCES, &f, &r) && r == 0 && f.version >= 1 && f.base) {
             const volatile uint8_t *b = (const volatile uint8_t *) (uintptr_t) f.base;
             fences_done = (const volatile uint32_t *) (b + f.done_offset);
@@ -986,16 +1060,17 @@ static int fences_mapped(int fd)
             fences_bo = b + f.bo_offset;
             fences_nbo = f.bo_count;
             fences_bostride = f.bo_stride;
+            fences_etna = etna;
             fences_fd = fd;
             now = 1;
-            if (fences_want)
-            fprintf(stderr, "riscos-mesa: V3DM$Fences 1: GPU waits answered from V3DRender's published fences"
+            if (fences_want > 0)
+            fprintf(stderr, "riscos-mesa: V3DM$Fences 1: GPU waits answered from the GPU module's published fences"
                     " when done (%u syncobjs, %u buffers; V3DM$FenceSpin %d ms on MWC workers)%s\n",
                     (unsigned) fences_nsync, (unsigned) fences_nbo, fence_spin_ms,
-                    fences_app_import ? "; but not for this program: it imported memory in its application slot" : "");
-        } else if (fences_want)
-            fprintf(stderr, "riscos-mesa: V3DM$Fences 1: V3DRender has no published fences (0.59 or later), so"
-                    " not used\n");
+                    fences_app_import && !etna ? "; but not for this program: it imported memory in its application slot" : "");
+        } else if (fences_want > 0)
+            fprintf(stderr, "riscos-mesa: V3DM$Fences 1: the GPU module has no published fences (V3DRender 0.59,"
+                    " EtnaRender 0.15 or later), so not used\n");
         __atomic_store_n(&fences_state, now, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&fences_lock);
@@ -1014,6 +1089,8 @@ static void fences_forget(int fd)
         fences_sync = NULL;
         fences_bo = NULL;
         fences_nsync = fences_nbo = 0;
+        fences_etna = 0;
+        memset(fences_uncached, 0, sizeof fences_uncached);
     }
     pthread_mutex_unlock(&fences_lock);
 }
@@ -1036,7 +1113,7 @@ static int seq_done(uint32_t seq, uint32_t q)
 int drm_riscos_fence_peek(int fd, uint32_t syncobj, uint32_t *seq, uint32_t *queue)
 {
     uint64_t e;
-    if (!fences_mapped(fd) || syncobj >= fences_nsync)
+    if (!fences_mapped(fd) || fences_etna || syncobj >= fences_nsync)
         return 0;
     e = __atomic_load_n(&fences_sync[syncobj], __ATOMIC_RELAXED);     /* (one LDRD: written with one STRD) */
     if (!((uint32_t) (e >> 32) & DRM_RISCOS_FENCE_HAS))
@@ -1052,7 +1129,7 @@ static int bo_idle(uint32_t handle)
     const volatile uint32_t *last;
     uint32_t v[5];
     int q;
-    if (!handle || handle >= fences_nbo)
+    if (fences_etna || !handle || handle >= fences_nbo)
         return -1;
     last = (const volatile uint32_t *) (fences_bo + (size_t) handle * fences_bostride);
     for (q = 0; q < 5; q++)
@@ -1063,24 +1140,84 @@ static int bo_idle(uint32_t handle)
     return 1;
 }
 
-/* spin on a worker for up to V3DM$FenceSpin ms (and timeout_ns) while
-   done() is false; 1 if it became true */
-static int fence_spin(int (*done)(const void *), const void *what, uint64_t timeout_ns)
+/* EtnaRender's: the last job to use the buffer (write 0: to write it),
+   done? 1, 0, or -1 (no entry) */
+struct etna_bo_use { uint32_t handle; int written; };
+static int etna_bo_done(const void *p)
 {
-    uint64_t hz, end, limit;
-    if (!fence_spin_ms || !timeout_ns || !on_worker())
+    const struct etna_bo_use *u = p;
+    const volatile uint32_t *e;
+    if (!u->handle || u->handle > fences_nbo)
+        return -1;
+    e = (const volatile uint32_t *) (fences_bo + (size_t) (u->handle - 1) * fences_bostride);
+    return seq_done(e[u->written ? 1 : 0], 0);
+}
+
+static int etna_uncached(uint32_t handle)
+{
+    return handle && handle < ETNA_HANDLES &&
+           (__atomic_load_n(&fences_uncached[handle / 32], __ATOMIC_RELAXED) >> (handle & 31) & 1);
+}
+
+static void etna_note(uint32_t handle, int uncached)
+{
+    uint32_t bit = 1u << (handle & 31);
+    if (!handle || handle >= ETNA_HANDLES)
+        return;
+    if (uncached)
+        __atomic_fetch_or(&fences_uncached[handle / 32], bit, __ATOMIC_RELAXED);
+    else
+        __atomic_fetch_and(&fences_uncached[handle / 32], ~bit, __ATOMIC_RELAXED);
+}
+
+/* On a worker, until done() or timeout_ns (UINT64_MAX: for ever): 1 done,
+   -1 not in the time, 0 ask the GPU module (not on a worker, or
+   V3DM$FenceSpin 0, or it's taking so long that the module should look for
+   a GPU that has stopped). For the first V3DM$FenceSpin ms (2) the thread
+   looks every few microseconds and gives way to others waiting for its
+   core (MWC_Yield: at once when there are none); then it sleeps between
+   looks (MWC_FutexWait on a word nobody wakes, with a deadline), which
+   leaves the core free and is up to about 1.2 ms late. */
+#define WATCH_ASK_MS 200
+static int fence_watch(int (*done)(const void *), const void *what, uint64_t timeout_ns)
+{
+    static int never;
+    uint64_t hz, start, now, spin, end, ask;
+    if (!fence_spin_ms || !on_worker())
         return 0;
+    if (!timeout_ns) {
+        /* (a busy check: answered from the entry, but the module is asked
+           now and then, as it's what notices a stopped GPU) */
+        static unsigned checks;
+        return __atomic_add_fetch(&checks, 1, __ATOMIC_RELAXED) & 255 ? -1 : 0;
+    }
     hz = worker_ticks_per_s();
-    limit = (uint64_t) fence_spin_ms * 1000000;
-    if (timeout_ns < limit)
-        limit = timeout_ns;
-    end = worker_ticks() + limit / 1000 * hz / 1000000;
-    while (worker_ticks() < end)
-        if (done(what)) {
-            fences_spun++;
+    start = worker_ticks();
+    spin = start + hz / 1000 * (uint64_t) fence_spin_ms;
+    ask = start + hz / 1000 * WATCH_ASK_MS;
+    end = timeout_ns / 1000 >= UINT64_MAX / 2 / hz ? UINT64_MAX : start + timeout_ns / 1000 * hz / 1000000;
+    for (;;) {
+        if (done(what) > 0) {
+            __atomic_fetch_add(&fences_spun, 1, __ATOMIC_RELAXED);
             return 1;
         }
-    return 0;
+        now = worker_ticks();
+        if (now >= end)
+            return -1;
+        if (now >= ask)
+            return 0;
+        if (now < spin) {
+            uint64_t next = now + hz / 200000;          /* 5 us */
+            _swix(mwc_base + 5, 0);                     /* MWC_Yield */
+            while (worker_ticks() < next)
+                ;
+        } else {
+            uint64_t until = now + hz / 2000;           /* 0.5 ms */
+            if (until > end)
+                until = end;
+            _swix(mwc_base + 3, _INR(0, 3), &never, 0, (unsigned) until, (unsigned) (until >> 32));
+        }
+    }
 }
 
 struct seq_q { uint32_t seq, q; };
@@ -1090,9 +1227,11 @@ static int seq_q_done(const void *p)
     return seq_done(s->seq, s->q);
 }
 
+/* 1 done; -1 not in the time; 0 not known here: make the requests */
 int drm_riscos_fence_wait(int fd, uint32_t seq, uint32_t queue, uint64_t timeout_ns)
 {
     struct seq_q s;
+    int d;
     if (!fences_on(fd))
         return 0;
     if (seq_done(seq, queue)) {
@@ -1101,10 +1240,10 @@ int drm_riscos_fence_wait(int fd, uint32_t seq, uint32_t queue, uint64_t timeout
     }
     s.seq = seq;
     s.q = queue;
-    if (fence_spin(seq_q_done, &s, timeout_ns))
-        return 1;
-    fences_asked++;
-    return 0;
+    d = fence_watch(seq_q_done, &s, timeout_ns);
+    if (!d)
+        fences_asked++;
+    return d;
 }
 
 struct sync_set { const uint32_t *h; uint32_t n; int any; };
@@ -1171,7 +1310,9 @@ static unsigned gpu_calls_missing;      /* 1 present, 2 reserve, 4 import: -ENOT
 static int gpu_swi(int swi, int r1, int r2, int r3, int *o1, int *o2)
 {
     int r0 = program_context, a = 0, b = 0;
-    _kernel_oserror *e = _swix(swi, _INR(0, 3) | _OUT(0) | _OUTR(1, 2), r0, r1, r2, r3, &r0, &a, &b);
+    _kernel_oserror *e;
+    worker_request();
+    e = _swix(swi, _INR(0, 3) | _OUT(0) | _OUTR(1, 2), r0, r1, r2, r3, &r0, &a, &b);
     if (e)
         return e->errnum == 0x823D02 ? -9 : -25;
     if (o1) *o1 = a;
@@ -1419,6 +1560,13 @@ int drm_riscos_present_wait(uint32_t fence, uint64_t timeout_ns)
     int cs, e;
     if (!fence)
         return 0;
+    /* (EtnaRender's: an etnaviv fence, published after the present's edges
+       are on the screen) */
+    if (!strcmp(device.name, "etnaviv") && fences_on(program_file)) {
+        int d = drm_riscos_fence_wait(program_file, fence, 0, timeout_ns);
+        if (d)
+            return d > 0 ? 0 : -ETIMEDOUT;
+    }
     if (!drm_riscos_gpu_caps(&c) || !(c.features & DRM_RISCOS_CAPS_FENCE_WAIT))
         return -ENOTTY;
     start = (uint64_t) drm_riscos_now_ns();
@@ -1444,8 +1592,82 @@ int drm_riscos_present_wait(uint32_t fence, uint64_t timeout_ns)
     return e < 0 ? -from_linux_errno(-e) : 0;
 }
 
+/* a wait's answer from fence_watch: 1 with *r set, or 0 to make the request */
+static int watched(int d, int *r, int late)
+{
+    if (!d) {
+        fences_asked++;
+        return 0;
+    }
+    *r = d > 0 ? 0 : late;
+    return 1;
+}
+
+/* (ns left until an absolute time on the modules' clock; only on a worker,
+   where MWC answers OS_ReadMonotonicTime) */
+static uint64_t ns_until(int64_t deadline)
+{
+    int64_t now;
+    if (deadline == INT64_MAX)
+        return UINT64_MAX;
+    now = deadline > 0 ? module_cs_ns() : 0;
+    return deadline > now ? (uint64_t) (deadline - now) : 0;
+}
+
+static int etna_answer(unsigned long request, void *arg, int *r)
+{
+    if (request == DRM_IOCTL_ETNAVIV_WAIT_FENCE) {
+        struct drm_etnaviv_wait_fence *w = arg;
+        struct seq_q s = { w->fence, 0 };
+        int now = w->flags & ETNA_WAIT_NONBLOCK;
+        if (w->pipe || (w->flags & ~(uint32_t) ETNA_WAIT_NONBLOCK))
+            return 0;
+        if (seq_q_done(&s)) {
+            fences_answered++;
+            *r = 0;
+            return 1;
+        }
+        return watched(fence_watch(seq_q_done, &s, now ? 0 :
+                                   ns_until(w->timeout.tv_sec > INT64_MAX / 1000000000 - 1 ? INT64_MAX :
+                                            w->timeout.tv_sec * 1000000000 + w->timeout.tv_nsec)),
+                       r, now ? -16 : -110);        /* EBUSY, ETIMEDOUT */
+    }
+    if (request == DRM_IOCTL_ETNAVIV_GEM_CPU_FINI) {
+        struct drm_etnaviv_gem_cpu_fini *f = arg;
+        if (f->flags || !etna_uncached(f->handle))
+            return 0;
+        __asm__ volatile("dsb sy" ::: "memory");    /* (EtnaRender does nothing for an uncached buffer) */
+        *r = 0;
+        return 1;
+    }
+    if (request == DRM_IOCTL_ETNAVIV_GEM_CPU_PREP) {
+        struct drm_etnaviv_gem_cpu_prep *p = arg;
+        struct etna_bo_use u = { p->handle, !(p->op & ETNA_PREP_WRITE) };
+        int now = p->op & ETNA_PREP_NOSYNC, d = etna_bo_done(&u);
+        if (d < 0)
+            return 0;
+        if (!d) {
+            d = fence_watch(etna_bo_done, &u, now ? 0 :
+                            ns_until(p->timeout.tv_sec > INT64_MAX / 1000000000 - 1 ? INT64_MAX :
+                                     p->timeout.tv_sec * 1000000000 + p->timeout.tv_nsec));
+            if (d <= 0)
+                return watched(d, r, now ? -16 : -110);
+        } else
+            fences_answered++;
+        if (!etna_uncached(p->handle))
+            return 0;                   /* done: the request now only sees to the caches */
+        *r = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static int fences_answer(int fd, unsigned long request, void *arg, int *r)
 {
+    if (fences_want && !strcmp(device.name, "etnaviv") &&
+        (request == DRM_IOCTL_ETNAVIV_WAIT_FENCE || request == DRM_IOCTL_ETNAVIV_GEM_CPU_PREP ||
+         request == DRM_IOCTL_ETNAVIV_GEM_CPU_FINI))
+        return fences_on(fd) ? etna_answer(request, arg, r) : 0;
     if (request == DRM_IOCTL_SYNCOBJ_WAIT && fences_on(fd)) {
         struct drm_syncobj_wait *w = arg;
         struct sync_set set;
@@ -1458,29 +1680,32 @@ static int fences_answer(int fd, unsigned long request, void *arg, int *r)
         d = syncobjs_done(&set);
         if (d < 0)
             return 0;
-        if (!d && !(w->timeout_nsec == INT64_MAX && fence_spin(sync_set_done, &set, UINT64_MAX))) {
-            fences_asked++;
-            return 0;
-        }
         if (d)
             fences_answered++;
+        else {
+            if (!on_worker()) {
+                fences_asked++;
+                return 0;
+            }
+            d = fence_watch(sync_set_done, &set, ns_until(w->timeout_nsec));
+            if (d <= 0)
+                return watched(d, r, -62);      /* ETIME */
+        }
         w->first_signaled = 0;
         *r = 0;
         return 1;
     }
-    if (request == DRM_IOCTL_V3D_WAIT_BO && fences_on(fd) && !strcmp(device.name, "v3d")) {
+    if (request == DRM_IOCTL_V3D_WAIT_BO && !strcmp(device.name, "v3d") && fences_on(fd)) {
         struct drm_v3d_wait_bo *w = arg;
         int d = bo_idle(w->handle);
         if (d < 0)
             return 0;
-        if (!d && !fence_spin(bo_done, &w->handle, w->timeout_ns)) {
-            fences_asked++;
-            return 0;
-        }
-        if (d)
+        if (d) {
             fences_answered++;
-        *r = 0;
-        return 1;
+            *r = 0;
+            return 1;
+        }
+        return watched(fence_watch(bo_done, &w->handle, w->timeout_ns), r, -62);
     }
     return 0;
 }
@@ -1569,6 +1794,8 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     if (closed_at_exit)
         return 0;                               /* (exiting: see close_at_exit) */
     modes();
+    if (request == DRM_IOCTL_GEM_CLOSE) /* (before: the number may be another thread's the moment it's closed) */
+        etna_note(((const struct drm_gem_close *) arg)->handle, 0);
     drm_riscos_dump_before(request, arg);
     if (stats)
         t0 = stats_now();
@@ -1630,9 +1857,15 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     if (!e && !r && request == DRM_IOCTL_RISCOS_IMPORT_MEMORY &&
         ((const struct drm_riscos_import_memory *) arg)->address < 0x20000000u && !fences_app_import) {
         fences_app_import = 1;          /* (V3DM$Fences: V3DRender doesn't hold done[] for these) */
-        if (fences_state > 0 && fences_want)
+        if (fences_state > 0 && fences_want > 0 && !fences_etna)
             fprintf(stderr, "riscos-mesa: V3DM$Fences: memory imported in the application slot, so GPU waits are"
                     " asked of V3DRender from now on\n");
+    }
+    if (!e && !r && !fake && !strcmp(device.name, "etnaviv")) {
+        if (request == DRM_IOCTL_ETNAVIV_GEM_NEW) {
+            const struct drm_etnaviv_gem_new *g = arg;
+            etna_note(g->handle, !(g->flags & ETNA_BO_CACHED));
+        }
     }
     if (!e)
         drm_riscos_dump_after(request, arg, r);
@@ -1955,6 +2188,28 @@ static int riscos_sync_file(int fd, int timeout_ms, unsigned long request)
     if (program_file <= 0) {
         errno = EBADF;
         return -1;
+    }
+    /* (a wait from an MWC worker: asked again and again with no time to
+       wait, as a wait in the module would hold core 0) */
+    if (request == DRM_IOCTL_RISCOS_SYNC_FILE_WAIT && timeout_ms && polls_waits()) {
+        uint64_t hz = worker_ticks_per_s(), start = worker_ticks(), pause = hz / 100000, next;
+        for (;;) {
+            a.timeout_ms = 0;
+            a.signalled = 0;
+            if (drmIoctl(program_file, request, &a) && errno != ETIME && errno != ETIMEDOUT)
+                return -1;
+            if (a.signalled)
+                return 0;
+            if (timeout_ms > 0 && worker_ticks() - start >= hz / 1000 * (uint64_t) timeout_ms) {
+                errno = ETIME;
+                return -1;
+            }
+            next = worker_ticks() + pause;
+            while (worker_ticks() < next)
+                _swix(mwc_base + 5, 0);         /* MWC_Yield */
+            if (pause < hz / 10000)
+                pause *= 2;                     /* 10 us, 20, ... 160 */
+        }
     }
     if (drmIoctl(program_file, request, &a))
         return -1;

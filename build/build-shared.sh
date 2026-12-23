@@ -194,6 +194,9 @@ mixed gpu-cachetest "$T/cachetest.c" "$T/hrtime.c"              -- -lOSMesa -lMe
 # worker threads on Multicore (MWC) cores; for 0 A.D.'s ARMX6 crashes. Its
 # workers only go on MWC cores when linked with UnixLib 5.0.3.13 or later,
 # riscos-crossdev 1.15: with 1.14 they stay on core 0, as it reports)
+# (workergl: GL drawn by a thread on an MWC worker core; as regdraw, only
+# on a worker when linked with UnixLib 5.0.3.13 or later)
+mixed gpu-workergl "$T/workergl.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-regdraw  "$T/regdraw.c" "$T/hrtime.c"                 -- -lEGL -lOSMesa -lMesaGPU
 # SDL: -ldl as well. The shared SDL holds all of SDL, SDL_LoadObject
 # included, which calls dlopen; a static SDL only brings it in for programs

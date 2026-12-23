@@ -181,10 +181,12 @@ fi
 if [ -n "${ARM:-}" ]; then
     # on an emulated Cortex-A8 (VFPv3), the oldest CPU the build supports
     step arm env OUT="$OUT/arm" QEMU_CPU="${QEMU_CPU:-cortex-a8}" "$H/mesa/arm/run-arm.sh"
+    step drm-fences env OUT="$OUT/drm-fences" "$H/drm/run.sh"
     step sdl-arm env SDL="$SRC/SDL-release-$SDL_V" OUT="$OUT/sdl-arm" "$H/sdl-arm/run.sh"
     step openal-neon env SRC="$SRC" OUT="$OUT/openal-neon" "$H/openal/neon.sh"
 else
     skip arm "set ARM=1 (needs qemu-user and an ARM Linux cross compiler)"
+    skip drm-fences "set ARM=1"
     skip sdl-arm "set ARM=1"
     skip openal-neon "set ARM=1"
 fi
