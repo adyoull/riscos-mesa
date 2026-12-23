@@ -4,8 +4,11 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
-## 20.3.5-34 (in development)
+## 20.3.5-34: a crash in programs that use the GPU from two threads
 
+A program that uses the GPU from two threads could crash or draw wrongly on the Pi 4, in every release with the GPU library, because a lock never worked. It is fixed. Nothing else changed in the libraries but SDL's Info window. Checked on a Pi 4 and an ARMX6.
+
+- **The lock of the cache of GPU buffers never worked (found by 0 A.D., which crashed after ten minutes with Mesa's GL thread on).** Mesa doesn't make that lock ready. On Linux it works all the same, but UnixLib refuses to lock such a mutex (`EINVAL`), so there was no lock at all, and two threads could take the same buffer. It is made ready now, on the Pi 4 (v3d) and the Pi 3 (vc4), and so is a similar lock on the RK3399 (panfrost). The i.MX6's driver has a lock of another kind, which did work. A test in which two threads take buffers of one size all the time crashed at once on the Pi 4 without the fix, and passes with it.
 - **SDL: a Website row in the icon bar menu's Info window (GitHub pull request #9, from David Sharp):** a program that sets `SDL_RISCOS_APP_WEBSITE` to its address gets it as the last row. A click opens it in a web browser: through the URI module if it's loaded, else by asking a running browser, else by starting one the Filer has seen, else an error box gives the address.
 
 ## 20.3.5-33: windows that went black, software drawing in two threads, and fixes from a full review
