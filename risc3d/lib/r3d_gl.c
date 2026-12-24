@@ -226,6 +226,7 @@ struct r3d_context
 
   /* overlapped frames: the surface's size, the last frame sent */
   int surface_w, surface_h;
+  int surface_changed;			/* (0.18) since the last overlapped frame */
   uint32_t frame;
   int overlay;				/* frames go to the screen (r3d_overlay) */
   int after_overlay;			/* the last frame sent was one of those */
@@ -3443,7 +3444,7 @@ r3d_imm (int kind, int unit, int n, const GLfloat *val)
    program that isn't a Wimp task, run from an Obey file or the command
    line, isn't seen ending by RISC3D: its contexts would stay open, each
    with a Linux process and 36 MB mapped) */
-#define MAX_OPEN 16
+#define MAX_OPEN 32			/* (0.18) as many as RISC3D has; 16 before, and the rest stayed open */
 static struct r3d_context *open_ctx[MAX_OPEN];
 static int atexit_set;
 
@@ -3734,6 +3735,8 @@ r3d_surface (int width, int height)
     return;
   a[0] = (uint32_t) width;
   a[1] = (uint32_t) height;
+  if (width != cur->surface_w || height != cur->surface_h)
+    cur->surface_changed = 1;
   cur->surface_w = width;
   cur->surface_h = height;
   /* the first surface sets the viewport (and scissor box) to fit */
@@ -3774,8 +3777,14 @@ r3d_swap_overlapped (void *pixels, size_t bytes)
     return -1;
   a[0] = n;
   publish ();
+  size_t size = (size_t) cur->surface_w * (size_t) cur->surface_h * 4;
   /* (after zero-copy frames, the one before was never read back) */
   uint32_t want = n > 1 && !cur->after_overlay ? n - 1 : n;
+  /* (0.18) the one before was another size (the window's changed): this
+     one, waited for, not that one's rows cut to the new width */
+  if (cur->surface_changed)
+    want = n;
+  cur->surface_changed = 0;
   cur->after_overlay = 0;
   /* (usually there already: the renderer read it back during this frame) */
   for (unsigned i = 0; (int32_t) (__atomic_load_n (&cur->area->frame_done, __ATOMIC_ACQUIRE) - want) < 0; i++)
@@ -3785,7 +3794,6 @@ r3d_swap_overlapped (void *pixels, size_t bytes)
 	  return -1;
 	break;
       }
-  size_t size = (size_t) cur->surface_w * (size_t) cur->surface_h * 4;
   if (size > bytes)
     size = bytes;
   if (pixels)

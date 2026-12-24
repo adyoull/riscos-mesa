@@ -1,4 +1,4 @@
-RISC3D client library 0.15-1 (20 December 2026), for riscos-mesa's EGL
+RISC3D client library 0.18 (22 December 2026), for riscos-mesa's EGL
 ======================================================================
 
 RISC3D's front end for RISC OS programs: the GL functions as commands for
@@ -22,6 +22,38 @@ MIT licence (LICENSE); the panel's font: third/dejavu/LICENSE.
   libRISC3D.a        built with riscos-crossdev 1.16's GCC 10 (0.15 on):
                      -O2 -mfpu=vfpv3 -mfloat-abi=hard (not PIC);
                      r3d_gl.o and r3d_hud.o
+
+New in 0.18: a RISC OS error from a driver comes back from r3d_gpu.h's
+calls as -R3D_EIO; it was -R3D_ENOTTY, "not offered", which hid it. A
+missing SWI or RISC3D is still -R3D_ENOTTY. In libRISC3D.a: all of a
+program's contexts are closed at its exit (up to 32; it was 16), and the
+first overlapped frame after a change of size is the new frame. Treat
+RISC3D's context as a number to give back as it is: from RISC3D 0.20 it's
+no longer 1 to 32.
+
+New in 0.17-1: r3d_convert also takes the fence RISC3D 0.19 gives back
+in r1 (as well as the driver's copy in the block). RISC3D_Convert is
+RISC3D 0.19's (&5AF91, driver reason 16, flags bit 11).
+
+New in 0.17: YUV video. struct r3d_present_yuv (72 bytes: plane1,
+plane2) presents an I420 or NV12 frame (R3D_FMT_I420, R3D_FMT_NV12)
+straight to the screen, converted and scaled by the GPU (on the i.MX6 the
+GC320, when Configure's driver setting "Use the 2D core for video" is
+on); flags R3D_PRESENT_BT709 and R3D_PRESENT_FULL_RANGE (only where
+present_flags has it). struct r3d_gpu_caps grows to 44 bytes
+(convert_layouts); caps bits R3D_CAPS_FMT_I420/NV12, R3D_CAPS_CONVERT,
+R3D_CAPS_2D_GONE; R3D_ENODEV (the core is off or taken). struct
+r3d_convert (92 bytes, with in_fence and dst_padded_height) and
+r3d_convert() for RISC3D 0.19's RISC3D_Convert, settled now; until then it
+gives -R3D_ENOTTY. R3D_LAYOUT_SAND128 is reserved.
+
+New in 0.16 (RISC3D 0.18): R3D_PRESENT_IN_FENCE (32): in_sync carries a
+fence of this GPU, from any context, and the copy reads the source only
+after it has passed, so a program needn't wait before presenting a frame
+another task's GPU work drew (caps bit 7, R3D_CAPS_IN_FENCE). r3d_cpu_read
+(RISC3D_CPURead, caps bit 8): after a wait, make bytes the GPU wrote
+visible to the CPU before it reads them. R3D_EFAULT (14). Don't set
+CPU_WROTE on frames the GPU drew.
 
 New in 0.15-1: comments only. r3d_gl.c's note on contexts per thread
 names no program, and R3D_EINTR's says a wait can end early for a

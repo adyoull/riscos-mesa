@@ -37,12 +37,16 @@
 #define RISC3D_Wait	0x5AF8D		/* 0.17 */
 #define RISC3D_GPUCaps	0x5AF8E		/* 0.17 */
 #define RISC3D_Release	0x5AF8F		/* 0.17 */
+#define RISC3D_CPURead	0x5AF90		/* 0.18 */
+#define RISC3D_Convert	0x5AF91		/* 0.19 */
 
 /* Results: 0, or minus one of these (Linux's numbers) */
 #define R3D_EINTR	4	/* a wait ended early (Escape, or a nested wait): ask again */
 #define R3D_EIO		5	/* a GPU reset lost the job */
 #define R3D_EBADF	9	/* not a RISC3D context */
 #define R3D_ENOMEM	12
+#define R3D_EFAULT	14	/* an address that isn't mapped */
+#define R3D_ENODEV	19	/* (client 0.17) the GPU core for this is off or taken (e.g. the 2D core by Turbo Graphics): ask GPUCaps again later */
 #define R3D_EBUSY	16	/* can't now: plot this frame with the CPU */
 #define R3D_EINVAL	22	/* bad block, flag, rectangle or handle */
 #define R3D_ENOTTY	25	/* this call isn't offered (driver or RISC3D) */
@@ -72,10 +76,37 @@ struct r3d_present
   uint32_t scaled_width, scaled_height; /* with R3D_PRESENT_SCALE */
   uint32_t rect_count;		/* 0: check the screen (and the source, if handle) only; at most max_rects (256) */
   const struct r3d_present_rect *rects;
-  uint32_t in_sync, out_sync;	/* sync objects in the context's file, 0: none (drivers with sync objects) */
+  uint32_t in_sync, out_sync;	/* sync objects in the context's file, 0: none (drivers with sync objects); with R3D_PRESENT_IN_FENCE, in_sync is a fence */
   uint32_t pitch2;		/* a second figure some layouts need; 0 otherwise */
   uint32_t fence;		/* out: for RISC3D_Wait (0: nothing to wait for); set 0 */
 };
+
+/* (client 0.17) A present whose source is YUV (format R3D_FMT_I420 or
+   R3D_FMT_NV12): the driver converts it to the screen's pixels as it
+   copies, scaled with SCALE. size = 72. handle is an import (best with
+   R3D_IMPORT_UNCACHED | NO_CPU_WRITES | NO_CPU_READS for a decoder's
+   frames: no cache work); pitch is Y's bytes a row, pitch2 the chroma
+   planes' (one figure for both of I420's); Y starts at the import's start.
+   The source rectangle's x, y, width and height are even; a whole frame
+   may be odd, its chroma ceil(w/2) x ceil(h/2). Offered when GPUCaps's
+   formats has R3D_CAPS_FMT_I420 or _NV12; -R3D_ENODEV while the core
+   that does it is off or taken. */
+struct r3d_present_yuv
+{
+  struct r3d_present p;		/* p.size = 72 */
+  uint32_t plane1;		/* bytes from the import's start to U (I420) or UV (NV12) */
+  uint32_t plane2;		/* to V (I420); 0 for NV12 */
+};
+
+/* DRM fourccs, for format */
+#define R3D_FOURCC(a, b, c, d) ((uint32_t) (a) | (uint32_t) (b) << 8 | (uint32_t) (c) << 16 | (uint32_t) (d) << 24)
+#define R3D_FMT_XBGR8888	R3D_FOURCC ('X', 'B', '2', '4')
+#define R3D_FMT_ABGR8888	R3D_FOURCC ('A', 'B', '2', '4')
+#define R3D_FMT_XRGB8888	R3D_FOURCC ('X', 'R', '2', '4')
+#define R3D_FMT_ARGB8888	R3D_FOURCC ('A', 'R', '2', '4')
+#define R3D_FMT_RGB565		R3D_FOURCC ('R', 'G', '1', '6')
+#define R3D_FMT_I420		R3D_FOURCC ('Y', 'U', '1', '2')	/* client 0.17: 3 planes, 4:2:0 */
+#define R3D_FMT_NV12		R3D_FOURCC ('N', 'V', '1', '2')	/* client 0.17: Y, then UV interleaved, 4:2:0 */
 
 /* layout, with what pitch and pitch2 mean */
 #define R3D_LAYOUT_LINEAR		0	/* pitch: bytes a row (VC4: width to a utile x bytes a pixel) */
@@ -88,19 +119,24 @@ struct r3d_present
 #define R3D_LAYOUT_VIV_SPLIT_TILED	7	/* pitch: as 5; pitch2: byte offset of pipe 1's half */
 #define R3D_LAYOUT_VIV_SPLIT_SUPERTILED	8	/* pitch, pitch2: as 7 */
 /* 9: kept for PanRender */
+#define R3D_LAYOUT_SAND128		10	/* (reserved, client 0.17) NV12 source in the Pi 4 HEVC decoder's 128-byte columns; not offered yet */
 
 #define R3D_PRESENT_VSYNC	1u
 #define R3D_PRESENT_SCALE	2u
 #define R3D_PRESENT_BILINEAR	4u	/* with SCALE only */
 #define R3D_PRESENT_CPU_WROTE	8u	/* 0.17: the CPU (any task, any core) may have written the source since it was last presented */
 #define R3D_PRESENT_FENCE	16u	/* 0.17: put a fence for RISC3D_Wait in fence */
+#define R3D_PRESENT_IN_FENCE	32u	/* (client 0.16) in_sync is a fence of this GPU, from any context: the copy reads the source only after it has passed (caps bit 7) */
+#define R3D_PRESENT_BT709	64u	/* (client 0.17) YUV source: BT.709's matrix (clear: BT.601) */
+#define R3D_PRESENT_FULL_RANGE	128u	/* (client 0.17) YUV source: full range (clear: video range, 16-235); only if present_flags has it */
+/* Don't set CPU_WROTE on frames the GPU drew: it costs a clean for nothing. */
 
 /* RISC3D_GPUCaps's block (0.17). Only ever added to at the end: a
    driver fills whole words, as far as the caller's buffer goes, and size
    says how far it got. */
 struct r3d_gpu_caps
 {
-  uint32_t size;		/* bytes filled: 40 */
+  uint32_t size;		/* bytes filled: 44 (client 0.17; 40 before) */
   uint32_t layouts;		/* bit n: present takes R3D_LAYOUT n */
   uint32_t formats;		/* R3D_CAPS_FMT_* */
   uint32_t present_flags;	/* the R3D_PRESENT_* bits it takes */
@@ -110,6 +146,7 @@ struct r3d_gpu_caps
   uint32_t page;		/* RISC3D_Import's page size */
   uint32_t features;		/* R3D_CAPS_* */
   uint32_t max_rects;		/* rectangles a present takes (0: no limit); missing (size < 40): 256 */
+  uint32_t convert_layouts;	/* (client 0.17) bit n: RISC3D_Convert can write R3D_LAYOUT n; missing (size < 44): 0 */
 };
 
 #define R3D_CAPS_FMT_ABGR8888	1u
@@ -117,6 +154,8 @@ struct r3d_gpu_caps
 #define R3D_CAPS_FMT_ARGB8888	4u
 #define R3D_CAPS_FMT_XRGB8888	8u
 #define R3D_CAPS_FMT_RGB565	16u
+#define R3D_CAPS_FMT_I420	32u	/* (client 0.17) YUV presents and converts from I420 */
+#define R3D_CAPS_FMT_NV12	64u	/* (client 0.17) and from NV12 */
 
 #define R3D_CAPS_VSYNC_QUEUED	1u	/* VSYNC queues the copy for the next blank; its fence passes when it's on the screen */
 #define R3D_CAPS_SYNCOBJ	2u	/* in_sync and out_sync work */
@@ -125,6 +164,46 @@ struct r3d_gpu_caps
 #define R3D_CAPS_ESTALE		16u	/* a present after a screen change gives -R3D_ESTALE, once */
 #define R3D_CAPS_BUSY		32u	/* a present may give -R3D_EBUSY: keep a CPU path */
 #define R3D_CAPS_SCALE_LINEAR	64u	/* R3D_PRESENT_SCALE works from a linear source */
+#define R3D_CAPS_IN_FENCE	128u	/* R3D_PRESENT_IN_FENCE; the driver's fences are good from any context on the GPU */
+#define R3D_CAPS_CPU_READ	256u	/* RISC3D_CPURead (RISC3D 0.18) */
+#define R3D_CAPS_CONVERT	512u	/* (client 0.17) RISC3D_Convert works now (RISC3D 0.19) */
+#define R3D_CAPS_2D_GONE	1024u	/* (client 0.17) the core that does YUV is held by another owner (Turbo Graphics): -R3D_ENODEV until it isn't */
+
+/* (client 0.17, for RISC3D 0.19's RISC3D_Convert, driver reason 16) Convert
+   a YUV frame in one buffer into RGB in another, scaling it, for a GPU to
+   sample (an EGL image). The GPU writes the destination only after
+   in_fence has passed (the last job that read it); fence comes back for
+   the job that samples it. Sources as for struct r3d_present_yuv; the
+   destination in a layout GPUCaps's convert_layouts offers. Linear: base
+   and pitch 64-byte aligned; Vivante 4x4 tiled: padded to 4, pitch a
+   multiple of 16 pixels (drivers that need less say so in align_x/y and
+   src_pitch_align). */
+struct r3d_convert
+{
+  uint32_t size;		/* of this block: 92 */
+  uint32_t src_handle;		/* an import */
+  uint32_t src_format;		/* R3D_FMT_I420 or R3D_FMT_NV12 */
+  uint32_t src_offset;		/* bytes to Y */
+  uint32_t src_pitch;		/* Y's bytes a row */
+  uint32_t plane1, plane2;	/* as struct r3d_present_yuv */
+  uint32_t pitch2;		/* the chroma planes' bytes a row */
+  uint32_t src_x, src_y, src_width, src_height;	/* even */
+  uint32_t dst_handle;
+  uint32_t dst_offset;
+  uint32_t dst_pitch;		/* bytes a row */
+  uint32_t dst_format;		/* R3D_FMT_XRGB8888 or R3D_FMT_ARGB8888 */
+  uint32_t dst_layout;		/* R3D_LAYOUT_*, one of convert_layouts */
+  uint32_t dst_width, dst_height;	/* scales to this */
+  uint32_t flags;		/* R3D_CONVERT_* */
+  uint32_t fence;		/* out, with R3D_CONVERT_FENCE */
+  uint32_t in_fence;		/* a GPU-wide fence to wait for first; 0: none */
+  uint32_t dst_padded_height;	/* rows, for V3D UIF destinations; 0 otherwise */
+};
+
+#define R3D_CONVERT_BT709	64u	/* as the present flags */
+#define R3D_CONVERT_FULL_RANGE	128u
+#define R3D_CONVERT_FENCE	16u
+#define R3D_CONVERT_BILINEAR	4u
 
 #define R3D_RESERVE_NOW		1u	/* claim it before returning */
 #define R3D_RESERVE_KEEP_ONLY	2u	/* only raise what's kept when buffers are freed */
@@ -135,8 +214,15 @@ struct r3d_gpu_caps
 
 /* The calls. ctx is RISC3D_Open's context. Each returns 0 or minus an
    R3D_E* number: -R3D_ENOTTY if the driver doesn't offer it or RISC3D is
-   too old (its "SWI not known"), -R3D_EBADF if ctx isn't a RISC3D
-   context, and otherwise what the driver gives. */
+   too old or not there (its "SWI not known"), -R3D_EBADF if ctx isn't a
+   RISC3D context (or its driver has gone), -R3D_EIO if the driver gave a
+   RISC OS error (0.18; -R3D_ENOTTY before, which hid it), and otherwise
+   what the driver gives. */
+static inline int
+r3d__error (unsigned errnum)
+{
+  return errnum == 0x823D02 ? -R3D_EBADF : (errnum & 0xFFFFFF) == 0x1E6 ? -R3D_ENOTTY : -R3D_EIO;
+}
 #define R3D__CALL(swi, a0, a1, a2, a3, o1, o2)				\
   do {									\
     register unsigned r0_ __asm__ ("r0") = (a0);			\
@@ -149,7 +235,7 @@ struct r3d_gpu_caps
 		      : "r" (r3_), [n] "i" ((swi) | 0x20000)		\
 		      : "r12", "lr", "cc", "memory");			\
     if (v_)								\
-      return *(unsigned *) r0_ == 0x823D02 ? -R3D_EBADF : -R3D_ENOTTY;			\
+      return r3d__error (*(unsigned *) r0_);				\
     o1; o2;								\
     return (int) r0_;							\
   } while (0)
@@ -197,6 +283,28 @@ static inline int
 r3d_release (unsigned ctx, uint32_t handle)
 {
   R3D__CALL (RISC3D_Release, ctx, handle, 0, 0, (void) 0, (void) 0);
+}
+
+/* (0.18) The CPU is about to read size bytes at addr that the GPU wrote,
+   and a wait has seen the GPU's job finish: make them visible to the CPU
+   (whatever task's mapping or core the GPU's write came through). Call
+   it before the CPU plots a frame the GPU drew. -R3D_ENOTTY: RISC3D
+   older than 0.18 or a driver without it: keep invalidating another way
+   (riscos-mesa's fence wait in the drawing task). */
+static inline int
+r3d_cpu_read (unsigned ctx, const void *addr, uint32_t size)
+{
+  R3D__CALL (RISC3D_CPURead, ctx, (unsigned) addr, size, 0, (void) 0, (void) 0);
+}
+
+/* (RISC3D 0.19) Convert as struct r3d_convert says. -R3D_ENOTTY from an
+   older RISC3D or a driver without it; -R3D_ENODEV while the core is off
+   or taken. */
+static inline int
+r3d_convert (unsigned ctx, struct r3d_convert *c)
+{
+  R3D__CALL (RISC3D_Convert, ctx, (unsigned) c, 0, 0,
+	     if ((c->flags & R3D_CONVERT_FENCE) && r1_) c->fence = r1_, (void) 0);
 }
 
 /* (0.17) What the GPU behind ctx can do (ctx 0: the driver a new context
