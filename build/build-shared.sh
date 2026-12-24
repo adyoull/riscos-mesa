@@ -203,6 +203,7 @@ mixed gpu-share    "$T/gpushare.c"                              -- -lEGL -lOSMes
 mixed gpu-image    "$T/gpuimage.c"                              -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-yuvpresent "$T/yuvpresent.c" "$T/hrtime.c"           -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-redraw   "$T/redrawtest.c" "$T/hrtime.c"              -- -lEGL -lOSMesa -lMesaGPU
+mixed gpu-fbocheck "$T/fbocheck.c"                             -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-cachetest "$T/cachetest.c" "$T/hrtime.c"              -- -lOSMesa -lMesaGPU
 # (regdraw: a game-like draw load with register and flag checks, beside
 # worker threads on Multicore (MWC) cores; for 0 A.D.'s ARMX6 crashes. Its

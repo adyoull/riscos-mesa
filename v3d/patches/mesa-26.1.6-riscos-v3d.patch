@@ -3129,7 +3129,22 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
  #include "etnaviv_context.h"
  
  #include "etnaviv_blend.h"
-@@ -334,6 +335,7 @@
+@@ -61,6 +62,14 @@
+ #include "util/u_surface.h"
+ #include "util/u_transfer.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ static inline void
+ etna_emit_nop_with_data(struct etna_cmd_stream *stream, uint32_t value)
+ {
+@@ -334,6 +343,7 @@
     ctx->dirty_sampler_views = ~0L;
     ctx->prev_active_samplers = ~0L;
     ctx->needs_gpu_state_reset = false;
@@ -3137,7 +3152,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     ctx->alpha_coverage_dither_emitted = false;
  }
  
-@@ -666,6 +668,13 @@
+@@ -666,6 +676,13 @@
     _mesa_hash_table_clear(ctx->pending_resources, NULL);
  
     ctx->needs_gpu_state_reset = true;
@@ -3151,7 +3166,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
  }
  
  static void
-@@ -726,6 +735,8 @@
+@@ -726,6 +743,8 @@
     pctx = &ctx->base;
     pctx->priv = ctx;
     pctx->screen = pscreen;
@@ -3866,7 +3881,23 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c b/src/gallium/dri
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers/etnaviv/etnaviv_resource.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_resource.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_resource.c
-@@ -517,7 +517,18 @@
+@@ -159,6 +159,15 @@
+    if (!etna_resource_hw_tileable(screen->specs.use_blt, prsc))
+       return false;
+ 
++   /* riscos-mesa: 16-bit colour on the GC2000 (two pixel pipes): every other
++    * 8x4 block drawn after a fast clear came out as the clear colour (the
++    * test gpu-fbocheck; right with ETNA_MESA_DEBUG=no_ts)
++    */
++   if (screen->specs.pixel_pipes > 1 && !VIV_FEATURE(screen, ETNA_FEATURE_HALTI2) &&
++       util_format_get_blocksize(prsc->format) <= 2 &&
++       !util_format_is_depth_or_stencil(prsc->format))
++      return false;
++
+    /* Do not use TS for emulated 128 bit formats */
+    if (format_is_128bit(prsc->format))
+       return false;
+@@ -517,7 +526,18 @@
        if (unlikely(!rsc->bo))
           goto free_rsc;
     } else {
@@ -3991,7 +4022,23 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/e
     caps->max_vertex_element_src_offset = 255;
     caps->max_vertex_buffers = screen->info->gpu.stream_count;
     caps->vs_instanceid =
-@@ -986,6 +991,11 @@
+@@ -602,6 +607,15 @@
+       }
+    }
+ 
++   /* riscos-mesa: Mesa asks with this for glGetInternalformativ's
++      GL_FRAMEBUFFER_BLEND, which said no for every format. Not integers, as
++      GL has it, nor 32-bit floats (EXT_float_blend, never offered here). */
++   if ((usage & PIPE_BIND_BLENDABLE) && (allowed & PIPE_BIND_RENDER_TARGET) &&
++       !util_format_is_pure_integer(format) &&
++       !(util_format_is_float(format) &&
++         util_format_get_component_bits(format, UTIL_FORMAT_COLORSPACE_RGB, 0) == 32))
++      allowed |= PIPE_BIND_BLENDABLE;
++
+    /* Always allowed */
+    allowed |=
+       usage & (PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED);
+@@ -986,6 +1000,11 @@
        bo = etna_bo_from_name(screen->dev, whandle->handle);
     } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
        bo = etna_bo_from_dmabuf(screen->dev, whandle->handle);
@@ -4154,3 +4201,190 @@ diff -ruN a/src/panfrost/lib/kmod/pan_kmod.h b/src/panfrost/lib/kmod/pan_kmod.h
     if (host_addr == MAP_FAILED)
        mesa_loge("mmap(..., size=%" PRIu64 ", prot=%d, flags=0x%x) failed: %s",
                  bo->size, prot, flags, strerror(errno));
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_fence.c b/src/gallium/drivers/etnaviv/etnaviv_fence.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_fence.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_fence.c
+@@ -35,6 +35,14 @@
+ #include "util/u_inlines.h"
+ #include "util/u_memory.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ struct pipe_fence_handle {
+    struct pipe_reference reference;
+    struct etna_screen *screen;
+diff -ruN a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -15,7 +15,9 @@
+ 
+ #include "util/format/u_format.h"
+ #include "util/half_float.h"
++#ifndef __riscos__                      /* (riscos-mesa: libdrm's own, below) */
+ #include "util/libsync.h"
++#endif
+ #include "util/macros.h"
+ #include "util/u_debug_cb.h"
+ #include "util/u_helpers.h"
+@@ -38,6 +40,14 @@
+ #include "pan_trace.h"
+ #include "pan_util.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ static void
+ panfrost_clear(struct pipe_context *pipe, unsigned buffers,
+                uint32_t color_clear_mask, uint8_t stencil_clear_mask,
+diff -ruN a/src/gallium/drivers/panfrost/pan_csf.c b/src/gallium/drivers/panfrost/pan_csf.c
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -17,6 +17,14 @@
+ #include "pan_job.h"
+ #include "pan_trace.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ #if PAN_ARCH < 10
+ #error "CSF helpers are only used for gen >= 10"
+ #endif
+diff -ruN a/src/gallium/drivers/panfrost/pan_fence.c b/src/gallium/drivers/panfrost/pan_fence.c
+--- a/src/gallium/drivers/panfrost/pan_fence.c
++++ b/src/gallium/drivers/panfrost/pan_fence.c
+@@ -15,6 +15,14 @@
+ #include "util/os_time.h"
+ #include "util/u_inlines.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ void
+ panfrost_fence_reference(struct pipe_screen *pscreen,
+                          struct pipe_fence_handle **ptr,
+diff -ruN a/src/gallium/drivers/panfrost/pan_jm.c b/src/gallium/drivers/panfrost/pan_jm.c
+--- a/src/gallium/drivers/panfrost/pan_jm.c
++++ b/src/gallium/drivers/panfrost/pan_jm.c
+@@ -17,6 +17,14 @@
+ #include "pan_precomp.h"
+ #include "pan_trace.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ #if PAN_ARCH >= 10
+ #error "JM helpers are only used for gen < 10"
+ #endif
+diff -ruN a/src/gallium/drivers/vc4/vc4_context.c b/src/gallium/drivers/vc4/vc4_context.c
+--- a/src/gallium/drivers/vc4/vc4_context.c
++++ b/src/gallium/drivers/vc4/vc4_context.c
+@@ -36,6 +36,14 @@
+ #include "vc4_context.h"
+ #include "vc4_resource.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ void
+ vc4_flush(struct pipe_context *pctx)
+ {
+diff -ruN a/src/gallium/drivers/vc4/vc4_fence.c b/src/gallium/drivers/vc4/vc4_fence.c
+--- a/src/gallium/drivers/vc4/vc4_fence.c
++++ b/src/gallium/drivers/vc4/vc4_fence.c
+@@ -45,6 +45,14 @@
+ #include "vc4_context.h"
+ #include "vc4_bufmgr.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ struct vc4_fence {
+         struct pipe_reference reference;
+         uint64_t seqno;
+diff -ruN a/src/gallium/drivers/vc4/vc4_job.c b/src/gallium/drivers/vc4/vc4_job.c
+--- a/src/gallium/drivers/vc4/vc4_job.c
++++ b/src/gallium/drivers/vc4/vc4_job.c
+@@ -32,6 +32,14 @@
+ #include "util/hash_table.h"
+ #include "util/perf/cpu_trace.h"
+ 
++#ifdef __riscos__
++/* riscos-mesa: a sync file is the GPU module's number, not a descriptor:
++   sync_close closes it. close () closed the program's descriptor of that
++   number, and the module's sync files ran out (see v3d_fence.c) */
++#include <libsync.h>
++#define close(fd) sync_close(fd)
++#endif
++
+ static void
+ vc4_job_free(struct vc4_context *vc4, struct vc4_job *job)
+ {
+diff -ruN a/src/mesa/state_tracker/st_format.c b/src/mesa/state_tracker/st_format.c
+--- a/src/mesa/state_tracker/st_format.c
++++ b/src/mesa/state_tracker/st_format.c
+@@ -1722,6 +1722,13 @@
+       if (target == GL_RENDERBUFFER)
+          target = GL_TEXTURE_2D;
+       enum pipe_texture_target ptarget = gl_target_to_pipe(target);
++      /* riscos-mesa: where sRGB can't be rendered (the i.MX6's GC2000) a
++         framebuffer takes an sRGB texture as a linear one
++         (fbobject.c), so this says
++         so too, as the queries above do. Wine asks here, and made no
++         Direct3D device. */
++      if (!ctx->Extensions.EXT_sRGB)
++         internalFormat = _mesa_get_linear_internalformat(internalFormat);
+       mesa_format format = st_ChooseTextureFormat(ctx, target, internalFormat, GL_NONE, GL_NONE);
+       enum pipe_format pformat = st_mesa_format_to_pipe_format(st, format);
+       struct pipe_screen *screen = st->screen;
+diff -ruN a/src/mesa/main/formatquery.c b/src/mesa/main/formatquery.c
+--- a/src/mesa/main/formatquery.c
++++ b/src/mesa/main/formatquery.c
+@@ -51,6 +51,12 @@
+     *
+     * Therefore, we must accept GL_RGB and GL_RGBA here.
+     */
++   /* riscos-mesa: where sRGB can't be rendered, a framebuffer takes an sRGB
++    * texture as a linear one (st_QueryInternalFormat goes on from here)
++    */
++   if (!ctx->Extensions.EXT_sRGB)
++      internalformat = _mesa_get_linear_internalformat(internalformat);
++
+    if (internalformat != GL_RGB && internalformat != GL_RGBA &&
+        _mesa_base_fbo_format(ctx, internalformat) == 0)
+       return false;

@@ -4,6 +4,13 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-36 (in development)
+
+- **Wine's Direct3D on the i.MX6 (found by Boxedwine):** asked with `glGetInternalformativ` whether it can draw into an sRGB format, OpenGL said no on the GC2000, though a framebuffer takes such a texture as a linear one there. Wine keeps its 32-bit colours in those formats, so it made no Direct3D device. The answer is now what a framebuffer does. `GL_FRAMEBUFFER_BLEND` was answered no for every format on the i.MX6; that's right now too.
+- **RK3399 (panfrost; found by PanRender's MesaPanTest-7):** Mesa closed the GPU module's sync files with `close`, which closed the program's own files of the same numbers (its output first) and never gave the sync files back, so after 256 frames there were none and frames weren't waited for. They're closed as sync files now, in every driver.
+- **16-bit colour on the i.MX6:** in a framebuffer with a 16-bit texture (RGB565, RGB5_A1, RGBA4), every other 8x4 block of what was drawn after a clear came out as the clear colour. The GC2000's fast clear isn't used for 16-bit colour any more.
+- New test program `gpu-fbocheck`.
+
 ## 20.3.5-35: a crash with two threads on the GPU, and OpenGL on other cores
 
 A program that uses the GPU from two threads could crash or draw wrongly on the Pi 4, in every release with the GPU library, because a lock never worked. It is fixed. With the Multicore (MWC) module, a program can also have its OpenGL work done on another core, on the Pi 4 and the i.MX6, and threads of its own on other cores can draw without holding up core 0. Without MWC nothing else changes in drawing or speed. Checked on a Pi 4 and an ARMX6; 0 A.D. ran two fights of 13 minutes on the Pi 4 and three of 4 minutes on the ARMX6 with a test build of the same library code.

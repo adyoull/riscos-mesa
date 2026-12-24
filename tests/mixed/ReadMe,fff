@@ -49,6 +49,9 @@ they draw in software, as the others do.
                       memory (EGL_RISCOS_image_memory, as a
                       compositor would), with the time for a 1024x768
                       frame against glReadPixels, results in gpuimage.
+  mx-gpu-fbocheck     the texture formats OpenGL 2.1 says it can draw
+                      into (as Wine's Direct3D asks), and whether it can.
+                      Results in fbocheck.
   mx-gpu-redraw       two windows the GPU shows, redrawn by the Wimp while
                       another context is current, or none (they went
                       black before 20.3.5-33), results in gpuredraw.
