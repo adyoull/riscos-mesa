@@ -3349,15 +3349,16 @@ diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/etnaviv/etnaviv_context.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_context.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_context.c
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,8 @@
   *    Christian Gmeiner <christian.gmeiner@gmail.com>
   */
  
 +#include <stdlib.h>
++#include "util/log.h"
  #include "etnaviv_context.h"
  
  #include "etnaviv_blend.h"
-@@ -61,6 +62,14 @@
+@@ -61,6 +63,14 @@
  #include "util/u_surface.h"
  #include "util/u_transfer.h"
  
@@ -3372,7 +3373,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
  static inline void
  etna_emit_nop_with_data(struct etna_cmd_stream *stream, uint32_t value)
  {
-@@ -334,6 +343,7 @@
+@@ -334,6 +344,7 @@
     ctx->dirty_sampler_views = ~0L;
     ctx->prev_active_samplers = ~0L;
     ctx->needs_gpu_state_reset = false;
@@ -3380,9 +3381,164 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     ctx->alpha_coverage_dither_emitted = false;
  }
  
-@@ -666,6 +676,13 @@
+@@ -387,40 +398,6 @@
+       return;
+    }
+ 
+-   if (ctx->needs_gpu_state_reset)
+-      etna_reset_gpu_state(ctx);
+-
+-   /* Upload a user index buffer. */
+-   unsigned index_offset = 0;
+-   struct pipe_resource *indexbuf = NULL;
+-
+-   if (info->index_size) {
+-      indexbuf = info->has_user_indices ? NULL : info->index.resource;
+-      if (info->has_user_indices &&
+-          !util_upload_index_buffer(pctx, info, &draws[0], &indexbuf, &index_offset, 4)) {
+-         BUG("Index buffer upload failed.");
+-         return;
+-      }
+-      /* Add start to index offset, when rendering indexed */
+-      index_offset += draws[0].start * info->index_size;
+-
+-      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.bo = etna_buffer_resource(indexbuf)->bo;
+-      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.offset = index_offset;
+-      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.flags = ETNA_RELOC_READ;
+-      ctx->index_buffer.FE_INDEX_STREAM_CONTROL = translate_index_size(info->index_size);
+-
+-      if (!ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.bo) {
+-         BUG("Unsupported or no index buffer");
+-         return;
+-      }
+-   } else {
+-      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.bo = 0;
+-      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.offset = 0;
+-      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.flags = 0;
+-      ctx->index_buffer.FE_INDEX_STREAM_CONTROL = 0;
+-   }
+-   ctx->dirty |= ETNA_DIRTY_INDEX_BUFFER;
+-
+    struct etna_shader_key key = {
+       .front_ccw = ctx->rasterizer->front_ccw,
+       .sprite_coord_enable = ctx->rasterizer->sprite_coord_enable,
+@@ -456,10 +433,59 @@
+       return;
+    }
+ 
++   /* If a texture was modified since the last update, we need to clear the
++    * texture cache and possibly resolve/update ts (this can emit commands) */
++   u_foreach_bit(i, ctx->active_sampler_views)
++      etna_update_sampler_source(ctx->sampler_view[i], i);
++
+    /* Update any derived state */
+    if (!etna_state_update(ctx))
+       return;
+ 
++   /* riscos-mesa 20.3.5-37 (upstream's order from Mesa 26.1.7): the room for
++    * the whole draw is reserved here, which may submit the stream and start a
++    * new one, and all the state is then sent again below. It was reserved in
++    * etna_emit_state, after the reset, so a draw that filled the stream went
++    * on in the new job with only the state it had changed: the framebuffer,
++    * viewport and vertex buffers were whatever another job had left, and the
++    * GC2000 hung on some (found by Flycast; the job read by EtnaRender).
++    * After this nothing but the draw may be emitted. */
++   etna_reserve_emit_space(ctx);
++
++   if (ctx->needs_gpu_state_reset)
++      etna_reset_gpu_state(ctx);
++
++   /* Upload a user index buffer. */
++   unsigned index_offset = 0;
++   struct pipe_resource *indexbuf = NULL;
++
++   if (info->index_size) {
++      indexbuf = info->has_user_indices ? NULL : info->index.resource;
++      if (info->has_user_indices &&
++          !util_upload_index_buffer(pctx, info, &draws[0], &indexbuf, &index_offset, 4)) {
++         BUG("Index buffer upload failed.");
++         return;
++      }
++      /* Add start to index offset, when rendering indexed */
++      index_offset += draws[0].start * info->index_size;
++
++      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.bo = etna_buffer_resource(indexbuf)->bo;
++      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.offset = index_offset;
++      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.flags = ETNA_RELOC_READ;
++      ctx->index_buffer.FE_INDEX_STREAM_CONTROL = translate_index_size(info->index_size);
++
++      if (!ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.bo) {
++         BUG("Unsupported or no index buffer");
++         return;
++      }
++   } else {
++      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.bo = 0;
++      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.offset = 0;
++      ctx->index_buffer.FE_INDEX_STREAM_BASE_ADDR.flags = 0;
++      ctx->index_buffer.FE_INDEX_STREAM_CONTROL = 0;
++   }
++   ctx->dirty |= ETNA_DIRTY_INDEX_BUFFER;
++
+    /*
+     * Figure out the buffers/features we need:
+     */
+@@ -480,6 +506,11 @@
+ 
+          surf = pfb->cbufs[i].texture;
+          resource_written(ctx, surf);
++
++         /* (in etna_state_update before, which now comes before the reset:
++          * a new job must remember it) */
++         if (etna_resource(surf)->shared && !etna_resource(surf)->explicit_flush)
++            etna_context_add_flush_resource(ctx, surf);
+       }
+    }
+ 
+@@ -506,15 +537,9 @@
+    }
+ 
+    /* Mark textures as being read */
+-   u_foreach_bit(i, ctx->active_sampler_views) {
+-      if (ctx->dirty & ETNA_DIRTY_SAMPLER_VIEWS)
+-            resource_read(ctx, ctx->sampler_view[i]->texture);
+-
+-      /* if texture was modified since the last update,
+-       * we need to clear the texture cache and possibly
+-       * resolve/update ts
+-       */
+-      etna_update_sampler_source(ctx->sampler_view[i], i);
++   if (ctx->dirty & ETNA_DIRTY_SAMPLER_VIEWS) {
++      u_foreach_bit(i, ctx->active_sampler_views)
++         resource_read(ctx, ctx->sampler_view[i]->texture);
+    }
+ 
+    /* Mark streamout buffers as being written. */
+@@ -578,6 +603,9 @@
+       }
+    }
+ 
++   if (unlikely(ctx->needs_gpu_state_reset))
++      mesa_loge_once("etnaviv: a draw was split between two jobs");
++
+    if (DBG_ENABLED(ETNA_DBG_DRAW_STALL)) {
+       /* Stall the FE after every draw operation.  This allows better
+        * debug of GPU hang conditions, as the FE will indicate which
+@@ -657,15 +685,23 @@
+                           (flags & PIPE_FLUSH_FENCE_FD) ? &out_fence_fd : NULL,
+                           ctx->is_noop);
+ 
+-   list_for_each_entry(struct etna_acc_query, aq, &ctx->active_acc_queries, node)
+-      etna_acc_query_resume(aq, ctx);
+-
+    if (fence)
+       *fence = etna_fence_create(pctx, out_fence_fd);
+ 
     _mesa_hash_table_clear(ctx->pending_resources, NULL);
  
++   /* (upstream's order from 26.1.7: before, the query's buffer was forgotten) */
++   list_for_each_entry(struct etna_acc_query, aq, &ctx->active_acc_queries, node)
++      etna_acc_query_resume(aq, ctx);
++
     ctx->needs_gpu_state_reset = true;
 +#ifdef __riscos__
 +   /* (riscos-mesa 20.3.5-30) the uniforms shadowed are those of the stream
@@ -3394,7 +3550,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
  }
  
  static void
-@@ -726,6 +743,8 @@
+@@ -726,6 +762,8 @@
     pctx = &ctx->base;
     pctx->priv = ctx;
     pctx->screen = pscreen;
@@ -3414,7 +3570,35 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
  #include "etnaviv_emit.h"
  
  #include "etnaviv_blend.h"
-@@ -238,6 +239,43 @@
+@@ -92,10 +93,15 @@
+ 
+ #define ETNA_3D_CONTEXT_SIZE  (400) /* keep this number above "Total state updates (fixed)" from gen_weave_state tool */
+ 
+-static unsigned
+-required_stream_size(struct etna_context *ctx)
++#define ETNA_RESET_GPU_STATE_SIZE (128) /* keep this number above the number of words etna_reset_gpu_state() emits */
++
++void
++etna_reserve_emit_space(struct etna_context *ctx)
+ {
+-   unsigned size = ETNA_3D_CONTEXT_SIZE;
++   size_t size = ETNA_3D_CONTEXT_SIZE;
++
++   /* (always: the reserve itself may flush, and the reset comes after it) */
++   size += ETNA_RESET_GPU_STATE_SIZE;
+ 
+    /* stall + flush */
+    size += 2 + 4;
+@@ -117,7 +123,7 @@
+    /* reserve for alignment etc. */
+    size += 64;
+ 
+-   return size;
++   etna_cmd_stream_reserve(ctx->stream, size);
+ }
+ 
+ /* Emit state that only exists on HALTI5+ */
+@@ -238,6 +244,43 @@
   * state blocks under the context into one device register state. Parts of
   * this state that are changed since last call (dirty) will be uploaded as
   * state changes in the command buffer. */
@@ -3458,8 +3642,16 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
  void
  etna_emit_state(struct etna_context *ctx)
  {
-@@ -253,6 +291,23 @@
+@@ -245,14 +288,25 @@
+    struct etna_screen *screen = ctx->screen;
+    unsigned ccw = ctx->rasterizer->front_ccw;
  
+-
+-   /* Pre-reserve the command buffer space which we are likely to need.
+-    * This must cover all the state emitted below, and the following
+-    * draw command. */
+-   etna_cmd_stream_reserve(stream, required_stream_size(ctx));
+-
     uint32_t dirty = ctx->dirty;
  
 +   /* RISC OS (riscos-mesa): uniforms that changed in name only (a draw with
@@ -3482,7 +3674,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
     /* Pre-processing: see what caches we need to flush before making state changes. */
     uint32_t to_flush = 0, to_flush_separate = 0;
     bool stall_before_flush = false;
-@@ -794,12 +849,18 @@
+@@ -794,12 +848,18 @@
        if (need_steering)
           etna_set_state(stream, VIVS_SH_CONTROL, 0x0);
  
@@ -3503,7 +3695,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.c b/src/gallium/drivers/etn
  
        if (screen->info->halti >= 5) {
           /* HALTI5 needs to be prompted to pre-fetch shaders */
-@@ -809,15 +870,25 @@
+@@ -809,15 +869,25 @@
        }
     } else {
        if (dirty & (ETNA_DIRTY_CONSTBUF | ctx->shader.vs->uniforms_dirty_bits)) {
@@ -3685,6 +3877,40 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_state.c b/src/gallium/drivers/et
        struct pipe_constant_buffer *cb = &so->cb[index];
        u_upload_data_ref(pctx->const_uploader, 0, cb->buffer_size, 16, cb->user_buffer, &cb->buffer_offset, &cb->buffer);
        ctx->dirty |= ETNA_DIRTY_SHADER_CACHES;
+@@ -1081,24 +1085,6 @@
+    return true;
+ }
+ 
+-static bool
+-etna_record_flush_resources(struct etna_context *ctx)
+-{
+-   struct pipe_framebuffer_state *fb = &ctx->framebuffer_s.base;
+-
+-   for (unsigned i = 0; i < fb->nr_cbufs; i++) {
+-      if (!fb->cbufs[i].texture)
+-         continue;
+-
+-      struct etna_resource *rsc = etna_resource(fb->cbufs[i].texture);
+-
+-      if (rsc->shared && !rsc->explicit_flush)
+-         etna_context_add_flush_resource(ctx, &rsc->base);
+-   }
+-
+-   return true;
+-}
+-
+ static int
+ compare_xfb_outputs(const void *a, const void *b) {
+    const nir_xfb_output_info *out_a = a;
+@@ -1230,8 +1216,6 @@
+                        ETNA_DIRTY_FRAMEBUFFER,
+    },
+    {
+-      etna_record_flush_resources, ETNA_DIRTY_FRAMEBUFFER,
+-   }, {
+       etna_update_hwxfb, ETNA_DIRTY_STREAMOUT,
+    }
+ };
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_disk_cache.c
@@ -4694,4 +4920,18 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_texture.c b/src/gallium/drivers/
 +#endif
        if (!res->texture) {
           struct pipe_resource templat = *prsc;
+ 
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_emit.h b/src/gallium/drivers/etnaviv/etnaviv_emit.h
+--- a/src/gallium/drivers/etnaviv/etnaviv_emit.h
++++ b/src/gallium/drivers/etnaviv/etnaviv_emit.h
+@@ -244,6 +244,10 @@
+    }
+ }
+ 
++/* room for all of a draw's state and the draw: may flush the stream */
++void
++etna_reserve_emit_space(struct etna_context *ctx);
++
+ void
+ etna_emit_state(struct etna_context *ctx);
  

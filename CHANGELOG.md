@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-37 (in development)
+
+- **A GPU hang on the i.MX6 (found by Flycast; the hung job read by EtnaRender):** a draw that filled the command stream was finished in a new job with only the state that draw had changed, and the rest (framebuffer, viewport, vertex buffers) was whatever the GPU had left from the job before. One game hung the GC2000 for a second five times in 30 seconds. The room for a whole draw is reserved before its state is reset now, as in Mesa 26.1.7, so a new job always starts with all of it. The buffers such a draw writes, and a running query's, are remembered as waiting for the GPU too.
+
 ## 20.3.5-36: Direct3D in Wine and 16-bit colour on the i.MX6, sync files on the RK3399
 
 Fixes only. Nothing changes in the Pi 4's drawing or speed. Checked on a Pi 4 and an ARMX6; not run on an RK3399 or a Pi 3 (VC4Render).
