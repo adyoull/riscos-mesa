@@ -2961,7 +2961,17 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_s
 diff -ruN a/src/etnaviv/drm/etnaviv_priv.h b/src/etnaviv/drm/etnaviv_priv.h
 --- a/src/etnaviv/drm/etnaviv_priv.h
 +++ b/src/etnaviv/drm/etnaviv_priv.h
-@@ -208,6 +208,19 @@
+@@ -115,6 +115,9 @@
+ 	int		refcnt;
+ 
+ 	int reuse;
++#ifdef __riscos__
++	int stand_in;            /* riscos-mesa: ordinary memory, no handle (etna_bo_new) */
++#endif
+ 	struct list_head list;   /* bucket-list entry */
+ 	time_t free_time;        /* time when added to bucket-list */
+ };
+@@ -208,6 +211,19 @@
  
  #define VOID2U64(x) ((uint64_t)(unsigned long)(x))
  
@@ -2981,7 +2991,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_priv.h b/src/etnaviv/drm/etnaviv_priv.h
  static inline void get_abs_timeout(struct drm_etnaviv_timespec *tv, uint64_t ns)
  {
  	struct timespec t;
-@@ -219,6 +232,7 @@
+@@ -219,6 +235,7 @@
  		tv->tv_sec++;
  	}
  }
@@ -2992,19 +3002,209 @@ diff -ruN a/src/etnaviv/drm/etnaviv_priv.h b/src/etnaviv/drm/etnaviv_priv.h
 diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
 --- a/src/etnaviv/drm/etnaviv_bo.c
 +++ b/src/etnaviv/drm/etnaviv_bo.c
-@@ -62,7 +62,11 @@
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "util/os_mman.h"
++#include "util/log.h"
+ #include "util/hash_table.h"
+ 
+ #include "etnaviv_priv.h"
+@@ -62,7 +63,16 @@
  		util_vma_heap_free(&bo->dev->address_space, bo->va, bo->size);
  
  	if (bo->map)
 +#ifdef __riscos__
-+		drm_riscos_munmap(bo->map, bo->size);
++	{
++		if (bo->stand_in)
++			free(bo->map);
++		else
++			drm_riscos_munmap(bo->map, bo->size);
++	}
 +#else
  		os_munmap(bo->map, bo->size);
 +#endif
  
  	if (bo->handle) {
  		struct drm_gem_close req = {
-@@ -299,6 +303,25 @@
+@@ -182,6 +192,151 @@
+ 	return bo;
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: the GPU module refused a buffer (its area is full: 256 MB on
++ * the i.MX6 to begin with, for all programs). Much of it can be buffers this
++ * program has finished with, kept in the cache for a second or two, and ones
++ * the GPU is still reading. As Mesa's v3d does: give those back and ask
++ * again, the idle ones first, then the oldest of the busy ones as the GPU
++ * finishes with them; then wait a little for other jobs' memory. If there's
++ * still none, a stand-in in ordinary memory, not NULL: etnaviv's callers and
++ * u_blitter use what they get without checking, and crashed. A submit that
++ * names a stand-in isn't made (etna_cmd_stream_flush), and glGetError says
++ * GL_OUT_OF_MEMORY (v3d/frontend). */
++static int riscos_oom;
++
++int etna_bo_is_stand_in(struct etna_bo *bo)
++{
++	return bo && bo->stand_in;
++}
++
++int etna_riscos_oom_count(void)
++{
++	return p_atomic_xchg(&riscos_oom, 0);
++}
++
++static int riscos_gem_new(struct etna_device *dev, struct drm_etnaviv_gem_new *req)
++{
++	return drmCommandWriteRead(dev->fd, DRM_ETNAVIV_GEM_NEW, req, sizeof(*req));
++}
++
++/* the cache's idle buffers given back: how many */
++static unsigned riscos_free_idle(struct etna_device *dev)
++{
++	struct etna_bo_cache *cache = &dev->bo_cache;
++	unsigned n = 0;
++
++	simple_mtx_lock(&etna_device_lock);
++	for (unsigned i = 0; i < cache->num_buckets; i++) {
++		list_for_each_entry_safe(struct etna_bo, bo, &cache->cache_bucket[i].list, list) {
++			if (!etna_bo_is_idle(bo))
++				break;          /* (the ones after it are newer) */
++			VG_BO_OBTAIN(bo);
++			list_del(&bo->list);
++			etna_bo_free(bo);
++			n++;
++		}
++	}
++	simple_mtx_unlock(&etna_device_lock);
++
++	return n;
++}
++
++/* the cache's oldest buffer, taken out as etna_bo_cache_alloc does, for
++ * etna_bo_del to free for good; NULL: the cache is empty */
++static struct etna_bo *riscos_take_oldest(struct etna_device *dev)
++{
++	struct etna_bo_cache *cache = &dev->bo_cache;
++	struct etna_bo *oldest = NULL;
++
++	simple_mtx_lock(&etna_device_lock);
++	for (unsigned i = 0; i < cache->num_buckets; i++) {
++		struct list_head *l = &cache->cache_bucket[i].list;
++		if (!list_is_empty(l)) {
++			struct etna_bo *bo = list_first_entry(l, struct etna_bo, list);
++			if (!oldest || bo->free_time < oldest->free_time)
++				oldest = bo;
++		}
++	}
++	if (oldest) {
++		VG_BO_OBTAIN(oldest);
++		list_del(&oldest->list);
++		p_atomic_set(&oldest->refcnt, 1);
++		etna_device_ref(dev);
++		oldest->reuse = 0;
++	}
++	simple_mtx_unlock(&etna_device_lock);
++
++	return oldest;
++}
++
++/* req made after room was; 0, or the last error */
++static int riscos_make_room(struct etna_device *dev, struct drm_etnaviv_gem_new *req)
++{
++	struct etna_bo *bo;
++	uint64_t freed = 0;
++	int ret = -ENOMEM;
++
++	if (riscos_free_idle(dev)) {
++		ret = riscos_gem_new(dev, req);
++		if (!ret)
++			return 0;
++	}
++
++	/* (waited for with no lock held: another thread may be in the driver) */
++	while ((bo = riscos_take_oldest(dev)) != NULL) {
++		freed += bo->size;
++		etna_bo_cpu_prep(bo, DRM_ETNA_PREP_READ | DRM_ETNA_PREP_WRITE);
++		etna_bo_del(bo);
++		if (freed >= req->size) {
++			freed = 0;
++			ret = riscos_gem_new(dev, req);
++			if (!ret)
++				return 0;
++		}
++	}
++
++	for (int i = 0; i < 10; i++) {
++		/* 5 ms (no usleep: a mixed program linked before this needed
++		 * it doesn't give it) */
++		struct timespec t0, t1;
++		clock_gettime(CLOCK_MONOTONIC, &t0);
++		do
++			clock_gettime(CLOCK_MONOTONIC, &t1);
++		while ((t1.tv_sec - t0.tv_sec) * 1000000000LL +
++		       (t1.tv_nsec - t0.tv_nsec) < 5000000LL);
++		ret = riscos_gem_new(dev, req);
++		if (!ret)
++			return 0;
++	}
++
++	return ret;
++}
++
++static struct etna_bo *riscos_stand_in(struct etna_device *dev, uint32_t size, uint32_t flags)
++{
++	struct etna_bo *bo = calloc(1, sizeof(*bo));
++
++	if (!bo)
++		return NULL;
++	if (posix_memalign(&bo->map, 4096, size)) {
++		free(bo);
++		return NULL;
++	}
++	memset(bo->map, 0, size);
++	bo->size = size;
++	bo->flags = flags;
++	bo->stand_in = 1;               /* (no handle, so not in the table; reuse 0: never cached) */
++	p_atomic_set(&bo->refcnt, 1);
++	bo->dev = etna_device_ref(dev);
++	p_atomic_inc(&riscos_oom);
++	mesa_loge_once("the GPU's memory is full: a buffer of %u KB was refused; what needs it "
++		       "isn't drawn (GL_OUT_OF_MEMORY)", size / 1024);
++
++	return bo;
++}
++#endif
++
+ /* allocate a new (un-tiled) buffer object */
+ struct etna_bo *etna_bo_new(struct etna_device *dev, uint32_t size,
+ 		uint32_t flags)
+@@ -199,13 +354,23 @@
+ 	req.size = size;
+ 	ret = drmCommandWriteRead(dev->fd, DRM_ETNAVIV_GEM_NEW,
+ 			&req, sizeof(req));
++#ifdef __riscos__
++	if (ret && ret != -EINVAL && size) {
++		ret = riscos_make_room(dev, &req);
++		if (ret)
++			return riscos_stand_in(dev, size, flags);
++	}
++#endif
+ 	if (ret)
+ 		return NULL;
+ 
+ 	simple_mtx_lock(&etna_device_lock);
+ 	bo = bo_from_handle(dev, size, req.handle, flags);
+-	bo->reuse = 1;
++	if (bo)
++		bo->reuse = 1;
+ 	simple_mtx_unlock(&etna_device_lock);
++	if (!bo)
++		return NULL;
+ 
+ 	DEBUG_BO("New bo:", bo);
+ 	VG_BO_ALLOC(bo);
+@@ -299,6 +464,25 @@
  	return bo;
  }
  
@@ -3030,7 +3230,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  /* destroy a buffer object */
  void etna_bo_del(struct etna_bo *bo)
  {
-@@ -398,15 +421,25 @@
+@@ -398,15 +582,25 @@
  		if (ret)
  			return NULL;
  
@@ -3056,6 +3256,30 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  	}
  
  	return bo->map;
+@@ -419,6 +613,11 @@
+ 		.op = op,
+ 	};
+ 
++#ifdef __riscos__
++	if (bo->stand_in)
++		return 0;
++#endif
++
+ 	get_abs_timeout(&req.timeout, 5000000000);
+ 
+ 	return drmCommandWrite(bo->dev->fd, DRM_ETNAVIV_GEM_CPU_PREP,
+@@ -431,6 +630,11 @@
+ 		.handle = bo->handle,
+ 	};
+ 
++#ifdef __riscos__
++	if (bo->stand_in)
++		return;
++#endif
++
+ 	drmCommandWrite(bo->dev->fd, DRM_ETNAVIV_GEM_CPU_FINI,
+ 			&req, sizeof(req));
+ }
 diff -ruN a/src/etnaviv/drm/etnaviv_device.c b/src/etnaviv/drm/etnaviv_device.c
 --- a/src/etnaviv/drm/etnaviv_device.c
 +++ b/src/etnaviv/drm/etnaviv_device.c
@@ -3106,7 +3330,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
  
  
  /* pipe functions:
-@@ -133,6 +136,11 @@
+@@ -133,6 +136,15 @@
  		uint32_t size, uint32_t flags);
  struct etna_bo *etna_bo_from_name(struct etna_device *dev, uint32_t name);
  struct etna_bo *etna_bo_from_dmabuf(struct etna_device *dev, int fd);
@@ -3114,6 +3338,10 @@ diff -ruN a/src/etnaviv/drm/etnaviv_drmif.h b/src/etnaviv/drm/etnaviv_drmif.h
 +/* RISC OS: a BO by its handle (riscos-mesa's imports of the program's
 +   memory, GEM_USERPTR), size bytes; size 0: only one already known */
 +struct etna_bo *etna_bo_from_handle_riscos(struct etna_device *dev, uint32_t handle, uint32_t size);
++/* a BO the GPU module had no memory for (etna_bo_new) */
++int etna_bo_is_stand_in(struct etna_bo *bo);
++/* how many, since this was last asked */
++int etna_riscos_oom_count(void);
 +#endif
  struct etna_bo *etna_bo_ref(struct etna_bo *bo);
  void etna_bo_del(struct etna_bo *bo);
@@ -3897,7 +4125,23 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
     /* Do not use TS for emulated 128 bit formats */
     if (format_is_128bit(prsc->format))
        return false;
-@@ -517,7 +526,18 @@
+@@ -262,6 +271,15 @@
+       rsc->ts_bo = etna_bo_new(screen->dev, ts_bo_size, DRM_ETNA_GEM_CACHE_WC);
+    }
+ 
++#ifdef __riscos__
++   if (etna_bo_is_stand_in(rsc->ts_bo)) {
++      /* riscos-mesa: no GPU memory for it: drawn without */
++      etna_bo_del(rsc->ts_bo);
++      rsc->ts_bo = NULL;
++      return true;
++   }
++#endif
++
+    if (unlikely(!rsc->ts_bo)) {
+       BUG("Problem allocating tile status for resource");
+       return false;
+@@ -517,7 +535,18 @@
        if (unlikely(!rsc->bo))
           goto free_rsc;
     } else {
@@ -4388,3 +4632,66 @@ diff -ruN a/src/mesa/main/formatquery.c b/src/mesa/main/formatquery.c
     if (internalformat != GL_RGB && internalformat != GL_RGBA &&
         _mesa_base_fbo_format(ctx, internalformat) == 0)
        return false;
+diff -ruN a/src/etnaviv/drm/etnaviv_cmd_stream.c b/src/etnaviv/drm/etnaviv_cmd_stream.c
+--- a/src/etnaviv/drm/etnaviv_cmd_stream.c
++++ b/src/etnaviv/drm/etnaviv_cmd_stream.c
+@@ -234,14 +234,31 @@
+ 	    !priv->submit.nr_pmrs)
+ 		is_noop = true;
+ 
++#ifdef __riscos__
++	/* riscos-mesa: a job that names a stand-in (etna_bo_new: no GPU memory)
++	 * isn't run. The state it set is sent again with the next one, as after
++	 * every flush */
++	for (uint32_t i = 0; i < priv->nr_bos; i++) {
++		if (etna_bo_is_stand_in(priv->bos[i])) {
++			is_noop = true;
++			break;
++		}
++	}
++	req.fence_fd = in_fence_fd;
++#endif
++
+ 	if (likely(!is_noop)) {
+ 		int ret;
+ 
+ 		ret = drmCommandWriteRead(gpu->dev->fd, DRM_ETNAVIV_GEM_SUBMIT,
+ 				&req, sizeof(req));
+ 
+-		if (ret)
++		if (ret) {
+ 			ERROR_MSG("submit failed: %d (%s)", ret, strerror(errno));
++#ifdef __riscos__
++			req.fence_fd = in_fence_fd;     /* (none came back) */
++#endif
++		}
+ 		else
+ 			priv->last_timestamp = req.fence;
+ 	}
+@@ -252,7 +269,11 @@
+ 	_mesa_hash_table_clear(priv->bo_table, NULL);
+ 
+ 	if (out_fence_fd)
++#ifdef __riscos__
++		*out_fence_fd = req.fence_fd == in_fence_fd ? -1 : req.fence_fd;
++#else
+ 		*out_fence_fd = req.fence_fd;
++#endif
+ 
+ 	stream->offset = 0;
+ 	priv->submit.nr_bos = 0;
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_texture.c b/src/gallium/drivers/etnaviv/etnaviv_texture.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_texture.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_texture.c
+@@ -245,6 +245,11 @@
+    if (!etna_resource_sampler_compatible(res)) {
+       /* The original resource is not compatible with the sampler.
+        * Allocate an appropriately tiled texture. */
++#ifdef __riscos__
++      /* riscos-mesa: there was no GPU memory for it: again */
++      if (res->texture && etna_bo_is_stand_in(etna_resource(res->texture)->bo))
++         pipe_resource_reference(&res->texture, NULL);
++#endif
+       if (!res->texture) {
+          struct pipe_resource templat = *prsc;
+ 

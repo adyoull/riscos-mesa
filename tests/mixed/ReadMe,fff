@@ -52,6 +52,9 @@ they draw in software, as the others do.
   mx-gpu-fbocheck     the texture formats OpenGL 2.1 says it can draw
                       into (as Wine's Direct3D asks), and whether it can.
                       Results in fbocheck.
+  mx-gpu-oomtest      fills the GPU's memory with textures: GL_OUT_OF_MEMORY
+                      and no crash, and drawing again once they're freed.
+                      Results in oomtest.
   mx-gpu-redraw       two windows the GPU shows, redrawn by the Wimp while
                       another context is current, or none (they went
                       black before 20.3.5-33), results in gpuredraw.

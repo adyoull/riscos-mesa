@@ -65,7 +65,7 @@ static int poll_all;            /* V3DM$PollWaits: threads on MWC workers don't 
 static int poll_us = -1;       /* V3DM$WorkerPoll: a polled wait's pause, us (read in modes) */
 static int fences_want, fence_spin_ms;  /* V3DM$Fences (0 never; 1 always; -1, not set: on MWC workers),
                                            V3DM$FenceSpin (see fence_watch) */
-static long refuse_after = -1;  /* V3DM$Refuse <n>: CREATE_BO refused after n more (testing) */
+static long refuse_after = -1;  /* V3DM$Refuse <n>: CREATE_BO (GEM_NEW on the i.MX6) refused after n more (testing) */
 
 /* (getenv: only whether it is set is kept, never the pointer, which
    UnixLib reuses for the next system variable read) */
@@ -1805,7 +1805,8 @@ int drmIoctl(int fd, unsigned long request, void *arg)
     drm_riscos_dump_before(request, arg);
     if (stats)
         t0 = stats_now();
-    if (refuse_after >= 0 && request == DRM_IOCTL_V3D_CREATE_BO && refuse_after-- == 0) {
+    if (refuse_after >= 0 && (request == DRM_IOCTL_V3D_CREATE_BO || request == DRM_IOCTL_ETNAVIV_GEM_NEW) &&
+        refuse_after-- == 0) {
         refuse_after = 0;               /* (and every one after) */
         r = -12;                        /* ENOMEM, in Linux's numbers as a module's are */
     } else if (fake)

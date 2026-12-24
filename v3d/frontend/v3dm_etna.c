@@ -111,6 +111,17 @@ void v3dm_etna_sync(struct pipe_resource *res, int for_read, int changed)
         etna_resource_level_mark_changed(&rsc->levels[0]);
 }
 
+/* the GPU had no memory for res: it has a stand-in, which isn't drawn */
+int v3dm_etna_no_memory(struct pipe_resource *res)
+{
+    return etna_bo_is_stand_in(etna_resource(res)->bo);
+}
+
+int v3dm_etna_oom(void)
+{
+    return etna_riscos_oom_count();
+}
+
 /* res's layout, for V3DM$Trace */
 const char *v3dm_etna_layout_name(struct pipe_resource *res)
 {

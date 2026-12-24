@@ -2489,6 +2489,8 @@ static struct pipe_resource *etna_in_step(struct pipe_resource **bufp, struct pi
                 fprintf(stderr, "v3dm: etnaviv in-step buffer %ux%u, %s\n", w, h,
                         v3dm_etna_layout_name(scaled));
         }
+        if (scaled && v3dm_etna_no_memory(scaled))      /* (20.3.5-36) asked for again at the next */
+            pipe_resource_reference(&scaled, NULL);
         if (!scaled)
             return NULL;
     }
@@ -3277,9 +3279,12 @@ int v3dm_report_oom(void)
     int n;
     if (!dev.screen)
         return 0;
-    if (dev.kind != KIND_V3D)
-        return 0;                       /* (v3d's stand-in buffers only) */
-    n = p_atomic_xchg(&v3d_screen(dev.screen)->riscos_oom, 0);
+    if (dev.kind == KIND_ETNAVIV)       /* (20.3.5-36) etna_bo_new's too */
+        n = v3dm_etna_oom();
+    else if (dev.kind == KIND_V3D)
+        n = p_atomic_xchg(&v3d_screen(dev.screen)->riscos_oom, 0);
+    else
+        return 0;
     if (n > 0)
         gt_finish_current();
     if (n > 0 && (st = st_api_get_current()) != NULL)
