@@ -136,7 +136,7 @@ const char *v3dm_etna_layout_name(struct pipe_resource *res)
 }
 
 /* (20.3.5-32) etnaviv's pipe_fence_handle, as etnaviv_fence.c has it
-   (private there; Mesa 26.1.6's, which this library is built with): the
+   (private there; Mesa 26.1.8's, which this library is built with): the
    fence's number is the submit's timestamp */
 struct v3dm_etna_fence_mirror {
     struct pipe_reference reference;

@@ -65,7 +65,7 @@ The same applies to programs linked with OpenAL Soft (libopenal, section
     Sans Mono Bold: the Bitstream Vera font licence (below).
     Source: RISC3D's repository at tag v0.33.
 14. The GPU library, libMesaGPU (libMesaGPU.a, libMesaGPU.so.1 in
-    !MesaLibs): Mesa 3D 26.1.6 with its v3d, vc4 and etnaviv drivers - MIT, as Mesa
+    !MesaLibs): Mesa 3D 26.1.8 with its v3d, vc4 and etnaviv drivers - MIT, as Mesa
     20.3.5 (see 2), with the C11 threads emulation under the Boost
     licence (see 3) and these parts under their own (below):
     - xxHash (src/util/xxhash.h) - BSD 2-clause
@@ -81,8 +81,8 @@ The same applies to programs linked with OpenAL Soft (libopenal, section
       driver's table of Vivante GPUs) - MIT, Vivante Corporation (below)
     riscos-mesa's parts of it (v3d/: the RISC OS libdrm layer, the
     frontend, the patch to Mesa) are under riscos-mesa's MIT licence
-    (see 1). Source: https://deb.debian.org/debian/pool/main/m/mesa/
-    mesa_26.1.6.orig.tar.xz (sha256 5296b88a...4d2158606), as released
+    (see 1). Source: https://archive.mesa3d.org/
+    mesa-26.1.8.tar.xz (sha256 b320f658...b9dc0b55), as released
     by the Mesa project.
 
 
@@ -1281,9 +1281,9 @@ org.
 
 ===========================================================================
 
-14. The GPU library (Mesa 26.1.6)
+14. The GPU library (Mesa 26.1.8)
 
-Mesa 26.1.6's own files are under the MIT licence of section 2 (Mesa's
+Mesa 26.1.8's own files are under the MIT licence of section 2 (Mesa's
 docs/license.rst; each file's notice or SPDX identifier gives its
 copyright holders). The parts under other licences:
 

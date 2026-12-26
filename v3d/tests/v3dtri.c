@@ -93,7 +93,7 @@ int main(int argc, char **argv)
 
     int frames = argc > 2 ? atoi(argv[2]) : 100;
     out = fopen(argc > 1 ? argv[1] : "Result", "w");
-    say("v3dtri: riscos-mesa's v3d prototype (Mesa 26.1.6's v3d driver, through RISC3D)\n");
+    say("v3dtri: riscos-mesa's v3d prototype (Mesa 26.1.8's v3d driver, through RISC3D)\n");
 
     say("     starting Mesa's v3d driver through RISC3D%s\n", getenv("V3DM$Fake") ? " (V3DM$Fake: no GPU)" : "");
     t0 = clock();

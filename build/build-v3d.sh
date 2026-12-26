@@ -1,5 +1,5 @@
 #!/bin/bash
-# The GPU library, libMesaGPU: Mesa 26.1.6 with its v3d gallium driver for
+# The GPU library, libMesaGPU: Mesa 26.1.8 with its v3d gallium driver for
 # the Raspberry Pi 4's GPU on native RISC OS (V3DRender, reached only
 # through RISC3D), and (20.3.5-27) vc4 for the Pi 2 and 3 (VC4Render;
 # the build is ARMv7, so not the Pi 1 or Zero) and etnaviv for the i.MX6 (EtnaRender), and
@@ -10,10 +10,10 @@
 #   MESON=<meson 1.4 or later> build/build-v3d.sh     (after build-zlib.sh)
 #   RO_PIC=1 ... build/build-v3d.sh                   (build-shared.sh does this)
 #
-# - Source: Debian's copy of the Mesa 26.1.6 release tarball, checked by
-#   sha256. Mesa 25.2 or later is needed: 25.0's v3d compiler loses
+# - Source: the Mesa 26.1.8 release tarball, checked by the sha256 in its
+#   release notes. Mesa 25.2 or later is needed: 25.0's v3d compiler loses
 #   fixed-function texture coordinates with lighting (RISC3D, 15 Nov 2026).
-# - v3d/patches/mesa-26.1.6-riscos-v3d.patch: RISC OS in meson.build and
+# - v3d/patches/mesa-26.1.8-riscos-v3d.patch: RISC OS in meson.build and
 #   util (UnixLib: no pthread barriers, open_memstream, mkstemps, sysinfo),
 #   the v3d driver's mmap, munmap and close of the GPU module's file and
 #   sync files, BOs opened by handle, and a global GL dispatch; and in
@@ -34,9 +34,9 @@ set -euo pipefail
 B=$(cd "$(dirname "$0")" && pwd)
 source "$B/env.sh"
 R=$(cd "$B/.." && pwd)
-V=26.1.6
-URL=https://deb.debian.org/debian/pool/main/m/mesa/mesa_$V.orig.tar.xz
-SHA=5296b88a0f1e012e2cb9ada150a2bbadf728ca81e5a4fb2ab43c83a4d2158606
+V=26.1.8
+URL=https://archive.mesa3d.org
+SHA=b320f65874fd9653ac6c0bd1616605387344e1247411a50c797b5f3fb9dc0b55
 O=${V3D_OUT:-$R/build-v3d$RO_SUFFIX}
 M=$R/build-v3d/mesa-$V             # (one patched source for both builds)
 MB=$O/build
@@ -56,11 +56,13 @@ if [ -d "$M" ] && [ "$(cat "$M/.riscos-patch" 2>/dev/null)" != "$PSUM" ]; then
   rm -rf "$M"
 fi
 if [ ! -d "$M" ]; then
-  [ -f "$SRC/mesa_$V.orig.tar.xz" ] || fetch_verified "$URL" "$SHA" "$SRC/mesa_$V.orig.tar.xz"
-  echo "$SHA  $SRC/mesa_$V.orig.tar.xz" | sha256sum -c --status
+  # (Mesa moves a series that has ended into older-versions)
+  [ -f "$SRC/mesa-$V.tar.xz" ] || fetch_verified "$URL/mesa-$V.tar.xz" "$SHA" "$SRC/mesa-$V.tar.xz" ||
+    fetch_verified "$URL/older-versions/${V%%.*}.x/mesa-$V.tar.xz" "$SHA" "$SRC/mesa-$V.tar.xz"
+  echo "$SHA  $SRC/mesa-$V.tar.xz" | sha256sum -c --status
   rm -rf "$R/build-v3d"/.extract.*
   T=$(mktemp -d "$R/build-v3d/.extract.XXXXXX")
-  tar -xJf "$SRC/mesa_$V.orig.tar.xz" -C "$T"
+  tar -xJf "$SRC/mesa-$V.tar.xz" -C "$T"
   (cd "$T/mesa-$V" && patch -p1 --fuzz=0 --no-backup-if-mismatch --quiet < "$PATCH")
   echo "$PSUM" > "$T/mesa-$V/.riscos-patch"
   mv "$T/mesa-$V" "$M"

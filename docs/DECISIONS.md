@@ -56,7 +56,7 @@ be worked out again. Each says what would have to change to revisit it.
 - **Natively, the GPU's Mesa runs in the program: two Mesas.** V3DRender
   takes Linux's v3d requests (it registers as a *DRM device*), as Linux's
   kernel does, so the program needs Mesa's v3d driver, which classic
-  Mesa 20.3.5 doesn't have. So the program carries Mesa 26.1.6 with only
+  Mesa 20.3.5 doesn't have. So the program carries Mesa 26.1.8 with only
   that driver (the GPU library, `libMesaGPU`), and Mesa 20.3.5 stays the
   software renderer: it is faster in software than any Gallium Mesa here
   (above) and holds most of riscos-mesa's speed work. Mesa 25.2 or later
