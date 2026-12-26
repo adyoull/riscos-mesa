@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-38 (in development)
+
+- **SDL: a game's threads on other cores.** With the MWC module (Multicore) and the hint `SDL_RISCOS_THREADS_ON_CORES` set to `1`, threads made with `SDL_CreateThread` run on the other cores, `SDL_GetCPUCount` says how many there are (it is 1 otherwise, as before), and SDL's own threads (sound, timers) stay on core 0. While the game waits in `SDL_Delay` or `SDL_WaitEvent` in a window, a call from another core that core 0 must carry out wakes it at once. Off by default; needs UnixLib 5.0.3.13 or later in the game. New test program `sdlthreads`: on a Pi 4 the same work by three threads took 101 ms, from 242.
+
 ## 20.3.5-37: a GPU hang on the i.MX6
 
 One fix. Nothing changes on the Pi 4. Checked on a Pi 4 and an ARMX6; not run on a Pi 3 (VC4Render) or an RK3399, whose drivers it doesn't touch.

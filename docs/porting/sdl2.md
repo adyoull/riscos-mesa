@@ -241,6 +241,18 @@ second drawing at full size, 134 drawing at 640x480, and 214 drawing at
   program's memory (not from a pixel buffer object) wait for the other
   core, so keep them out of the frame where you can. The user's `V3DM$GLThread` (0 or 1) counts
   instead when it's set.
+- `"SDL_RISCOS_THREADS_ON_CORES"` = `"1"`, set before the threads are made
+  (20.3.5-38): with the MWC module (Multicore), threads the game makes with
+  `SDL_CreateThread` run on the other cores, and `SDL_GetCPUCount` says how
+  many cores there are, for games that make a thread for each. SDL's own
+  threads (sound, timers) stay on core 0. It can be changed between threads,
+  to put only some there. The game must be linked with UnixLib 5.0.3.13 or
+  later; with an older one, or without MWC, nothing changes. Worth it for
+  threads that calculate; one that mostly reads files or waits gains
+  nothing, as RISC OS calls are carried out on core 0. Threads there must
+  not call the Wimp, and must really be safe beside each other: on one core
+  many mistakes never show. The user can try it on a game that doesn't ask
+  with `*Set SDL_RISCOS_THREADS_ON_CORES 1` before running it.
 - Tried on a Pi 4 so far: the figures above and the mouse. Other windows
   and menus over the game, full screen and screen mode changes have only
   been tested on a PC against a stand-in for the Pi's display.

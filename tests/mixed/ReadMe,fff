@@ -29,6 +29,9 @@ The Obey files (double-click):
   mx-egl-window       egltest in a window, results in eglwindow
   mx-gles-window      OpenGL ES 1.1 and 2.0 in a window, gles-window
   mx-sdl              sdlgltest: SDL with OpenGL, 640x480
+  mx-sdlthreads       SDL's threads on the other cores with the MWC module
+                      (SDL_RISCOS_THREADS_ON_CORES), results in sdlthrd.
+                      Loads PThreadTicker.
   mx-sdl-fb-overlay   sdlfbtest through the overlay, results in SDLFBovl
   mx-glu              glutest (GLU), results in ResultGLU
   mx-al-tone          OpenAL's three tones, results in altone

@@ -136,7 +136,7 @@ diff --git src/video/riscos/SDL_riscosvideo.c src/video/riscos/SDL_riscosvideo.c
  {
      if (RISCOS_InitEvents(_this) < 0) {
          return -1;
-@@ -115,14 +151,52 @@ static int RISCOS_VideoInit(_THIS)
+@@ -115,14 +151,53 @@ static int RISCOS_VideoInit(_THIS)
      if (RISCOS_InitModes(_this) < 0) {
          return -1;
      }
@@ -182,6 +182,7 @@ diff --git src/video/riscos/SDL_riscosvideo.c src/video/riscos/SDL_riscosvideo.c
 +    RISCOS_WimpQuit(_this);
 +    if (((SDL_VideoData *) _this->driverdata)->wakeup_pollword) {
 +        _kernel_swi_regs regs;
++        RISCOS_ForwardWord(_this, SDL_FALSE);
 +        regs.r[0] = 7;                    /* OS_Module 7: free RMA */
 +        regs.r[2] = (int) ((SDL_VideoData *) _this->driverdata)->wakeup_pollword;
 +        _kernel_swi(OS_Module, &regs, &regs);

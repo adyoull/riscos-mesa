@@ -9,7 +9,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
    This software is provided 'as-is', without any express or implied
    warranty.  In no event will the authors be held liable for any damages
-@@ -20,19 +20,144 @@
+@@ -20,19 +20,147 @@
  */
  #include "../../SDL_internal.h"
  
@@ -29,6 +29,9 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +#include "SDL_riscosmodes.h"
 +#include "SDL_riscosopengl.h"
  #include "scancodes_riscos.h"
++#if !SDL_THREADS_DISABLED
++#include "../../thread/SDL_thread_c.h"  /* SDL_RISCOS_CoresForThreads */
++#endif
  
  #include <kernel.h>
 +#include <stdlib.h>
@@ -156,7 +159,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  {
      SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
  
-@@ -49,23 +174,84 @@ static SDL_Scancode SDL_RISCOS_translate_keycode(int keycode)
+@@ -49,23 +177,84 @@ static SDL_Scancode SDL_RISCOS_translate_keycode(int keycode)
      return scancode;
  }
  
@@ -243,7 +246,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
      while (key < 0xff) {
          key = _kernel_osbyte(121, key + 1, 0) & 0xff;
          switch (key) {
-@@ -82,20 +268,48 @@ void RISCOS_PollKeyboard(_THIS)
+@@ -82,20 +271,48 @@ void RISCOS_PollKeyboard(_THIS)
              break;
  
          default:
@@ -295,7 +298,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  }
  
  static const Uint8 mouse_button_map[] = {
-@@ -109,49 +323,465 @@ static const Uint8 mouse_button_map[] = {
+@@ -109,49 +326,465 @@ static const Uint8 mouse_button_map[] = {
      SDL_BUTTON_X2 + 3
  };
  
@@ -721,13 +724,13 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    if (y < 0) y = 0;
 +    if (x >= window->w) x = window->w - 1;
 +    if (y >= window->h) y = window->h - 1;
- 
--    if (mouse->x != x || mouse->y != y) {
--        SDL_SendMouseMotion(mouse->focus, mouse->mouseID, 0, x, y);
++
 +    if (mouse->focus != window) {
 +        SDL_SetMouseFocus(window);
 +    }
-+
+ 
+-    if (mouse->x != x || mouse->y != y) {
+-        SDL_SendMouseMotion(mouse->focus, mouse->mouseID, 0, x, y);
 +    if (!relative && (mouse->x != x || mouse->y != y)) {
 +        SDL_SendMouseMotion(window, mouse->mouseID, 0, x, y);
      }
@@ -776,7 +779,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
  
      _kernel_swi(OS_Mouse, &regs, &regs);
      driverdata->last_mouse_buttons = regs.r[2];
-@@ -162,13 +792,826 @@ int RISCOS_InitEvents(_THIS)
+@@ -162,13 +795,859 @@ int RISCOS_InitEvents(_THIS)
      return 0;
  }
  
@@ -825,7 +828,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +
 +static void
 +RISCOS_SetVar(const char *name, const char *value)
- {
++{
 +    _kernel_swi_regs regs;
 +    regs.r[0] = (int)name;
 +    regs.r[1] = (int)value;
@@ -839,7 +842,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +   (for the caller to SDL_free); NULL if unset. */
 +static char *
 +RISCOS_ReadVarAlloc(const char *name)
-+{
+ {
 +    int size;
 +    for (size = 256; size <= 65536; size *= 2) {
 +        _kernel_swi_regs regs;
@@ -1342,6 +1345,32 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    return 1;
 +}
 +
++/* 2026 (20.3.5-38): with threads on the other cores (Multicore's MWC), their
++   SWIs are carried out on core 0 in this task's turn only. While the program
++   waits in the Wimp, MWC sets our poll word as soon as one comes, so the
++   Wimp gives us that turn at once rather than when the wait is up. Asked for
++   the first time it's wanted; off before the word is freed. */
++void
++RISCOS_ForwardWord(_THIS, SDL_bool on)
++{
++#if !SDL_THREADS_DISABLED
++    SDL_VideoData *driverdata = (SDL_VideoData *)_this->driverdata;
++    _kernel_swi_regs regs;
++    int swi;
++
++    if (driverdata->mwc_forward == on || driverdata->wakeup_pollword == NULL ||
++        (on && SDL_RISCOS_CoresForThreads() == 0))
++        return;
++    regs.r[1] = (int)"MWC_SetForwardWord";
++    if (_kernel_swi(OS_SWINumberFromString, &regs, &regs) != NULL)
++        return;                             /* no MWC, or one too old */
++    swi = regs.r[0];
++    regs.r[0] = on ? (int)driverdata->wakeup_pollword : 0;
++    if (_kernel_swi(swi | (1 << 17), &regs, &regs) == NULL)
++        driverdata->mwc_forward = on;
++#endif
++}
++
 +/* 2026: Wimp event handling for windowed mode.
 +   wait == SDL_FALSE: handle what is pending and return at the first null
 +   event (the normal once-per-PumpEvents poll).
@@ -1357,11 +1386,17 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +    int n;
 +    _kernel_swi_regs regs;
 +
++    if (wait)
++        RISCOS_ForwardWord(_this, SDL_TRUE);
 +    for (n = 0; wait || n < 32; n++) {
 +        regs.r[0] = (1 << 4) | (1 << 5);  /* pointer leaving/entering are polled directly */
 +        regs.r[1] = (int)&event;
 +        regs.r[2] = (int)until_cs;
 +        regs.r[3] = 0;
++        if (wait && driverdata->mwc_forward) {
++            regs.r[0] |= 1 << 22;         /* scan the poll word: the other cores' SWIs */
++            regs.r[3] = (int)driverdata->wakeup_pollword;
++        }
 +        if (_kernel_swi(wait ? Wimp_PollIdle : Wimp_Poll, &regs, &regs) != NULL)
 +            return;
 +        if (RISCOS_WimpHandleEvent(_this, regs.r[0], &event) == 0)
@@ -1517,6 +1552,7 @@ diff --git src/video/riscos/SDL_riscosevents.c src/video/riscos/SDL_riscosevents
 +        driverdata->wakeup_pollword == NULL || SDL_ThreadID() != driverdata->main_thread)
 +        return -1;
 +
++    RISCOS_ForwardWord(_this, SDL_TRUE);
 +    now = RISCOS_MonotonicCs();
 +    regs.r[0] = (1 << 4) | (1 << 22);     /* no Pointer_Leaving; scan the pollword */
 +    if (timeout >= 0)

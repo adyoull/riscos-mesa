@@ -221,6 +221,8 @@ mixed_mwc gpu-regdraw  "$T/regdraw.c" "$T/hrtime.c"                 -- -lEGL -lO
 # that use it. (UnixLib's libdl.a: the program's own, as with UnixLib.)
 mixed sdlgltest "$T/sdlgltest.c" "$T/hrtime.c"               -- -lSDL2 -lEGL -lOSMesa -ldl
 mixed sdlfbtest "$T/sdlfbtest.c" "$T/hrtime.c"               -- -lSDL2 -lEGL -lOSMesa -ldl
+# (sdlthreads: SDL_RISCOS_THREADS_ON_CORES; on worker cores only with MWC_TOOLCHAIN)
+mixed_mwc sdlthreads "$T/sdlthreads.c"                       -- -lSDL2 -lEGL -lOSMesa -ldl
 mixed altest    "$T/altest.c"                                -- -lopenal -lSDL2 -lEGL -lOSMesa -ldl
 
 # Checks on the unstripped programs and on the package as it will be
