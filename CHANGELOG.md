@@ -4,7 +4,9 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
-## 20.3.5-38 (in development)
+## 20.3.5-38: Mesa 26.1.8 for the GPUs, and SDL threads on other cores
+
+Checked on a Pi 4 and an ARMX6, with 0 A.D. (Pi 4), Flycast and Boxedwine; not run on a Pi 3 (VC4Render), an RK3399 or RISC OS on Linux. Speeds are as before: eight 0 A.D. fights on a Pi 4, alternating with 20.3.5-37's GPU library, all ran at 25 to 26 frames a second. In earlier runs two fights of seven went at 20 frames a second, not 28; why isn't known.
 
 - **The GPU library is Mesa 26.1.8, from 26.1.6** (two bug fix releases, no new features). For the i.MX6: the fix for draws split between two jobs, already in 20.3.5-37, is now Mesa's own (with the order of two steps kept as ours: with Mesa's, pictures drawn into the program's memory weren't finished in a new job), and stale or unused fences are dropped. For the Pi 4: point sprites' texture coordinates, a wrong size read for uniform buffers, and a limit on how fast command buffers grow. For the Pi 3: state left behind by clears and YUV copies. For the RK3399: shader images left bound. And fixes in the shader compiler, and in the GL thread, whose shortcut for sparse draws from the program's own memory was only taken where it shouldn't be. Release notes: https://docs.mesa3d.org/relnotes/26.1.7.html and 26.1.8.html.
 - **SDL: a game's threads on other cores.** With the MWC module (Multicore) and the hint `SDL_RISCOS_THREADS_ON_CORES` set to `1`, threads made with `SDL_CreateThread` run on the other cores, `SDL_GetCPUCount` says how many there are (it is 1 otherwise, as before), and SDL's own threads (sound, timers) stay on core 0. While the game waits in `SDL_Delay` or `SDL_WaitEvent` in a window, a call from another core that core 0 must carry out wakes it at once. Off by default; needs UnixLib 5.0.3.13 or later in the game. New test program `sdlthreads`: on a Pi 4 the same work by three threads took 101 ms, from 242.
