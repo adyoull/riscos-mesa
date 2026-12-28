@@ -12,7 +12,14 @@
  * The identity answered is a Pi 4's V3D 4.2 (2 slices of 4 QPUs, rev 14);
  * with V3DM$Fake "vc4", a Pi 3's VideoCore IV (V3D 2.1, as VC4Render 0.04:
  * no sync objects), and with "etnaviv", an i.MX6Q's GC2000 rev 5108 (as
- * EtnaRender 0.01: version 1.4, no softpin, no sync objects).
+ * EtnaRender 0.01: version 1.4, no softpin, no sync objects). With
+ * "panfrost" (20.3.5-39), an RK3399's Mali-T860 (as PanRender 0.11:
+ * version 1.6, sync objects), whose cached buffers (WB_MMAP) are kept as a
+ * CPU cache would have them: the program's own copy and the GPU's, the same
+ * only after a SYNC_BO of the range. A fragment job fills the GPU's copy
+ * with a colour of its own (R the job's number, 1 to 255; G 0, B 0, A 255), so
+ * a frame read back without its sync shows; and one started with lines
+ * the program wrote and didn't clean says so on stderr.
  * Buffers are malloc'd (4 KB aligned); their "GPU address" is their ARM
  * address. Jobs are accepted and finish at once; sync objects are always
  * signalled.
@@ -20,6 +27,7 @@
  * Copyright (c) 2026 Andrew Youll. MIT licence.
  */
 #include <errno.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,26 +36,33 @@
 #include "drm-uapi/v3d_drm.h"
 #include "drm-uapi/vc4_drm.h"
 #include "drm-uapi/etnaviv_drm.h"
+#include "drm-uapi/panfrost_drm.h"
 #include "drm_riscos.h"
 #include "drm_riscos_fake.h"
 
 #define MAX_BOS 4096
-static struct { void *p; uint32_t size; int imported; } bos[MAX_BOS];
+static struct {
+    void *p;
+    uint32_t size;
+    int imported;
+    uint8_t *mem, *clean;       /* panfrost, cached: the GPU's copy, and p as it was last synced */
+} bos[MAX_BOS];
 static uint32_t syncobjs;
 
 static int nr(unsigned long request) { return (int) (request & 0xff); }
 
-static int kind;                /* 0 v3d, 1 vc4, 2 etnaviv */
+static int kind;                /* 0 v3d, 1 vc4, 2 etnaviv, 3 panfrost */
 static uint64_t seqno;          /* vc4's jobs, etnaviv's fences: all done at once */
 
 void drm_riscos_fake_set(const char *name)
 {
-    kind = name && !strcmp(name, "vc4") ? 1 : name && !strcmp(name, "etnaviv") ? 2 : 0;
+    kind = name && !strcmp(name, "vc4") ? 1 : name && !strcmp(name, "etnaviv") ? 2 :
+           name && !strcmp(name, "panfrost") ? 3 : 0;
 }
 
 const char *drm_riscos_fake_name(void)
 {
-    return kind == 1 ? "vc4" : kind == 2 ? "etnaviv" : "v3d";
+    return kind == 1 ? "vc4" : kind == 2 ? "etnaviv" : kind == 3 ? "panfrost" : "v3d";
 }
 
 /* a new BO of size bytes (0 for none): its handle, or 0 */
@@ -171,6 +186,154 @@ static int etnaviv_ioctl(unsigned long request, void *arg)
     }
 }
 
+/* panfrost: a cached BO's lines from offset, size bytes: those the program
+   changed go to the GPU's copy, and with inval the program sees the GPU's */
+#define LINE 64
+static void pan_sync(uint32_t h, uint32_t offset, uint32_t size, int inval)
+{
+    uint32_t end = offset + size, i;
+    if (!size)
+        return;
+    end = end > bos[h].size ? bos[h].size : (end + LINE - 1) & ~(uint32_t) (LINE - 1);
+    for (i = offset & ~(uint32_t) (LINE - 1); i < end; i += LINE) {
+        uint8_t *p = (uint8_t *) bos[h].p + i, *m = bos[h].mem + i, *c = bos[h].clean + i;
+        if (memcmp(p, c, LINE))
+            memcpy(m, p, LINE);
+        if (inval)
+            memcpy(p, m, LINE);
+        memcpy(c, p, LINE);
+    }
+}
+
+static void pan_job(const struct drm_panfrost_submit *a)
+{
+    const uint32_t *hs = (const uint32_t *) (uintptr_t) a->bo_handles;
+    static uint32_t jobs;
+    uint32_t n, i, h, dirty = 0, word;
+    if (!(a->requirements & PANFROST_JD_REQ_FS))
+        return;
+    word = 0xFF000000u | (jobs++ % 255 + 1);
+    for (n = 0; n < a->bo_handle_count; n++) {
+        h = hs[n];
+        if (h >= MAX_BOS || !bos[h].mem)
+            continue;
+        for (i = 0; i < bos[h].size; i += LINE)
+            dirty += memcmp((uint8_t *) bos[h].p + i, bos[h].clean + i, LINE) != 0;
+        for (i = 0; i < bos[h].size / 4; i++)
+            ((uint32_t *) bos[h].mem)[i] = word;
+    }
+    if (dirty)
+        fprintf(stderr, "V3DM$Fake: a job began with %u lines of cached buffers not cleaned\n", (unsigned) dirty);
+}
+
+static int panfrost_ioctl(unsigned long request, void *arg)
+{
+    switch (nr(request) - DRM_COMMAND_BASE) {
+    case DRM_PANFROST_GET_PARAM: {
+        struct drm_panfrost_get_param *a = arg;
+        switch (a->param) {
+        case DRM_PANFROST_PARAM_GPU_PROD_ID: a->value = 0x860; break;       /* Mali-T860 r2p0, 4 cores */
+        case DRM_PANFROST_PARAM_GPU_REVISION: a->value = 0x2000; break;
+        case DRM_PANFROST_PARAM_SHADER_PRESENT: a->value = 0xF; break;
+        case DRM_PANFROST_PARAM_TILER_PRESENT:
+        case DRM_PANFROST_PARAM_L2_PRESENT: a->value = 1; break;
+        case DRM_PANFROST_PARAM_TILER_FEATURES: a->value = 0x809; break;
+        case DRM_PANFROST_PARAM_MEM_FEATURES: a->value = 1; break;
+        case DRM_PANFROST_PARAM_MMU_FEATURES: a->value = 0x2830; break;     /* 48-bit */
+        case DRM_PANFROST_PARAM_MAX_THREADS:
+        case DRM_PANFROST_PARAM_THREAD_MAX_WORKGROUP_SZ:
+        case DRM_PANFROST_PARAM_THREAD_MAX_BARRIER_SZ: a->value = 256; break;
+        case DRM_PANFROST_PARAM_TEXTURE_FEATURES0:
+        case DRM_PANFROST_PARAM_TEXTURE_FEATURES1:
+        case DRM_PANFROST_PARAM_TEXTURE_FEATURES2:
+        case DRM_PANFROST_PARAM_TEXTURE_FEATURES3: a->value = 0xFFFFFFFF; break;
+        case DRM_PANFROST_PARAM_SYSTEM_TIMESTAMP: a->value = 0; break;
+        case DRM_PANFROST_PARAM_SYSTEM_TIMESTAMP_FREQUENCY: a->value = 24000000; break;
+        case DRM_PANFROST_PARAM_ALLOWED_JM_CTX_PRIORITIES: a->value = 3; break;
+        case DRM_PANFROST_PARAM_SELECTED_COHERENCY: a->value = DRM_PANFROST_GPU_COHERENCY_NONE; break;
+        default: a->value = 0; break;
+        }
+        return 0;
+    }
+    case DRM_PANFROST_CREATE_BO: {
+        struct drm_panfrost_create_bo *a = arg;
+        uint32_t h, size = (a->size + 4095) & ~4095u;
+        if ((a->flags & ~7u) || ((a->flags & PANFROST_BO_WB_MMAP) && (a->flags & PANFROST_BO_HEAP)))
+            return -EINVAL;
+        /* a heap (the tiler's, 128 MB) gets memory as the GPU uses it: never here */
+        if (!(h = new_bo(a->flags & PANFROST_BO_HEAP ? 4096 : size)))
+            return -ENOMEM;
+        if (a->flags & PANFROST_BO_WB_MMAP) {
+            bos[h].mem = calloc(1, size);
+            bos[h].clean = calloc(1, size);
+            if (!bos[h].mem || !bos[h].clean) {
+                free(bos[h].mem); free(bos[h].clean); free(bos[h].p);
+                memset(&bos[h], 0, sizeof bos[h]);
+                return -ENOMEM;
+            }
+        }
+        a->handle = h;
+        a->offset = (uintptr_t) bos[h].p;
+        return 0;
+    }
+    case DRM_PANFROST_MMAP_BO: {
+        struct drm_panfrost_mmap_bo *a = arg;
+        if (a->handle >= MAX_BOS || !bos[a->handle].p)
+            return -ENOENT;
+        a->offset = (uintptr_t) bos[a->handle].p;
+        return 0;
+    }
+    case DRM_PANFROST_GET_BO_OFFSET: {
+        struct drm_panfrost_get_bo_offset *a = arg;
+        if (a->handle >= MAX_BOS || !bos[a->handle].p)
+            return -ENOENT;
+        a->offset = (uintptr_t) bos[a->handle].p;
+        return 0;
+    }
+    case DRM_PANFROST_SYNC_BO: {
+        struct drm_panfrost_sync_bo *a = arg;
+        const struct drm_panfrost_bo_sync_op *op = (const struct drm_panfrost_bo_sync_op *) (uintptr_t) a->ops;
+        uint32_t i;
+        for (i = 0; i < a->op_count; i++) {
+            if (op[i].handle >= MAX_BOS || !bos[op[i].handle].p)
+                return -ENOENT;
+            if (op[i].offset > bos[op[i].handle].size || op[i].size > bos[op[i].handle].size - op[i].offset)
+                return -EINVAL;
+            if (bos[op[i].handle].mem)
+                pan_sync(op[i].handle, op[i].offset, op[i].size, op[i].type == PANFROST_BO_SYNC_CPU_CACHE_FLUSH_AND_INVALIDATE);
+        }
+        return 0;
+    }
+    case DRM_PANFROST_QUERY_BO_INFO: {
+        struct drm_panfrost_query_bo_info *a = arg;
+        if (a->handle >= MAX_BOS || !bos[a->handle].p)
+            return -ENOENT;
+        a->extra_flags = 0;
+        a->create_flags = bos[a->handle].mem ? PANFROST_BO_WB_MMAP : 0;
+        return 0;
+    }
+    case DRM_PANFROST_MADVISE: {
+        struct drm_panfrost_madvise *a = arg;
+        a->retained = 1;
+        return 0;
+    }
+    case DRM_PANFROST_JM_CTX_CREATE: {
+        struct drm_panfrost_jm_ctx_create *a = arg;
+        a->handle = 1;
+        return 0;
+    }
+    case DRM_PANFROST_SUBMIT:
+        pan_job(arg);
+        return 0;
+    case DRM_PANFROST_WAIT_BO:
+    case DRM_PANFROST_SET_LABEL_BO:
+    case DRM_PANFROST_JM_CTX_DESTROY:
+        return 0;
+    default:
+        return -EINVAL;
+    }
+}
+
 static int get_param(struct drm_v3d_get_param *a)
 {
     switch (a->param) {
@@ -211,8 +374,8 @@ int drm_riscos_fake_ioctl(unsigned long request, void *arg)
     }
     if (((request >> 8) & 0xff) != DRM_IOCTL_BASE)
         return 0;                           /* RISC OS sync files: nothing to wait for */
-    if (kind && nr(request) >= DRM_COMMAND_BASE)
-        return kind == 1 ? vc4_ioctl(request, arg) : etnaviv_ioctl(request, arg);
+    if (kind && nr(request) >= DRM_COMMAND_BASE && (kind != 3 || nr(request) < 0xA0))   /* (0xA0 on: DRM's own again, sync objects) */
+        return kind == 1 ? vc4_ioctl(request, arg) : kind == 2 ? etnaviv_ioctl(request, arg) : panfrost_ioctl(request, arg);
     switch (nr(request)) {
     case DRM_COMMAND_BASE + DRM_V3D_GET_PARAM:
         return get_param(arg);
@@ -267,7 +430,9 @@ int drm_riscos_fake_ioctl(unsigned long request, void *arg)
         if (a->handle < MAX_BOS && bos[a->handle].p) {
             if (!bos[a->handle].imported)
                 free(bos[a->handle].p);
-            bos[a->handle].p = NULL;
+            free(bos[a->handle].mem);
+            free(bos[a->handle].clean);
+            memset(&bos[a->handle], 0, sizeof bos[0]);
         }
         return 0;
     }
@@ -276,7 +441,7 @@ int drm_riscos_fake_ioctl(unsigned long request, void *arg)
         const char *n = drm_riscos_fake_name();
         size_t l = strlen(n);
         a->version_major = 1;
-        a->version_minor = kind == 2 ? 4 : 0;
+        a->version_minor = kind == 2 ? 4 : kind == 3 ? 6 : 0;
         a->version_patchlevel = 0;
         if (a->name && a->name_len >= l) memcpy(a->name, n, l);
         if (a->date && a->date_len >= 8) memcpy(a->date, "20260515", 8);
@@ -288,7 +453,7 @@ int drm_riscos_fake_ioctl(unsigned long request, void *arg)
     }
     case 0x0c: {                            /* GET_CAP */
         struct drm_get_cap *a = arg;
-        a->value = a->capability == DRM_CAP_SYNCOBJ && kind == 0;
+        a->value = a->capability == DRM_CAP_SYNCOBJ && (kind == 0 || kind == 3);
         return 0;
     }
     case 0xBF: {                            /* SYNCOBJ_CREATE */

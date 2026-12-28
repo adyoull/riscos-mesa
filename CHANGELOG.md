@@ -4,6 +4,11 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-39 (in development)
+
+- **RK3399 (PanRender): frames are read back through the processor's cache.** Without a present, each frame is copied from the GPU's buffer by the processor, and that buffer wasn't cached. Mesa makes it cached now (`PANFROST_BO_WB_MMAP`, PanRender 0.04 or later) and has it synced around every read and write, `glReadPixels` too. `*Set V3DM$Uncached 1` gives the old way, to compare. Not yet run on an RK3399, so how much it saves isn't known.
+- `V3DM$Fake panfrost`: the GPU library's stand-in for a GPU can be an RK3399's, and keeps the program's and the GPU's copies of a cached buffer apart until they're synced. New test program `gpu-pancache` uses it: its checks all fail if the cache line size Mesa gives for 32-bit ARM (0, which made every sync empty; 64 now) is put back.
+
 ## 20.3.5-38: Mesa 26.1.8 for the GPUs, and SDL threads on other cores
 
 Checked on a Pi 4 and an ARMX6, with 0 A.D. (Pi 4), Flycast and Boxedwine; not run on a Pi 3 (VC4Render), an RK3399 or RISC OS on Linux. Speeds are as before: eight 0 A.D. fights on a Pi 4, alternating with 20.3.5-37's GPU library, all ran at 25 to 26 frames a second. In earlier runs two fights of seven went at 20 frames a second, not 28; why isn't known.

@@ -358,6 +358,11 @@ static int fb_make(struct v3dm_buffer *b, enum st_attachment_type a)
            (V3DM$Tiled: tiles, to compare) */
         if (!dev.tiled && !(a == b->main && b->tiled))
             t.bind |= PIPE_BIND_LINEAR;
+        /* (20.3.5-39) panfrost: read back at the CPU cache's speed (PanRender
+           0.04's WB_MMAP; V3DM$Uncached: as before). Mesa makes the buffer
+           and syncs it round each map: pan_bo.h's PAN_BO_CACHED */
+        if (dev.kind == KIND_PANFROST && !dev.no_cached && a == b->main)
+            t.flags |= PIPE_RESOURCE_FLAG_DRV_PRIV;
     }
     if (t.format == PIPE_FORMAT_NONE)
         return 0;

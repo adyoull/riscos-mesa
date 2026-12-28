@@ -16,7 +16,7 @@ VC4Render has no present, imported memory or sync objects, so vc4's
 frames are always drawn into a buffer of the library's own and read back
 (CPU-cached with VC4Render 0.04's `DRM_RISCOS_BO_CPU_CACHED`). EtnaRender
 has a present (0.06) and imported memory (GEM_USERPTR, 0.15). PanRender
-(0.03) has neither, so panfrost's frames are read back, as vc4's. `V3DM$Fake vc4` or `V3DM$Fake etnaviv` runs
+(0.03) has neither, so panfrost's frames are read back, as vc4's. (From 20.3.5-39 through a cached buffer, synced round each map.) `V3DM$Fake vc4`, `etnaviv` or `panfrost` runs
 their ARM side with nothing drawn (below). It sits beside Mesa 20.3.5, which stays the software renderer,
 with every one of its names hidden but one (`riscos_mesa_gpu`), so the
 two Mesas link into one program without clashing. (This is case 3 of

@@ -58,6 +58,10 @@ they draw in software, as the others do.
   mx-gpu-oomtest      fills the GPU's memory with textures: GL_OUT_OF_MEMORY
                       and no crash, and drawing again once they're freed.
                       Results in oomtest.
+  mx-gpu-pancache     the RK3399's cached read back, on any machine: the
+                      GPU library's own stand-in answers for the GPU
+                      (V3DM$Fake), and nothing is drawn. Results in
+                      pancache.
   mx-gpu-redraw       two windows the GPU shows, redrawn by the Wimp while
                       another context is current, or none (they went
                       black before 20.3.5-33), results in gpuredraw.
