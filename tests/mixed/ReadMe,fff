@@ -58,6 +58,9 @@ they draw in software, as the others do.
   mx-gpu-oomtest      fills the GPU's memory with textures: GL_OUT_OF_MEMORY
                       and no crash, and drawing again once they're freed.
                       Results in oomtest.
+  mx-gpu-drawcost     what a draw costs the processor, in the ways a
+                      game's draws differ, and a shadow drawn four
+                      times. Results in drawcost.
   mx-gpu-mipmem       every level's picture of textures with mipmaps,
                       made in each of the ways programs make them; with
                       "-c EtnaRender" on an i.MX6, the GPU memory they
