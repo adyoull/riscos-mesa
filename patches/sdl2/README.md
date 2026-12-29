@@ -236,6 +236,13 @@ It contains:
   mixed programs linked before, which don't give it. The answers are as
   before (1 processor).
 
+- Screens of 256 colours or fewer (2026-12-25): the software framebuffer is
+  a true colour sprite there, and was plotted with no translation table,
+  which OS_SpriteOp 52 accepts and draws nothing: a blank window. It is now
+  plotted through a table from `ColourTrans_SelectTable`, in a window and
+  full screen, and a plot that fails is logged once
+  (`SDL_riscosframebuffer.c`).
+
 The older `sdl2-riscos-framebuffer.p` from the buildkit is superseded by
 `src.video.riscos.SDL_riscosframebuffer.c.p` and must not be applied.
 
