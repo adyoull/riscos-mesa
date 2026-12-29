@@ -65,6 +65,10 @@ they draw in software, as the others do.
   mx-gpu-drawcost     what a draw costs the processor, in the ways a
                       game's draws differ, and a shadow drawn four
                       times. Results in drawcost.
+  mx-gpu-instancing   many squares in one call (instanced arrays, in
+                      OpenGL ES 2), each read back, and what they cost;
+                      then a texture's levels chosen by the shader, where
+                      the driver offers it. Results in instancing.
   mx-gpu-mipmem       every level's picture of textures with mipmaps,
                       made in each of the ways programs make them; with
                       "-c EtnaRender" on an i.MX6, the GPU memory they

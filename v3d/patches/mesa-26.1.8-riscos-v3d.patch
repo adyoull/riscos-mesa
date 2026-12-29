@@ -170,6 +170,80 @@ diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
      if (pthread_create(thr, NULL, impl_thrd_routine, pack) != 0) {
          free(pack);
          return thrd_error;
+diff -ruN a/src/compiler/glsl/builtin_functions.cpp b/src/compiler/glsl/builtin_functions.cpp
+--- a/src/compiler/glsl/builtin_functions.cpp
++++ b/src/compiler/glsl/builtin_functions.cpp
+@@ -282,6 +282,13 @@
+ }
+ 
+ static bool
++ext_shader_texture_lod(const _mesa_glsl_parse_state *state)
++{
++   return state->EXT_shader_texture_lod_enable &&
++          state->stage == MESA_SHADER_FRAGMENT;
++}
++
++static bool
+ shader_texture_lod_and_rect(const _mesa_glsl_parse_state *state)
+ {
+    return state->ARB_shader_texture_lod_enable &&
+@@ -4298,6 +4305,33 @@
+                 _texture(ir_txd, shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerCube, &glsl_type_builtin_vec3),
+                 NULL);
+ 
++   /* GL_EXT_shader_texture_lod: GLSL ES 1.00, in fragment shaders */
++   add_function("texture2DLodEXT",
++                _texture(ir_txl, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_sampler2D, &glsl_type_builtin_vec2),
++                NULL);
++
++   add_function("texture2DProjLodEXT",
++                _texture(ir_txl, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_sampler2D, &glsl_type_builtin_vec3, TEX_PROJECT),
++                _texture(ir_txl, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_sampler2D, &glsl_type_builtin_vec4, TEX_PROJECT),
++                NULL);
++
++   add_function("textureCubeLodEXT",
++                _texture(ir_txl, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerCube, &glsl_type_builtin_vec3),
++                NULL);
++
++   add_function("texture2DGradEXT",
++                _texture(ir_txd, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_sampler2D, &glsl_type_builtin_vec2),
++                NULL);
++
++   add_function("texture2DProjGradEXT",
++                _texture(ir_txd, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_sampler2D, &glsl_type_builtin_vec3, TEX_PROJECT),
++                _texture(ir_txd, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_sampler2D, &glsl_type_builtin_vec4, TEX_PROJECT),
++                NULL);
++
++   add_function("textureCubeGradEXT",
++                _texture(ir_txd, ext_shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_samplerCube, &glsl_type_builtin_vec3),
++                NULL);
++
+    add_function("shadow1DGradARB",
+                 _texture(ir_txd, shader_texture_lod, &glsl_type_builtin_vec4,  &glsl_type_builtin_sampler1DShadow, &glsl_type_builtin_vec3),
+                 NULL);
+diff -ruN a/src/compiler/glsl/glsl_parser_extras.cpp b/src/compiler/glsl/glsl_parser_extras.cpp
+--- a/src/compiler/glsl/glsl_parser_extras.cpp
++++ b/src/compiler/glsl/glsl_parser_extras.cpp
+@@ -845,6 +845,7 @@
+    EXT(EXT_shader_pixel_local_storage),
+    EXT(EXT_shader_realtime_clock),
+    EXT(EXT_shader_samples_identical),
++   EXT(EXT_shader_texture_lod),
+    EXT(EXT_shadow_samplers),
+    EXT(EXT_tessellation_point_size),
+    EXT_AEP(EXT_tessellation_shader),
+diff -ruN a/src/compiler/glsl/glsl_parser_extras.h b/src/compiler/glsl/glsl_parser_extras.h
+--- a/src/compiler/glsl/glsl_parser_extras.h
++++ b/src/compiler/glsl/glsl_parser_extras.h
+@@ -921,6 +921,8 @@
+    bool EXT_shader_realtime_clock_warn;
+    bool EXT_shader_samples_identical_enable;
+    bool EXT_shader_samples_identical_warn;
++   bool EXT_shader_texture_lod_enable;
++   bool EXT_shader_texture_lod_warn;
+    bool EXT_shadow_samplers_enable;
+    bool EXT_shadow_samplers_warn;
+    bool EXT_tessellation_point_size_enable;
 diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
 --- a/src/etnaviv/drm/etnaviv_bo.c
 +++ b/src/etnaviv/drm/etnaviv_bo.c
@@ -1011,7 +1085,96 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     ctx->alpha_coverage_dither_emitted = false;
  }
  
-@@ -387,52 +374,71 @@
+@@ -342,6 +329,75 @@
+               unsigned drawid_offset,
+               const struct pipe_draw_indirect_info *indirect,
+               const struct pipe_draw_start_count_bias *draws,
++              unsigned num_draws);
++
++/* riscos-mesa: instanced drawing for GPUs before HALTI2, which have neither
++ * instance counts nor divisors: a draw for each instance, with the buffers
++ * that have a divisor (their stride is 0) moved on between them. Each draw is
++ * a whole one, so it can start a new job where the last ran out of room, and
++ * emits only what changed. */
++static void
++etna_draw_instances(struct pipe_context *pctx, const struct pipe_draw_info *info,
++                    unsigned drawid_offset,
++                    const struct pipe_draw_start_count_bias *draw)
++{
++   struct etna_context *ctx = etna_context(pctx);
++   const struct compiled_vertex_elements_state *ve = ctx->vertex_elements;
++   struct etna_vertexbuf_state *so = &ctx->vertex_buffer;
++   struct pipe_draw_info one = *info;
++   struct pipe_draw_start_count_bias d = *draw;
++   struct pipe_resource *indexbuf = NULL;
++   const uint32_t moving = ve ? ve->instanced_buffers & so->enabled_mask : 0;
++
++   one.instance_count = 1;
++   one.start_instance = 0;
++
++   /* The program's own indices are uploaded once, not for every instance */
++   if (info->index_size && info->has_user_indices) {
++      unsigned offset = 0;
++
++      if (!util_upload_index_buffer(pctx, info, draw, &indexbuf, &offset, 4)) {
++         BUG("Index buffer upload failed.");
++         return;
++      }
++      one.has_user_indices = false;
++      one.index.resource = indexbuf;
++      d.start = (offset + draw->start * info->index_size) / info->index_size;
++   }
++
++   for (unsigned n = 0; n < info->instance_count; n++) {
++      u_foreach_bit(i, moving) {
++         struct etna_reloc *base = &so->cvb[i].FE_VERTEX_STREAM_BASE_ADDR;
++         const uint32_t offset = so->vb[i].buffer_offset +
++            (info->start_instance + n / ve->NFE_VERTEX_STREAMS_VERTEX_DIVISOR[i]) *
++            ve->instance_stride[i];
++
++         if (base->offset != offset) {
++            base->offset = offset;
++            ctx->dirty |= ETNA_DIRTY_VERTEX_BUFFERS;
++         }
++      }
++
++      etna_draw_vbo(pctx, &one, drawid_offset, NULL, &d, 1);
++   }
++
++   u_foreach_bit(i, moving) {
++      struct etna_reloc *base = &so->cvb[i].FE_VERTEX_STREAM_BASE_ADDR;
++
++      if (base->offset != so->vb[i].buffer_offset) {
++         base->offset = so->vb[i].buffer_offset;
++         ctx->dirty |= ETNA_DIRTY_VERTEX_BUFFERS;
++      }
++   }
++
++   pipe_resource_reference(&indexbuf, NULL);
++}
++
++static void
++etna_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
++              unsigned drawid_offset,
++              const struct pipe_draw_indirect_info *indirect,
++              const struct pipe_draw_start_count_bias *draws,
+               unsigned num_draws)
+ {
+    if (num_draws > 1) {
+@@ -352,6 +408,12 @@
+    if (!indirect && (!draws[0].count || !info->instance_count))
+       return;
+ 
++   if (!indirect && etna_context(pctx)->screen->info->halti < 2 &&
++       (info->instance_count > 1 || info->start_instance)) {
++      etna_draw_instances(pctx, info, drawid_offset, &draws[0]);
++      return;
++   }
++
+    AUTO_CLEAR_DRAW_FLAG(etna_context(pctx));
+ 
+    struct etna_context *ctx = etna_context(pctx);
+@@ -387,52 +449,71 @@
        return;
     }
  
@@ -1116,7 +1279,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     /* Now that we know which states need to be emitted for this draw, reserve
      * the space for them in the cmdstream. This will possibly cause a flush of
      * the context, so this needs to be done before mutating any of the state
-@@ -461,22 +467,33 @@
+@@ -461,22 +542,33 @@
        /* Add start to index offset, when rendering indexed */
        index_offset += draws[0].start * info->index_size;
  
@@ -1161,7 +1324,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
  
     /*
      * Figure out the buffers/features we need:
-@@ -498,6 +515,11 @@
+@@ -498,6 +590,11 @@
  
           surf = pfb->cbufs[i].texture;
           resource_written(ctx, surf);
@@ -1173,7 +1336,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
        }
     }
  
-@@ -514,6 +536,11 @@
+@@ -514,6 +611,11 @@
        /* Mark VBOs as being read */
        u_foreach_bit(i, ctx->vertex_buffer.enabled_mask) {
           assert(!ctx->vertex_buffer.vb[i].is_user_buffer);
@@ -1185,7 +1348,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
           resource_read(ctx, ctx->vertex_buffer.vb[i].buffer.resource);
        }
     }
-@@ -552,9 +579,6 @@
+@@ -552,9 +654,6 @@
     ctx->stats.prims_generated += u_reduced_prims_for_vertices(info->mode, draws[0].count);
     ctx->stats.draw_calls++;
  
@@ -1195,7 +1358,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     /* First, sync state, then emit DRAW_PRIMITIVES or DRAW_INDEXED_PRIMITIVES */
     etna_emit_state(ctx);
  
-@@ -590,6 +614,9 @@
+@@ -590,6 +689,9 @@
        }
     }
  
@@ -1205,7 +1368,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     if (DBG_ENABLED(ETNA_DBG_DRAW_STALL)) {
        /* Stall the FE after every draw operation.  This allows better
         * debug of GPU hang conditions, as the FE will indicate which
-@@ -612,7 +639,7 @@
+@@ -612,7 +714,7 @@
            * If the shader swapped R/B, data is in native byte order.
            * Otherwise it's in PE-internal order (BGRA for RB_SWAP formats). */
           if (rsc->shared && res == rsc)
@@ -1214,7 +1377,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
        }
     }
  
-@@ -683,6 +710,11 @@
+@@ -683,6 +785,11 @@
        etna_acc_query_resume(aq, ctx);
  
     ctx->needs_gpu_state_reset = true;
@@ -1226,7 +1389,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
  }
  
  static void
-@@ -743,6 +775,8 @@
+@@ -743,6 +850,8 @@
     pctx = &ctx->base;
     pctx->priv = ctx;
     pctx->screen = pscreen;
@@ -1496,6 +1659,20 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_fence.c b/src/gallium/drivers/et
  struct pipe_fence_handle {
     struct pipe_reference reference;
     struct etna_screen *screen;
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_internal.h b/src/gallium/drivers/etnaviv/etnaviv_internal.h
+--- a/src/gallium/drivers/etnaviv/etnaviv_internal.h
++++ b/src/gallium/drivers/etnaviv/etnaviv_internal.h
+@@ -221,6 +221,10 @@
+    unsigned num_buffers;
+    uint32_t NFE_VERTEX_STREAMS_VERTEX_DIVISOR[VIVS_NFE_VERTEX_STREAMS__LEN];
+    uint32_t FE_VERTEX_STREAM_CONTROL[VIVS_NFE_VERTEX_STREAMS__LEN];
++   /* riscos-mesa, before HALTI2 (etna_draw_instances): the buffers with a
++    * divisor, and the stride they step by */
++   uint32_t instanced_buffers;
++   uint16_t instance_stride[VIVS_NFE_VERTEX_STREAMS__LEN];
+ };
+ 
+ /* Compiled context->set_vertex_buffer result */
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers/etnaviv/etnaviv_resource.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_resource.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_resource.c
@@ -1682,7 +1859,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/e
     /* Memory */
     caps->constant_buffer_offset_alignment = 256;
     caps->min_map_buffer_alignment = 4096;
-@@ -265,6 +273,11 @@
+@@ -265,10 +273,20 @@
     caps->max_stream_output_interleaved_components = 64;
  
     caps->max_vertex_attrib_stride = 128;
@@ -1693,8 +1870,19 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/e
 +#endif
     caps->max_vertex_element_src_offset = 255;
     caps->max_vertex_buffers = screen->info->gpu.stream_count;
-    caps->vs_instanceid =
-@@ -602,6 +615,15 @@
+-   caps->vs_instanceid =
+-   caps->vertex_element_instance_divisor = VIV_FEATURE(screen, ETNA_FEATURE_HALTI2);
++   caps->vs_instanceid = VIV_FEATURE(screen, ETNA_FEATURE_HALTI2);
++   /* riscos-mesa: before HALTI2 the driver makes a draw for each instance
++    * (etna_draw_instances), with the instanced attributes in streams of
++    * their own. There's no gl_InstanceID. */
++   caps->vertex_element_instance_divisor =
++      VIV_FEATURE(screen, ETNA_FEATURE_HALTI2) ||
++      screen->info->gpu.stream_count > 1;
+ 
+ 
+    /* Texturing. */
+@@ -602,6 +620,15 @@
        }
     }
  
@@ -1710,7 +1898,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/e
     /* Always allowed */
     allowed |=
        usage & (PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED);
-@@ -986,6 +1008,11 @@
+@@ -986,6 +1013,11 @@
        bo = etna_bo_from_name(screen->dev, whandle->handle);
     } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
        bo = etna_bo_from_dmabuf(screen->dev, whandle->handle);
@@ -1770,7 +1958,23 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_state.c b/src/gallium/drivers/et
  }
  
  static void
-@@ -1081,24 +1085,6 @@
+@@ -780,6 +784,15 @@
+       else
+          cs->NFE_VERTEX_STREAMS_VERTEX_DIVISOR[buffer_idx] = elements[idx].instance_divisor;
+ 
++      /* riscos-mesa: this GPU has no divisors. The buffer stays at one
++       * instance's data (stride 0) and etna_draw_instances moves it on */
++      if (screen->info->halti < 2 && elements[idx].instance_divisor) {
++         cs->instanced_buffers |= 1 << buffer_idx;
++         cs->instance_stride[buffer_idx] = elements[idx].src_stride;
++         cs->FE_VERTEX_STREAM_CONTROL[buffer_idx] =
++            FE_VERTEX_STREAM_CONTROL_VERTEX_STRIDE(0);
++      }
++
+       buffer_mask |= 1 << buffer_idx;
+       cs->num_buffers = MAX2(cs->num_buffers, buffer_idx + 1);
+    }
+@@ -1081,24 +1094,6 @@
     return true;
  }
  
@@ -1795,7 +1999,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_state.c b/src/gallium/drivers/et
  static int
  compare_xfb_outputs(const void *a, const void *b) {
     const nir_xfb_output_info *out_a = a;
-@@ -1224,8 +1210,6 @@
+@@ -1224,8 +1219,6 @@
                         ETNA_DIRTY_FRAMEBUFFER,
     },
     {
@@ -4044,6 +4248,17 @@ diff -ruN a/src/mesa/glapi/shared-glapi/core.c b/src/mesa/glapi/shared-glapi/cor
 +#endif
     return _mesa_glapi_tls_Dispatch;
  }
+diff -ruN a/src/mesa/main/consts_exts.h b/src/mesa/main/consts_exts.h
+--- a/src/mesa/main/consts_exts.h
++++ b/src/mesa/main/consts_exts.h
+@@ -193,6 +193,7 @@
+    GLboolean EXT_shader_samples_identical;
+    GLboolean EXT_sRGB;
+    GLboolean EXT_stencil_two_side;
++   GLboolean EXT_shader_texture_lod;   /* riscos-mesa */
+    GLboolean EXT_shadow_samplers;
+    GLboolean EXT_texture_array;
+    GLboolean EXT_texture_buffer_object;
 diff -ruN a/src/mesa/main/context.c b/src/mesa/main/context.c
 --- a/src/mesa/main/context.c
 +++ b/src/mesa/main/context.c
@@ -4057,6 +4272,17 @@ diff -ruN a/src/mesa/main/context.c b/src/mesa/main/context.c
     GET_CURRENT_CONTEXT(curCtx);
  
     if (MESA_VERBOSE & VERBOSE_API)
+diff -ruN a/src/mesa/main/extensions_table.h b/src/mesa/main/extensions_table.h
+--- a/src/mesa/main/extensions_table.h
++++ b/src/mesa/main/extensions_table.h
+@@ -309,6 +309,7 @@
+ EXT(EXT_shader_realtime_clock               , EXT_shader_realtime_clock              , GLL, GLC,  x ,  31, 2018)
+ EXT(EXT_shader_samples_identical            , EXT_shader_samples_identical           , GLL, GLC,  x ,  31, 2015)
+ EXT(EXT_shadow_funcs                        , ARB_shadow                             , GLL,  x ,  x ,  x , 2002)
++EXT(EXT_shader_texture_lod                  , EXT_shader_texture_lod                 ,  x ,  x ,  x , ES2, 2006)
+ EXT(EXT_shadow_samplers                     , ARB_shadow                             ,  x ,  x ,  x , ES2, 2012)
+ EXT(EXT_stencil_two_side                    , EXT_stencil_two_side                   , GLL,  x ,  x ,  x , 2001)
+ EXT(EXT_stencil_wrap                        , dummy_true                             , GLL,  x ,  x ,  x , 2002)
 diff -ruN a/src/mesa/main/format_utils.c b/src/mesa/main/format_utils.c
 --- a/src/mesa/main/format_utils.c
 +++ b/src/mesa/main/format_utils.c
@@ -4492,6 +4718,21 @@ diff -ruN a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_cont
     GET_CURRENT_CONTEXT(save_ctx);
     if (save_ctx) {
        save_drawbuffer = save_ctx->WinSysDrawBuffer;
+diff -ruN a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1246,6 +1246,11 @@
+    if (api == API_OPENGLES2 && ESSLVersion >= 320)
+       extensions->ARB_gpu_shader5 = GL_TRUE;
+ 
++   /* riscos-mesa: GL_EXT_shader_texture_lod, for ES 2 contexts where there's
++    * no ES 3 (its shading language has the functions) */
++   if (GLSLVersion < 130)
++      extensions->EXT_shader_texture_lod = screen->caps.fragment_shader_texture_lod;
++
+    if (GLSLVersion >= 400 && !options->disable_arb_gpu_shader5)
+       extensions->ARB_gpu_shader5 = GL_TRUE;
+    if (GLSLVersion >= 410)
 diff -ruN a/src/mesa/state_tracker/st_format.c b/src/mesa/state_tracker/st_format.c
 --- a/src/mesa/state_tracker/st_format.c
 +++ b/src/mesa/state_tracker/st_format.c

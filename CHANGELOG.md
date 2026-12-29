@@ -7,6 +7,8 @@ riscos-mesa build of it. Each release's full notes are on the GitHub
 ## 20.3.5-40 (in development)
 
 - **Screens of 256 colours or fewer: programs draw there again.** A 32-bit picture plotted with no colour translation table draws nothing in such a mode, and gives no error, so a window stayed empty. SDL's software framebuffer, in a window and full screen, was found and fixed by Rad Restoration (pull request #11); OpenGL windows (EGL) had the same fault and are fixed the same way. SDL makes the table once an update, not once a rectangle: 0.24 ms a frame, from 0.84, in `sdlfbtest` on an ARMX6. A plot that fails is logged once, full screen too. Checked on an ARMX6 in 256 and 16 colours; 16 million colours is as it was.
+- **The i.MX6: many copies of a shape in one call** (`GL_EXT_instanced_arrays`, and `GL_ARB_instanced_arrays`; asked for by a web browser port). The GC2000 can't do it itself, so the driver makes a draw for each copy: 2.0 microseconds each on an ARMX6, against 5.4 for a program that sets two uniforms and draws, and the program calls OpenGL once. There's no `gl_InstanceID`. New test program `gpu-instancing`.
+- **The i.MX6: shaders choose a texture's level in OpenGL ES 2** (`GL_EXT_shader_texture_lod`: `texture2DLodEXT`, `texture2DGradEXT` and the rest). Only where there's no OpenGL ES 3, which has it built in.
 
 ## 20.3.5-39: the i.MX6's shadows and texture memory
 
