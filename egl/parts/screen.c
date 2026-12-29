@@ -538,11 +538,41 @@ static void shown_area(const egl_surface *surf, const window_state *ws, const sc
     box[3] = ws->scroll_y;
 }
 
+/* A screen of 256 colours or fewer (20.3.5-40):
+   a true colour sprite needs a translation table there. Without one
+   OS_SpriteOp 52 draws nothing, and gives no error. The table from the
+   surface's sprite to the screen's mode and palette, for R7: 0 if none is
+   needed. Made for each plot, as either may have changed; ColourTrans keeps
+   the big part, and what it writes is three words. */
+#define TABLE_WORDS 16
+#ifndef ColourTrans_SelectTable
+#define ColourTrans_SelectTable 0x40740
+#endif
+
+static int translation_table(const egl_surface *surf, const screen_info *s, int *table)
+{
+    _kernel_swi_regs r;
+    if (s->log2bpp > 3)
+        return 0;
+    r.r[0] = (int) surf->area;
+    r.r[1] = (int) surf->sprite;
+    r.r[2] = -1;                                /* the current mode */
+    r.r[3] = -1;                                /* and palette */
+    r.r[4] = 0;                                 /* how big? */
+    r.r[5] = 1;                                 /* R1 points to the sprite */
+    if (_kernel_swi(ColourTrans_SelectTable, &r, &r) != NULL ||
+        r.r[4] <= 0 || r.r[4] > TABLE_WORDS * (int) sizeof(int))
+        return 0;
+    r.r[4] = (int) table;
+    return _kernel_swi(ColourTrans_SelectTable, &r, &r) != NULL ? 0 : (int) table;
+}
+
 /* Plot a window surface's sprite for one rectangle of a Wimp redraw or
    update loop (block = the Wimp_RedrawWindow/UpdateWindow block). */
 static void plot_rectangle(const egl_surface *surf, const int *block, const screen_info *s,
                            const os_rect *clip)
 {
+    int table[TABLE_WORDS];
     _kernel_swi_regs r;
     int x, top;
     os_rect vis;
@@ -613,7 +643,7 @@ static void plot_rectangle(const egl_surface *surf, const int *block, const scre
         static const int one[4] = { 1, 1, 1, 1 };
         r.r[0] = SPRITEOP_PUT_SCALED;
         r.r[6] = (int) one;
-        r.r[7] = 0;
+        r.r[7] = translation_table(surf, s, table);
     }
     _kernel_swi(OS_SpriteOp, &r, &r);
     if (surf->sprite_h > surf->h)
@@ -930,7 +960,7 @@ static void dmx_plot(const egl_surface *surf, const screen_info *s,
                      os_rect clip)
 {
     _kernel_swi_regs r;
-    int factors[4], sw, sh, sxe, sye;
+    int factors[4], table[TABLE_WORDS], sw, sh, sxe, sye;
     long long top, y;
     os_rect e;
 
@@ -968,7 +998,7 @@ static void dmx_plot(const egl_surface *surf, const screen_info *s,
     r.r[4] = (int) y;
     r.r[5] = 0;
     r.r[6] = (int) factors;
-    r.r[7] = 0;
+    r.r[7] = translation_table(surf, s, table);
     _kernel_swi(OS_SpriteOp, &r, &r);
 }
 

@@ -2304,6 +2304,42 @@ static void test_trgb_screen(void)
     CHECK(!eglMakeCurrent(dpy, ws, ws, ctx) && eglGetError() == EGL_NOT_INITIALIZED, "gone after terminate");
 }
 
+/* A desktop of 256 colours (20.3.5-40): the sprite is still true colour, so
+   it's plotted through a ColourTrans table; without one RISC OS draws
+   nothing and gives no error. A window, one with a render size, and full
+   screen. */
+static void test_256(void)
+{
+    static const EGLint rs[] = { EGL_RENDER_WIDTH_RISCOS, 50, EGL_RENDER_HEIGHT_RISCOS, 40, EGL_NONE };
+    EGLConfig cfg;
+    EGLContext c;
+    int i, blank = fake_blank_plots;
+    fake_set_screen(640, 480, 0, 3);
+    eglInitialize(dpy, NULL, NULL);
+    eglBindAPI(EGL_OPENGL_API);
+    cfg = choose(EGL_RISCOS_VISUAL_TBGR, 16, EGL_WINDOW_BIT);
+    c = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    fake_reset_clip();
+    fake_open_window(0x3300, 200, 300, 400, 460, 0, 0);         /* 100x80 at (100, 250) */
+    for (i = 0; i < 3; i++) {
+        static const char *const names[] = { "a window", "a window with a render size", "full screen" };
+        EGLSurface ws = eglCreateWindowSurface(dpy, cfg, i == 2 ? EGL_RISCOS_SCREEN_WINDOW : 0x3300, i == 1 ? rs : NULL);
+        CHECK(ws != EGL_NO_SURFACE && eglMakeCurrent(dpy, ws, ws, c), "256 colours, %s", names[i]);
+        memset(fake_screen.mem, 0, fake_screen.w * fake_screen.h * 4);
+        clear(0, 0, 1);
+        eglSwapBuffers(dpy, ws);
+        CHECK(i == 2 ? RGB(fake_screen_pixel(0, 0)) == BLUE_TBGR && RGB(fake_screen_pixel(639, 479)) == BLUE_TBGR
+                     : box_is(100, 250, 100, 80, BLUE_TBGR), "    drawn");
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(dpy, ws);
+    }
+    CHECK(fake_blank_plots == blank, "no plot without a table (%d)", fake_blank_plots - blank);
+    eglDestroyContext(dpy, c);
+    eglTerminate(dpy);
+    fake_set_screen(640, 480, 0, 5);
+    fake_reset_clip();
+}
+
 /* 16-bit (5:6:5) configs: red in bits 0-4, as sprite type 10 and a C64K
    mode. First in a 16 bpp desktop; plotted pixel for pixel in a 5:6:5
    one, converted in a 32 bpp one; full screen straight into a 5:6:5
@@ -3543,6 +3579,7 @@ static void *run(void *arg)
     test_present_image_fixes();
     test_review_33();
     test_trgb_screen();
+    test_256();
     test_565();
 
     test_overlay(dpy);          /* last: hooks in the fake VideoOverlay */

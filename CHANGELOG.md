@@ -4,6 +4,10 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-40 (in development)
+
+- **Screens of 256 colours or fewer: programs draw there again.** A 32-bit picture plotted with no colour translation table draws nothing in such a mode, and gives no error, so a window stayed empty. SDL's software framebuffer, in a window and full screen, was found and fixed by Rad Restoration (pull request #11); OpenGL windows (EGL) had the same fault and are fixed the same way. SDL makes the table once an update, not once a rectangle: 0.24 ms a frame, from 0.84, in `sdlfbtest` on an ARMX6. A plot that fails is logged once, full screen too. Checked on an ARMX6 in 256 and 16 colours; 16 million colours is as it was.
+
 ## 20.3.5-39: the i.MX6's shadows and texture memory
 
 Mostly for the i.MX6. Checked on an ARMX6 (with Flycast, 0 A.D. and the WebGL Aquarium) and a Pi 4; not run on a Pi 3 (VC4Render), an RK3399, whose change is new and untried there, or RISC OS on Linux.

@@ -22,7 +22,8 @@
 fake_screen_t fake_screen;
 fake_window_t fake_windows[FAKE_MAX_WINDOWS];
 int fake_vsyncs, fake_update_calls, fake_redraw_calls, fake_plots;
-int fake_plots_16;                      /* plots of 5:6:5 sprites */
+int fake_plots_16;
+int fake_blank_plots;                      /* plots of 5:6:5 sprites */
 long long fake_time_us = -1;
 int fake_vsync_us = 16667;
 
@@ -57,6 +58,8 @@ int fake_gcols, fake_fills;          /* ColourTrans_SetGCOL calls, OS_Plot recta
 
 /* A 32bpp mode selector like OS_ScreenMode 1 would return. */
 static int screen_selector[16];
+
+#define ColourTrans_SelectTable 0x40740
 
 static _kernel_oserror *error(const char *msg)
 {
@@ -217,6 +220,13 @@ static _kernel_oserror *sprite_op(_kernel_swi_regs *r)
         oh = (int) (((long long) (h << sye) * (f ? f[1] : 1) / (f ? f[3] : 1)) >> fake_screen.yeig);
         fake_plots++;
         if (reason == 52) fake_scaled_plots++;
+        if (fake_screen.log2bpp <= 3) {             /* (the screen's pixels are kept as colours) */
+            const int *t = (const int *) (long) r->r[7];
+            if (!t || t[0] != 0x2E4B3233 || t[2] != 0x2E4B3233) {
+                fake_blank_plots++;
+                return NULL;
+            }
+        }
         for (dy = 0; dy < oh; dy++) {               /* dy: rows from the top of the plot */
             int y_up = py0 + (oh - 1 - dy), oy = y_up << fake_screen.yeig;
             int sy = (int) ((long long) dy * h / oh);
@@ -358,6 +368,17 @@ static _kernel_oserror *swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out)
     switch (no) {
     case OS_SpriteOp:
         e = sprite_op(&r);
+        break;
+    case ColourTrans_SelectTable:                   /* a deep sprite's: three words */
+        if (r.r[0] < 256 || r.r[5] != 1 || r.r[2] != -1 || r.r[3] != -1) {
+            e = error("ColourTrans_SelectTable: only from a sprite, by pointer, to the current mode");
+        } else if (r.r[4] == 0) {
+            r.r[4] = 12;
+        } else {
+            int *t = (int *) (long) r.r[4];
+            t[0] = t[2] = 0x2E4B3233;
+            t[1] = 0;
+        }
         break;
     case OS_ReadVduVariables: {
         const int *vars = (const int *) (long) r.r[0];

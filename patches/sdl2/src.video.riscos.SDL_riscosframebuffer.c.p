@@ -118,7 +118,7 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
          return SDL_SetError("Unable to create sprite: %s (%i)", error->errmess, error->errnum);
      }
  
-@@ -91,31 +121,307 @@ int RISCOS_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, vo
+@@ -91,31 +121,329 @@ int RISCOS_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format, vo
      return 0;
  }
  
@@ -161,7 +161,8 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +   double width (David Sharp, 23 Nov 2026). */
 +static SDL_bool
 +RISCOS_SpriteMatchesScreen(const sprite_header *spr)
-+{
+ {
+-    SDL_WindowData *driverdata = (SDL_WindowData *)window->driverdata;
 +    unsigned int mode = (unsigned int) spr->mode;
 +    int type, log2bpp = -1, screen = 0;
 +    _kernel_swi_regs regs;
@@ -202,8 +203,7 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +   this is only a few words).  NULL if it can't be had: the error is set. */
 +static void *
 +RISCOS_TranslationTable(SDL_WindowData *driverdata)
- {
--    SDL_WindowData *driverdata = (SDL_WindowData *)window->driverdata;
++{
 +    static int table[16];
      _kernel_swi_regs regs;
      _kernel_oserror *error;
@@ -258,9 +258,11 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +/* 2026: plot the framebuffer sprite for each rectangle of a Wimp redraw or
 +   update loop.  block is the Wimp_RedrawWindow/UpdateWindow block.  Each
 +   SDL pixel covers wscale_x x wscale_y screen pixels (2x2 in EX0 EY0
-+   modes, see RISCOS_ChooseWindowScale). */
-+void
-+RISCOS_WimpPlotWindow(_THIS, SDL_Window *window, RISCOS_Redraw *redraw, int more)
++   modes, see RISCOS_ChooseWindowScale).  paletted: a screen of 256 colours
++   or fewer, plotted through table; with none (it couldn't be had) nothing is
++   plotted, but the loop still has to be finished. */
++static void
++RISCOS_PlotWindowLoop(_THIS, SDL_Window *window, RISCOS_Redraw *redraw, int more, SDL_bool paletted, void *table)
 +{
 +    SDL_WindowData *driverdata = (SDL_WindowData *) window->driverdata;
 +    SDL_VideoData *vdata = (SDL_VideoData *) _this->driverdata;
@@ -269,19 +271,10 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +    int sy = vdata->wscale_y > 0 ? vdata->wscale_y : 1;
 +    int scale[4], sxe, sye;
 +    _kernel_swi_regs regs;
-+    SDL_bool paletted = RISCOS_ScreenIsPaletted();
-+    void *table = NULL;
 +    _kernel_oserror *error;
 +
-+    if (paletted && driverdata && driverdata->fb_sprite) {
-+        table = RISCOS_TranslationTable(driverdata);
-+        if (table == NULL) {
-+            RISCOS_PlotFailed(NULL);
-+        }
-+    }
-+
 +    while (more) {
-+        if (driverdata && driverdata->fb_sprite) {
++        if (driverdata && driverdata->fb_sprite && !(paletted && table == NULL)) {
 +            int ox = redraw->box.x0 - redraw->scroll_x;   /* work area origin on screen */
 +            int oy = redraw->box.y1 - redraw->scroll_y;
 +            /* wanted size / the sprite's own size (it may be a 90 dpi sprite
@@ -314,6 +307,30 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +    }
 +}
 +
++/* The table for a window's plots, if the screen needs one */
++static void *
++RISCOS_WindowTable(SDL_Window *window, SDL_bool *paletted)
++{
++    SDL_WindowData *driverdata = (SDL_WindowData *) window->driverdata;
++    void *table = NULL;
++    *paletted = RISCOS_ScreenIsPaletted();
++    if (*paletted && driverdata && driverdata->fb_sprite) {
++        table = RISCOS_TranslationTable(driverdata);
++        if (table == NULL) {
++            RISCOS_PlotFailed(NULL);
++        }
++    }
++    return table;
++}
++
++void
++RISCOS_WimpPlotWindow(_THIS, SDL_Window *window, RISCOS_Redraw *redraw, int more)
++{
++    SDL_bool paletted;
++    void *table = RISCOS_WindowTable(window, &paletted);
++    RISCOS_PlotWindowLoop(_this, window, redraw, more, paletted, table);
++}
++
 +static int
 +RISCOS_WimpUpdateFramebuffer(_THIS, SDL_Window * window, const SDL_Rect * rects, int numrects)
 +{
@@ -324,6 +341,10 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +    RISCOS_Redraw update;
 +    int i;
 +    _kernel_swi_regs regs;
++    SDL_bool paletted;
++    /* once for all the rectangles: the mode and palette can't change between
++       them (that needs a Wimp_Poll) */
++    void *table = RISCOS_WindowTable(window, &paletted);
 +
 +    for (i = 0; i < numrects || (numrects == 0 && i == 0); i++) {
 +        int l = 0, t = 0, w = window->w, h = window->h;
@@ -339,7 +360,7 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +        regs.r[1] = (int)&update;
 +        if (_kernel_swi(Wimp_UpdateWindow, &regs, &regs) != NULL)
 +            continue;
-+        RISCOS_WimpPlotWindow(_this, window, &update, regs.r[0]);
++        RISCOS_PlotWindowLoop(_this, window, &update, regs.r[0], paletted, table);
 +    }
 +    return 0;
 +}
@@ -401,7 +422,8 @@ diff --git src/video/riscos/SDL_riscosframebuffer.c src/video/riscos/SDL_riscosf
 +        _kernel_oswrch(26); /* restore default graphics window */
 +    }
 +    if (error != NULL) {
-+        return SDL_SetError("OS_SpriteOp failed: %s (%i)", error->errmess, error->errnum);
++        RISCOS_PlotFailed(error);
++        return -1;
      }
  
      return 0;
