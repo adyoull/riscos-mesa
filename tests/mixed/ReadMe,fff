@@ -52,6 +52,10 @@ they draw in software, as the others do.
                       memory (EGL_RISCOS_image_memory, as a
                       compositor would), with the time for a 1024x768
                       frame against glReadPixels, results in gpuimage.
+  mx-gpu-exitswap     swaps made while the program exits, after Mesa's
+                      GL thread has stopped: "done" if none hung (with
+                      the fault the desktop stops: Alt-Break). Results
+                      in exitswap.
   mx-gpu-fbocheck     the texture formats OpenGL 2.1 says it can draw
                       into (as Wine's Direct3D asks), and whether it can.
                       Results in fbocheck.

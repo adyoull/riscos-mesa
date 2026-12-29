@@ -7,6 +7,9 @@
  * for a while, frees them, and draws again. Run it with *Set V3DM$Refuse
  * <n> to have the GPU library refuse every new buffer after n more (a
  * full GPU memory, without filling it), or without, to fill it for real.
+ * (20.3.5-39) Also a shader reading a texture with no picture, which Mesa
+ * gives a black one of its own, made while the memory is full: once there
+ * is room again it must be drawn with.
  *
  *   oomtest [-n textures] [-o file]
  *
@@ -16,8 +19,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <EGL/egl.h>
+#define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
+#include <GL/glext.h>
 
 #define TEX 512
 static FILE *out;
@@ -43,8 +49,31 @@ static void draw(GLuint t)
     glEnd();
 }
 
+/* a black quad: a shader reading a texture that has no picture */
+static void no_picture(void)
+{
+    static GLuint p, t;
+    if (!p) {
+        const char *vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }\n";
+        const char *fs = "uniform sampler2D s; void main() { gl_FragColor = texture2D(s, vec2(0.5)); }\n";
+        GLuint v = glCreateShader(GL_VERTEX_SHADER), f = glCreateShader(GL_FRAGMENT_SHADER);
+        glShaderSource(v, 1, &vs, NULL); glCompileShader(v);
+        glShaderSource(f, 1, &fs, NULL); glCompileShader(f);
+        p = glCreateProgram();
+        glAttachShader(p, v); glAttachShader(p, f);
+        glLinkProgram(p);
+        glGenTextures(1, &t);
+    }
+    glUseProgram(p);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glRectf(-1, -1, 1, 1);
+    glUseProgram(0);
+}
+
 int main(int argc, char **argv)
 {
+    static GLuint small[2000];
+    int nsmall = 0;
     static GLuint tex[4096];
     static unsigned px[TEX * TEX];
     int max = 1000, i, n = 0, oom_at = -1, errs_after = 0, ok_after = 0;
@@ -101,7 +130,22 @@ int main(int argc, char **argv)
     }
     say("50 more frames drawn after it, %d with errors: no crash\n", errs_after);
 
+    /* what's left filled with small ones, and Mesa's own black texture
+       wanted for the first time */
+    if (oom_at >= 0)
+        while (nsmall < 2000) {
+            glGenTextures(1, &small[nsmall]);
+            glBindTexture(GL_TEXTURE_2D, small[nsmall++]);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            if (glGetError() == GL_OUT_OF_MEMORY)
+                break;
+        }
+    no_picture();
+    glFinish();
+    say("%d small textures more; a texture with no picture: GL error 0x%x\n", nsmall, glGetError());
+
     /* free them, and draw again with what's left */
+    glDeleteTextures(nsmall, small);
     glDeleteTextures(n, tex);
     glFinish();
     while (glGetError() != GL_NO_ERROR)
@@ -115,6 +159,15 @@ int main(int argc, char **argv)
     glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     say("after freeing them: %d of 10 frames with no error; centre pixel &%08X%s\n", ok_after, rgba[0],
         (rgba[0] & 0xFFFFFF) == 0x00FF00 ? " (green: drawn)" : " (not drawn: the memory is still refused)");
+    if (!getenv("V3DM$Refuse")) {
+        time_t t0 = time(NULL);
+        while (time(NULL) - t0 < 3)
+            ;
+        no_picture();
+        glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        say("the texture with no picture, with room again: &%08X%s\n", rgba[0],
+            (rgba[0] & 0xFFFFFF) == 0 ? " (black: drawn)" : " (FAIL: not drawn)");
+    }
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglTerminate(dpy);
     say("done\n");

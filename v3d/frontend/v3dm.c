@@ -106,6 +106,7 @@ struct v3dm_context {
     int gs_started;                     /* a frame has ended that way */
     int gs_async;                       /* this swap's frame did */
     struct util_queue_fence gs_ended;   /* the last gs_end_frame has run */
+    struct util_queue_fence *gs_job;    /* the job it was given to the GL thread as; NULL: none */
     struct pipe_resource *gs_ready;     /* the frame it ended (set on the GL thread) */
     struct pipe_resource *gs_show;      /* the frame this swap shows */
     struct pipe_resource *gs_q[2];      /* V3DM$GLFrames 3: frames ended, not yet shown, oldest first */
@@ -2178,6 +2179,19 @@ static void gs_wait_ended(v3dm_context *c)
             if (!(++n & 255) && drm_riscos_now_ns() > end)
                 break;
     }
+    /* Waited for by the job that runs it: at the program's exit Mesa stops
+       the GL thread and drops the work it had left, gs_end_frame with it,
+       and only the jobs' own fences are signalled. A swap after that (from
+       a function given to atexit before GL started) waited for ever. (The
+       job's place may be another's by now: then it has been run) */
+    if (c->gs_job && !util_queue_fence_is_signalled(&c->gs_ended)) {
+        util_queue_fence_wait(c->gs_job);
+        if (!util_queue_fence_is_signalled(&c->gs_ended)) {
+            if (dev.trace)
+                fprintf(stderr, "v3dm: the GL thread has stopped: the frame isn't ended\n");
+            util_queue_fence_signal(&c->gs_ended);
+        }
+    }
     util_queue_fence_wait(&c->gs_ended);        /* (and its lock: the GL thread's writes are seen) */
     drm_riscos_gt.app_swap_ns += drm_riscos_now_ns() - t0;
     drm_riscos_gt.app_swaps++;
@@ -2238,6 +2252,10 @@ static void gs_end_frame_shown(v3dm_context *c)
     drm_riscos_gt.swap_backlog += (unsigned) p_atomic_read(&c->st->ctx->GLThread.queue.num_queued);
     drm_riscos_gt.swap_checks++;
     _mesa_glthread_riscos_call(c->st->ctx, gs_end_frame, c);
+    {
+        struct glthread_state *gt = &c->st->ctx->GLThread;
+        c->gs_job = gt->enabled ? &gt->batches[gt->last].fence : NULL;
+    }
     c->gs_started = 1;
     c->gs_async = 1;
     if (dev.trace)

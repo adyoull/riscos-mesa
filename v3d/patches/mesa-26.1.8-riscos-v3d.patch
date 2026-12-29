@@ -173,15 +173,16 @@ diff -ruN a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
 diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
 --- a/src/etnaviv/drm/etnaviv_bo.c
 +++ b/src/etnaviv/drm/etnaviv_bo.c
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,8 @@
   */
  
  #include "util/os_mman.h"
 +#include "util/log.h"
++#include "util/os_misc.h"
  #include "util/hash_table.h"
  
  #include "etnaviv_priv.h"
-@@ -62,7 +63,16 @@
+@@ -62,7 +64,16 @@
  		util_vma_heap_free(&bo->dev->address_space, bo->va, bo->size);
  
  	if (bo->map)
@@ -198,7 +199,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  
  	if (bo->handle) {
  		struct drm_gem_close req = {
-@@ -182,6 +192,158 @@
+@@ -182,6 +193,159 @@
  	return bo;
  }
  
@@ -347,6 +348,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
 +	p_atomic_set(&bo->refcnt, 1);
 +	bo->dev = etna_device_ref(dev);
 +	p_atomic_inc(&riscos_oom);
++	p_atomic_inc(&riscos_bo_refusals);
 +	mesa_loge_once("the GPU's memory is full: a buffer of %u KB was refused; what needs it "
 +		       "isn't drawn (GL_OUT_OF_MEMORY)", size / 1024);
 +
@@ -357,7 +359,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  /* allocate a new (un-tiled) buffer object */
  struct etna_bo *etna_bo_new(struct etna_device *dev, uint32_t size,
  		uint32_t flags)
-@@ -199,13 +361,23 @@
+@@ -199,13 +363,23 @@
  	req.size = size;
  	ret = drmCommandWriteRead(dev->fd, DRM_ETNAVIV_GEM_NEW,
  			&req, sizeof(req));
@@ -382,7 +384,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  
  	DEBUG_BO("New bo:", bo);
  	VG_BO_ALLOC(bo);
-@@ -299,6 +471,25 @@
+@@ -299,6 +473,25 @@
  	return bo;
  }
  
@@ -408,7 +410,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  /* destroy a buffer object */
  void etna_bo_del(struct etna_bo *bo)
  {
-@@ -398,15 +589,25 @@
+@@ -398,15 +591,25 @@
  		if (ret)
  			return NULL;
  
@@ -434,7 +436,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  	}
  
  	return bo->map;
-@@ -419,6 +620,11 @@
+@@ -419,6 +622,11 @@
  		.op = op,
  	};
  
@@ -446,7 +448,7 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  	get_abs_timeout(&req.timeout, 5000000000);
  
  	return drmCommandWrite(bo->dev->fd, DRM_ETNAVIV_GEM_CPU_PREP,
-@@ -431,6 +637,11 @@
+@@ -431,6 +639,11 @@
  		.handle = bo->handle,
  	};
  
@@ -2363,7 +2365,7 @@ diff -ruN a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/pa
 diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_bufmgr.c
 --- a/src/gallium/drivers/v3d/v3d_bufmgr.c
 +++ b/src/gallium/drivers/v3d/v3d_bufmgr.c
-@@ -22,15 +22,20 @@
+@@ -22,15 +22,21 @@
   */
  
  #include <errno.h>
@@ -2381,10 +2383,11 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  #include "util/u_hash_table.h"
  #include "util/u_memory.h"
 +#include "util/u_atomic.h"
++#include "util/os_misc.h"
  #include "util/ralloc.h"
  
  #include "v3d_context.h"
-@@ -75,9 +80,45 @@
+@@ -75,9 +81,45 @@
          }
  }
  
@@ -2430,7 +2433,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          list_del(&bo->time_list);
          list_del(&bo->size_list);
  }
-@@ -93,6 +134,34 @@
+@@ -93,6 +135,34 @@
  
          struct v3d_bo *bo = NULL;
          mtx_lock(&cache->lock);
@@ -2465,7 +2468,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (!list_is_empty(&cache->size_list[page_index])) {
                  bo = list_first_entry(&cache->size_list[page_index],
                                        struct v3d_bo, size_list);
-@@ -128,6 +197,9 @@
+@@ -128,6 +198,9 @@
          size = align(size, 4096);
  
          bo = v3d_bo_from_cache(screen, size, name);
@@ -2475,7 +2478,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo) {
                  if (dump_stats) {
                          mesa_logd("Allocated %s %dkb from cache:", name, size / 1024);
-@@ -149,6 +221,9 @@
+@@ -149,6 +222,9 @@
          struct drm_v3d_create_bo create = {
                  .size = size
          };
@@ -2485,7 +2488,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
   retry:
          ret = v3d_ioctl(screen->fd, DRM_IOCTL_V3D_CREATE_BO, &create);
-@@ -159,6 +234,42 @@
+@@ -159,6 +235,43 @@
                          v3d_bo_cache_free_all(&screen->bo_cache);
                          goto retry;
                  }
@@ -2519,6 +2522,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
 +                        bo->private = false;    /* never into the BO cache */
 +                        bo->riscos_stand_in = true;
 +                        p_atomic_inc(&screen->riscos_oom);
++                        p_atomic_inc(&riscos_bo_refusals);
 +                        mesa_loge_once("the GPU's memory is full: a buffer of %u KB (%s) was "
 +                                       "refused; what needs it isn't drawn (GL_OUT_OF_MEMORY)",
 +                                       size / 1024, name);
@@ -2528,7 +2532,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
                  mesa_loge("Failed to allocate device memory for BO");
                  free(bo);
-@@ -195,6 +306,14 @@
+@@ -195,6 +308,14 @@
  {
          struct v3d_screen *screen = bo->screen;
  
@@ -2543,7 +2547,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (bo->map) {
  #if USE_V3D_SIMULATOR
                  if (bo->name &&
-@@ -203,7 +322,11 @@
+@@ -203,7 +324,11 @@
                  } else
  #endif
                  {
@@ -2555,7 +2559,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
                  }
          }
-@@ -238,7 +361,12 @@
+@@ -238,7 +363,12 @@
          list_for_each_entry_safe(struct v3d_bo, bo, &cache->time_list,
                                   time_list) {
                  /* If it's more than a second old, free it. */
@@ -2568,7 +2572,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
                          if (dump_stats && !freed_any) {
                                  mesa_logd("Freeing stale BOs:");
                                  v3d_bo_dump_stats(screen);
-@@ -310,6 +438,9 @@
+@@ -310,6 +440,9 @@
          bo->free_time = time;
          list_addtail(&bo->size_list, &cache->size_list[page_index]);
          list_addtail(&bo->time_list, &cache->time_list);
@@ -2578,7 +2582,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
          if (dump_stats) {
                  mesa_logd("Freed %s %dkb to cache:", bo->name, bo->size / 1024);
                  v3d_bo_dump_stats(screen);
-@@ -344,6 +475,9 @@
+@@ -344,6 +477,9 @@
          bo->size = size;
          bo->name = "winsys";
          bo->private = false;
@@ -2588,7 +2592,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
  #if USE_V3D_SIMULATOR
          v3d_simulator_open_from_handle(screen->fd, bo->handle, bo->size);
-@@ -374,6 +508,19 @@
+@@ -374,6 +510,19 @@
          return bo;
  }
  
@@ -2608,7 +2612,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  struct v3d_bo *
  v3d_bo_open_name(struct v3d_screen *screen, uint32_t name)
  {
-@@ -476,6 +623,17 @@
+@@ -476,6 +625,17 @@
          struct v3d_screen *screen = bo->screen;
  
          MESA_TRACE_SCOPE("%s reason=\"%s\"", __func__, reason);
@@ -2626,7 +2630,7 @@ diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_b
  
          if (V3D_DBG(PERF) && timeout_ns && reason) {
                  if (v3d_wait_bo_ioctl(screen->fd, bo->handle, 0) == -ETIME) {
-@@ -515,8 +673,14 @@
+@@ -515,8 +675,14 @@
                  abort();
          }
  
@@ -4428,6 +4432,53 @@ diff -ruN a/src/mesa/main/shaderapi.c b/src/mesa/main/shaderapi.c
     assert(shader_size);
  
     /* add one for terminating zero */
+diff -ruN a/src/mesa/main/texobj.c b/src/mesa/main/texobj.c
+--- a/src/mesa/main/texobj.c
++++ b/src/mesa/main/texobj.c
+@@ -46,6 +46,9 @@
+ #include "texturebindless.h"
+ #include "util/u_memory.h"
+ #include "util/u_inlines.h"
++#include "util/os_misc.h"
++#include "util/os_time.h"
++#include "util/u_atomic.h"
+ #include "api_exec_decl.h"
+ 
+ #include "state_tracker/st_cb_texture.h"
+@@ -983,6 +986,21 @@
+ struct gl_texture_object *
+ _mesa_get_fallback_texture(struct gl_context *ctx, gl_texture_index tex, bool is_depth)
+ {
++#ifdef __riscos__
++   /* riscos-mesa: one made while the GPU's memory was full has no memory of
++    * its own, and nothing that uses it is drawn (v3d_bo_alloc, etna_bo_new).
++    * It was kept so for as long as the program ran: it's made again, tried
++    * once a second at most. (Whoever still has the old one keeps it) */
++   static bool riscos_refused[NUM_TEXTURE_TARGETS][2];
++   static int64_t riscos_tried[NUM_TEXTURE_TARGETS][2];
++   unsigned riscos_refusals = p_atomic_read(&riscos_bo_refusals);
++
++   if (unlikely(riscos_refused[tex][is_depth]) &&
++       ctx->Shared->FallbackTex[tex][is_depth] &&
++       os_time_get_nano() - riscos_tried[tex][is_depth] > 1000000000)
++      _mesa_reference_texobj(&ctx->Shared->FallbackTex[tex][is_depth], NULL);
++#endif
++
+    if (!ctx->Shared->FallbackTex[tex][is_depth]) {
+       /* create fallback texture now */
+       const GLsizei width = 1, height = 1;
+@@ -1131,6 +1149,11 @@
+        * use the same fallback texture. */
+       if (!ctx->st->can_null_texture || !is_depth)
+          st_glFinish(ctx);
++
++#ifdef __riscos__
++      riscos_refused[tex][is_depth] = p_atomic_read(&riscos_bo_refusals) != riscos_refusals;
++      riscos_tried[tex][is_depth] = os_time_get_nano();
++#endif
+    }
+    return ctx->Shared->FallbackTex[tex][is_depth];
+ }
 diff -ruN a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_context.c
 --- a/src/mesa/state_tracker/st_context.c
 +++ b/src/mesa/state_tracker/st_context.c
@@ -5613,7 +5664,20 @@ diff -ruN a/src/util/os_file.c b/src/util/os_file.c
 diff -ruN a/src/util/os_misc.c b/src/util/os_misc.c
 --- a/src/util/os_misc.c
 +++ b/src/util/os_misc.c
-@@ -59,7 +59,7 @@
+@@ -29,6 +29,12 @@
+ #include "hash_table.h"
+ #include "macros.h"
+ #include "os_misc.h"
++
++#ifdef __riscos__
++/* riscos-mesa: how many buffers the GPU module has refused (v3d, etnaviv),
++ * whatever was done about it: _mesa_get_fallback_texture */
++unsigned riscos_bo_refusals;
++#endif
+ #include "os_file.h"
+ #include "ralloc.h"
+ #include "simple_mtx.h"
+@@ -59,7 +65,7 @@
  #  include <unistd.h>
  #  include <log/log.h>
  #  include <cutils/properties.h>
@@ -5622,6 +5686,20 @@ diff -ruN a/src/util/os_misc.c b/src/util/os_misc.c
  #  include <unistd.h>
  #elif DETECT_OS_OPENBSD || DETECT_OS_FREEBSD
  #  include <sys/resource.h>
+diff -ruN a/src/util/os_misc.h b/src/util/os_misc.h
+--- a/src/util/os_misc.h
++++ b/src/util/os_misc.h
+@@ -51,6 +51,10 @@
+ extern "C" {
+ #endif
+ 
++#ifdef __riscos__
++extern unsigned riscos_bo_refusals;
++#endif
++
+ 
+ /*
+  * Trap into the debugger.
 diff -ruN a/src/util/u_thread.c b/src/util/u_thread.c
 --- a/src/util/u_thread.c
 +++ b/src/util/u_thread.c
