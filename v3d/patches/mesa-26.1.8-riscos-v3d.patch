@@ -451,10 +451,60 @@ diff -ruN a/src/etnaviv/drm/etnaviv_bo.c b/src/etnaviv/drm/etnaviv_bo.c
  	drmCommandWrite(bo->dev->fd, DRM_ETNAVIV_GEM_CPU_FINI,
  			&req, sizeof(req));
  }
+diff -ruN a/src/etnaviv/drm/etnaviv_bo_cache.c b/src/etnaviv/drm/etnaviv_bo_cache.c
+--- a/src/etnaviv/drm/etnaviv_bo_cache.c
++++ b/src/etnaviv/drm/etnaviv_bo_cache.c
+@@ -108,7 +108,8 @@
+ 	return NULL;
+ }
+ 
+-static struct etna_bo *find_in_bucket(struct etna_bo_bucket *bucket, uint32_t flags)
++static struct etna_bo *find_in_bucket(struct etna_bo_bucket *bucket, uint32_t flags,
++    uint32_t size)
+ {
+ 	struct etna_bo *bo = NULL, *tmp;
+ 
+@@ -122,6 +123,12 @@
+ 		if (bo->flags != flags)
+ 			continue;
+ 
++#ifdef __riscos__
++		/* (etna_bo_cache_alloc: big ones aren't rounded up) */
++		if (bo->size < size)
++			continue;
++#endif
++
+ 		/* check if the first BO with matching flags is idle */
+ 		if (etna_bo_is_idle(bo)) {
+ 			list_del(&bo->list);
+@@ -156,8 +163,14 @@
+ 
+ 	/* see if we can be green and recycle: */
+ 	if (bucket) {
++#ifdef __riscos__
++		/* riscos-mesa: 1 MB and more is the size asked for, not the
++		 * bucket's (a 1024x1024 texture with its levels, 5.3 MB, took
++		 * 6): EtnaRender has 256 MB for everything */
++		if (*size < 1024 * 1024)
++#endif
+ 		*size = bucket->size;
+-		bo = find_in_bucket(bucket, flags);
++		bo = find_in_bucket(bucket, flags, *size);
+ 		if (bo) {
+ 			VG_BO_OBTAIN(bo);
+ 			p_atomic_set(&bo->refcnt, 1);
 diff -ruN a/src/etnaviv/drm/etnaviv_cmd_stream.c b/src/etnaviv/drm/etnaviv_cmd_stream.c
 --- a/src/etnaviv/drm/etnaviv_cmd_stream.c
 +++ b/src/etnaviv/drm/etnaviv_cmd_stream.c
-@@ -235,6 +235,18 @@
+@@ -26,6 +26,7 @@
+ 
+ #include <assert.h>
+ #include <stdlib.h>
++#include <time.h>
+ 
+ #include "util/hash_table.h"
+ #include "util/u_math.h"
+@@ -235,6 +236,18 @@
  	    in_fence_fd == -1 && !priv->submit.nr_pmrs)
  		is_noop = true;
  
@@ -472,6 +522,26 @@ diff -ruN a/src/etnaviv/drm/etnaviv_cmd_stream.c b/src/etnaviv/drm/etnaviv_cmd_s
 +
  	if (likely(!is_noop)) {
  		int ret;
+ 
+@@ -254,6 +267,19 @@
+ 
+ 	_mesa_hash_table_clear(priv->bo_table, NULL);
+ 
++#ifdef __riscos__
++	/* riscos-mesa: the buffers kept for reuse are given back when they're
++	 * old, not only when another is freed: a page that had loaded kept
++	 * what loading it left */
++	{
++		struct timespec now;
++		clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
++		simple_mtx_lock(&etna_device_lock);
++		etna_bo_cache_cleanup(&gpu->dev->bo_cache, now.tv_sec);
++		simple_mtx_unlock(&etna_device_lock);
++	}
++#endif
++
+ 	if (out_fence_fd)
+ 		*out_fence_fd = fence_fd;
  
 diff -ruN a/src/etnaviv/drm/etnaviv_device.c b/src/etnaviv/drm/etnaviv_device.c
 --- a/src/etnaviv/drm/etnaviv_device.c
@@ -580,6 +650,200 @@ diff -ruN a/src/etnaviv/drm/etnaviv_priv.h b/src/etnaviv/drm/etnaviv_priv.h
  
  #if HAVE_VALGRIND
  #  include <memcheck.h>
+diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c b/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
+--- a/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
++++ b/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
+@@ -42,6 +42,7 @@
+ #include "util/compiler.h"
+ #include "util/u_blitter.h"
+ #include "util/u_dump.h"
++#include "util/u_gen_mipmap.h"
+ #include "util/u_inlines.h"
+ #include "util/u_memory.h"
+ #include "util/u_surface.h"
+@@ -237,6 +238,157 @@
+                                     stencil, dstx, dsty, width, height);
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: the GC2000's pixel engine can't draw into a texture's layout,
++ * nor its texture unit read what the pixel engine draws: a texture that is
++ * drawn into once keeps a second whole copy (rsc->render) as long as it
++ * lives, and one that is then read keeps a third (render->texture). With
++ * EtnaRender's 256 MB a page of mipmapped textures ran out.
++ *
++ * So a level copied from one texture to another of the same format (what
++ * st_finalize_texture does with level 0) goes through the resolve engine,
++ * which writes the texture's own layout: no second copy, no drawing. */
++static bool
++riscos_copy_region_rs(struct pipe_context *pctx, struct pipe_resource *dst,
++                      unsigned dst_level, unsigned dstx, unsigned dsty,
++                      unsigned dstz, struct pipe_resource *src,
++                      unsigned src_level, const struct pipe_box *src_box)
++{
++   struct etna_context *ctx = etna_context(pctx);
++   struct etna_resource *s = etna_resource(src), *d = etna_resource(dst);
++   struct pipe_blit_info blit = {};
++
++   if (!ctx->screen->specs.pe_multitiled || ctx->screen->specs.use_blt ||
++       src == dst || src->format != dst->format ||
++       src->nr_samples > 1 || dst->nr_samples > 1 ||
++       util_format_is_compressed(src->format) ||
++       util_format_is_depth_or_stencil(src->format) ||
++       format_is_128bit(src->format) ||
++       etna_format_needs_yuv_tiler(src->format) ||
++       s->shared || d->shared || s->render || s->texture || d->render || d->texture ||
++       src_box->depth != 1 || src_box->x || src_box->y || dstx || dsty)
++      return false;
++
++   /* whole levels, and none so small that the processor would copy it */
++   if (src_box->width != u_minify(src->width0, src_level) ||
++       src_box->height != u_minify(src->height0, src_level) ||
++       src_box->width != u_minify(dst->width0, dst_level) ||
++       src_box->height != u_minify(dst->height0, dst_level) ||
++       src_box->width < 16 || src_box->height < 16)
++      return false;
++
++   blit.mask = util_format_get_mask(dst->format);
++   blit.filter = PIPE_TEX_FILTER_NEAREST;
++   blit.src.resource = src;
++   blit.src.format = src->format;
++   blit.src.level = src_level;
++   blit.src.box = *src_box;
++   blit.dst.resource = dst;
++   blit.dst.format = dst->format;
++   blit.dst.level = dst_level;
++   blit.dst.box = *src_box;
++   blit.dst.box.z = dstz;
++
++   if (!ctx->blit(pctx, &blit))
++      return false;
++
++   ctx->dirty |= ETNA_DIRTY_TEXTURE_CACHES;
++   return true;
++}
++
++/* riscos-mesa: glGenerateMipmap. Each level is drawn, from the one before it
++ * in the texture itself, into a scratch texture that begins at the second
++ * level (a quarter of the size) and is copied to the texture by the resolve
++ * engine before the next is drawn. So neither rsc->render nor
++ * render->texture is made. */
++static bool
++riscos_generate_mipmap(struct pipe_context *pctx, struct pipe_resource *prsc,
++                       enum pipe_format format, unsigned base_level,
++                       unsigned last_level, unsigned first_layer,
++                       unsigned last_layer)
++{
++   struct etna_context *ctx = etna_context(pctx);
++   struct etna_resource *rsc = etna_resource(prsc);
++   struct pipe_resource templat, *scratch = NULL;
++   unsigned layout = ETNA_LAYOUT_TILED | ETNA_LAYOUT_BIT_MULTI;
++   unsigned done = base_level;
++
++   if (rsc->shared || rsc->texture || rsc->layout != ETNA_LAYOUT_TILED ||
++       prsc->target == PIPE_TEXTURE_3D || prsc->nr_samples > 1 ||
++       util_format_is_depth_or_stencil(format) ||
++       util_format_is_compressed(format) || format_is_128bit(format) ||
++       util_format_is_pure_integer(format) ||
++       util_format_get_blocksize(format) != util_format_get_blocksize(prsc->format) ||
++       !pctx->screen->is_format_supported(pctx->screen, format, prsc->target, 0, 0,
++                                          PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET))
++      goto draw;
++
++   /* what the program drew into the level they're made from */
++   if (rsc->render &&
++       etna_resource_level_newer(&etna_resource(rsc->render)->levels[base_level],
++                                 &rsc->levels[base_level]))
++      etna_copy_resource(pctx, prsc, rsc->render, base_level, base_level, false);
++
++   if (ctx->screen->specs.can_supertile)
++      layout |= ETNA_LAYOUT_BIT_SUPER;
++
++   templat = *prsc;
++   templat.target = PIPE_TEXTURE_2D;
++   templat.width0 = u_minify(prsc->width0, base_level + 1);
++   templat.height0 = u_minify(prsc->height0, base_level + 1);
++   templat.depth0 = templat.array_size = 1;
++   templat.last_level = last_level - base_level - 1;
++   templat.bind = PIPE_BIND_RENDER_TARGET;
++   scratch = etna_resource_alloc(pctx->screen, layout, DRM_FORMAT_MOD_LINEAR, &templat);
++   if (!scratch)
++      goto draw;
++
++   for (unsigned level = base_level + 1; level <= last_level; level++) {
++      for (unsigned z = first_layer; z <= last_layer; z++) {
++         struct pipe_blit_info blit = {};
++
++         blit.mask = PIPE_MASK_RGBA;
++         blit.filter = PIPE_TEX_FILTER_LINEAR;
++         blit.src.resource = prsc;
++         blit.dst.resource = scratch;
++         blit.src.format = blit.dst.format = format;
++         blit.src.level = level - 1;
++         blit.dst.level = level - base_level - 1;
++         blit.src.box.width = u_minify(prsc->width0, level - 1);
++         blit.src.box.height = u_minify(prsc->height0, level - 1);
++         blit.dst.box.width = u_minify(prsc->width0, level);
++         blit.dst.box.height = u_minify(prsc->height0, level);
++         blit.src.box.depth = blit.dst.box.depth = 1;
++         blit.src.box.z = z;
++         pctx->blit(pctx, &blit);
++
++         blit.mask = util_format_get_mask(prsc->format);
++         blit.filter = PIPE_TEX_FILTER_NEAREST;
++         blit.src.resource = scratch;
++         blit.dst.resource = prsc;
++         blit.src.format = blit.dst.format = prsc->format;
++         blit.src.level = blit.dst.level;
++         blit.dst.level = level;
++         blit.src.box = blit.dst.box;
++         blit.dst.box.z = z;
++         if (!ctx->blit(pctx, &blit))
++            goto draw;          /* (from the last whole level) */
++
++         ctx->dirty |= ETNA_DIRTY_TEXTURE_CACHES;
++      }
++      done = level;
++   }
++
++   pipe_resource_reference(&scratch, NULL);
++   return true;
++
++draw:
++   pipe_resource_reference(&scratch, NULL);
++   return util_gen_mipmap(pctx, prsc, format, done, last_level,
++                          first_layer, last_layer, PIPE_TEX_FILTER_LINEAR);
++}
++#endif
++
+ static void
+ etna_resource_copy_region(struct pipe_context *pctx, struct pipe_resource *dst,
+                           unsigned dst_level, unsigned dstx, unsigned dsty,
+@@ -245,6 +397,13 @@
+ {
+    struct etna_context *ctx = etna_context(pctx);
+ 
++#ifdef __riscos__
++   if (src->target != PIPE_BUFFER && dst->target != PIPE_BUFFER &&
++       riscos_copy_region_rs(pctx, dst, dst_level, dstx, dsty, dstz,
++                             src, src_level, src_box))
++      return;
++#endif
++
+    if (src->target != PIPE_BUFFER && dst->target != PIPE_BUFFER &&
+        util_blitter_is_copy_supported(ctx->blitter, dst, src)) {
+       etna_blit_save_state(ctx, false);
+@@ -437,6 +596,10 @@
+    pctx->clear_depth_stencil = etna_clear_depth_stencil;
+    pctx->resource_copy_region = etna_resource_copy_region;
+    pctx->flush_resource = etna_flush_resource;
++#ifdef __riscos__
++   if (screen->base.caps.generate_mipmap)
++      pctx->generate_mipmap = riscos_generate_mipmap;
++#endif
+ 
+    if (screen->specs.use_blt)
+       etna_clear_blit_blt_init(pctx);
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c b/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_compiler_nir.c
@@ -993,7 +1257,20 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.h b/src/gallium/drivers
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/etnaviv/etnaviv_screen.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_screen.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_screen.c
-@@ -265,6 +265,11 @@
+@@ -238,6 +238,12 @@
+    caps->clear_masked = screen->specs.use_blt &&
+                         VIV_FEATURE(screen, ETNA_FEATURE_BLT_64BPP_MASKED_CLEAR_FIX);
+ 
++#ifdef __riscos__
++   /* riscos-mesa: riscos_generate_mipmap (etnaviv_clear_blit.c) */
++   if (screen->specs.pe_multitiled && !screen->specs.use_blt)
++      caps->generate_mipmap = true;
++#endif
++
+    /* Memory */
+    caps->constant_buffer_offset_alignment = 256;
+    caps->min_map_buffer_alignment = 4096;
+@@ -265,6 +271,11 @@
     caps->max_stream_output_interleaved_components = 64;
  
     caps->max_vertex_attrib_stride = 128;
@@ -1005,7 +1282,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/e
     caps->max_vertex_element_src_offset = 255;
     caps->max_vertex_buffers = screen->info->gpu.stream_count;
     caps->vs_instanceid =
-@@ -602,6 +607,15 @@
+@@ -602,6 +613,15 @@
        }
     }
  
@@ -1021,7 +1298,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_screen.c b/src/gallium/drivers/e
     /* Always allowed */
     allowed |=
        usage & (PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED);
-@@ -986,6 +1000,11 @@
+@@ -986,6 +1006,11 @@
        bo = etna_bo_from_name(screen->dev, whandle->handle);
     } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
        bo = etna_bo_from_dmabuf(screen->dev, whandle->handle);
@@ -1336,6 +1613,21 @@ diff -ruN a/src/gallium/drivers/panfrost/pan_bo.c b/src/gallium/drivers/panfrost
        mesa_loge("munmap failed: %s", strerror(errno));
        abort();
     }
+diff -ruN a/src/gallium/drivers/panfrost/pan_bo.h b/src/gallium/drivers/panfrost/pan_bo.h
+--- a/src/gallium/drivers/panfrost/pan_bo.h
++++ b/src/gallium/drivers/panfrost/pan_bo.h
+@@ -38,6 +38,11 @@
+  * PAN_BO_SHARED if the BO has not been exported yet */
+ #define PAN_BO_SHAREABLE (1 << 5)
+ 
++/* riscos-mesa (20.3.5-39): the CPU's mapping is cached. Only for a resource
++ * made with PIPE_RESOURCE_FLAG_DRV_PRIV (the frontend's colour buffer in rows,
++ * which it reads back); pan_resource.c syncs it around each map */
++#define PAN_BO_CACHED (1 << 6)
++
+ /* GPU access flags */
+ 
+ /* BO is either shared (can be accessed by more than one GPU batch) or private
 diff -ruN a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
 --- a/src/gallium/drivers/panfrost/pan_context.c
 +++ b/src/gallium/drivers/panfrost/pan_context.c
@@ -1476,6 +1768,106 @@ diff -ruN a/src/gallium/drivers/panfrost/pan_jm.c b/src/gallium/drivers/panfrost
  #if PAN_ARCH >= 10
  #error "JM helpers are only used for gen < 10"
  #endif
+diff -ruN a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -1145,6 +1145,12 @@
+       if (template->bind & PIPE_BIND_SHARED)
+          flags |= PAN_BO_SHAREABLE;
+ 
++      /* riscos-mesa: PAN_BO_CACHED */
++      if ((template->flags & PIPE_RESOURCE_FLAG_DRV_PRIV) &&
++          so->modifier == DRM_FORMAT_MOD_LINEAR &&
++          (dev->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_WB_MMAP))
++         flags |= PAN_BO_CACHED;
++
+       char *res_label =
+          panfrost_resource_new_label(so, so->image.props.modifier , NULL);
+ 
+@@ -1522,6 +1528,48 @@
+                                            box->width, box->height, box->depth);
+ }
+ 
++/* riscos-mesa (PAN_BO_CACHED): what the CPU wrote reaches memory (FLUSH), or
++ * what the GPU drew is seen by the CPU (FLUSH_AND_INVALIDATE, once the GPU has
++ * finished). Nothing for any other BO. */
++static void
++pan_sync_cached_bo(struct panfrost_bo *bo, uint64_t offset, uint64_t size,
++                   enum pan_kmod_bo_sync_type type)
++{
++   if (!(bo->flags & PAN_BO_CACHED) || !bo->ptr.cpu || !size)
++      return;
++
++   pan_kmod_queue_bo_map_sync(bo->kmod_bo, offset,
++                              (uint8_t *)bo->ptr.cpu + offset, size, type);
++   pan_kmod_flush_bo_map_syncs(bo->dev->kmod.dev);
++}
++
++/* The rows of a mapping of a resource in rows */
++static void
++pan_sync_cached_box(struct panfrost_resource *rsrc, unsigned level,
++                    const struct pipe_box *box, enum pan_kmod_bo_sync_type type)
++{
++   if (!(rsrc->bo->flags & PAN_BO_CACHED) ||
++       rsrc->modifier != DRM_FORMAT_MOD_LINEAR || box->height <= 0)
++      return;
++
++   struct pipe_box blocks;
++   u_box_pixels_to_blocks(&blocks, box, rsrc->image.props.format);
++
++   uint64_t row =
++      rsrc->plane.layout.slices[level].tiled_or_linear.row_stride_B;
++   uint64_t layer =
++      rsrc->image.props.dim == MALI_TEXTURE_DIMENSION_3D
++         ? rsrc->plane.layout.slices[level].tiled_or_linear.surface_stride_B
++         : rsrc->plane.layout.array_stride_B;
++
++   for (int z = 0; z < box->depth; z++) {
++      pan_sync_cached_bo(rsrc->bo,
++                         rsrc->plane.layout.slices[level].offset_B +
++                            (box->z + z) * layer + blocks.y * row,
++                         blocks.height * row, type);
++   }
++}
++
+ static bool
+ panfrost_can_discard(struct pipe_resource *resource, const struct pipe_box *box,
+                      unsigned usage)
+@@ -1688,7 +1736,11 @@
+ 
+          if (newbo) {
+             if (copy_resource) {
++               pan_sync_cached_bo(rsrc->bo, 0, panfrost_bo_size(bo),
++                                  PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH_AND_INVALIDATE);
+                memcpy(newbo->ptr.cpu, rsrc->bo->ptr.cpu, panfrost_bo_size(bo));
++               pan_sync_cached_bo(newbo, 0, panfrost_bo_size(bo),
++                                  PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
+             }
+ 
+             /* Swap the pointers, dropping a reference to
+@@ -1773,6 +1825,11 @@
+             transfer->base.box.x, transfer->base.box.width);
+       }
+ 
++      /* (a write too: its rows' other pixels are the GPU's, and go back to
++       * memory with it) */
++      pan_sync_cached_box(rsrc, level, box,
++                          PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH_AND_INVALIDATE);
++
+       return bo->ptr.cpu + rsrc->plane.layout.slices[level].offset_B +
+              box->z * transfer->base.layer_stride +
+              box_blocks.y *
+@@ -2387,6 +2444,10 @@
+    util_range_add(&prsrc->base, &prsrc->valid_buffer_range, transfer->box.x,
+                   transfer->box.x + transfer->box.width);
+ 
++   if ((transfer->usage & PIPE_MAP_WRITE) && !trans->map)
++      pan_sync_cached_box(prsrc, transfer->level, &transfer->box,
++                          PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
++
+    if (transfer->usage & PIPE_MAP_WRITE) {
+       pan_minmax_cache_invalidate(prsrc->index_cache,
+                                   util_format_get_blocksize(prsrc->base.format),
 diff -ruN a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_bufmgr.c
 --- a/src/gallium/drivers/v3d/v3d_bufmgr.c
 +++ b/src/gallium/drivers/v3d/v3d_bufmgr.c
@@ -3703,6 +4095,24 @@ diff -ruN a/src/panfrost/lib/kmod/pan_kmod.h b/src/panfrost/lib/kmod/pan_kmod.h
     if (host_addr == MAP_FAILED)
        mesa_loge("mmap(..., size=%" PRIu64 ", prot=%d, flags=0x%x) failed: %s",
                  bo->size, prot, flags, strerror(errno));
+diff -ruN a/src/util/cache_ops_null.c b/src/util/cache_ops_null.c
+--- a/src/util/cache_ops_null.c
++++ b/src/util/cache_ops_null.c
+@@ -27,7 +27,14 @@
+ size_t
+ util_cache_granularity()
+ {
++#ifdef __riscos__
++   /* riscos-mesa: no cache operations here, but panfrost's kmod rounds the
++    * ranges it asks the GPU module to clean with this, and with 0 every one
++    * came out empty. The largest line of the CPUs there are (the A9's is 32) */
++   return 64;
++#else
+    return 0;
++#endif
+ }
+ 
+ void
 diff -ruN a/src/util/detect_os.h b/src/util/detect_os.h
 --- a/src/util/detect_os.h
 +++ b/src/util/detect_os.h
@@ -4772,136 +5182,3 @@ diff -ruN a/src/util/xmlconfig.c b/src/util/xmlconfig.c
        for (unsigned j = 0; j < d->num_engines; j++) {
           const struct driconf_engine *e = &d->engines[j];
           const char *engattr[] = {
-diff -ruN a/src/gallium/drivers/panfrost/pan_bo.h b/src/gallium/drivers/panfrost/pan_bo.h
---- a/src/gallium/drivers/panfrost/pan_bo.h
-+++ b/src/gallium/drivers/panfrost/pan_bo.h
-@@ -38,6 +38,11 @@
-  * PAN_BO_SHARED if the BO has not been exported yet */
- #define PAN_BO_SHAREABLE (1 << 5)
- 
-+/* riscos-mesa (20.3.5-39): the CPU's mapping is cached. Only for a resource
-+ * made with PIPE_RESOURCE_FLAG_DRV_PRIV (the frontend's colour buffer in rows,
-+ * which it reads back); pan_resource.c syncs it around each map */
-+#define PAN_BO_CACHED (1 << 6)
-+
- /* GPU access flags */
- 
- /* BO is either shared (can be accessed by more than one GPU batch) or private
-diff -ruN a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
---- a/src/gallium/drivers/panfrost/pan_resource.c
-+++ b/src/gallium/drivers/panfrost/pan_resource.c
-@@ -1145,6 +1145,12 @@
-       if (template->bind & PIPE_BIND_SHARED)
-          flags |= PAN_BO_SHAREABLE;
- 
-+      /* riscos-mesa: PAN_BO_CACHED */
-+      if ((template->flags & PIPE_RESOURCE_FLAG_DRV_PRIV) &&
-+          so->modifier == DRM_FORMAT_MOD_LINEAR &&
-+          (dev->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_WB_MMAP))
-+         flags |= PAN_BO_CACHED;
-+
-       char *res_label =
-          panfrost_resource_new_label(so, so->image.props.modifier , NULL);
- 
-@@ -1522,6 +1528,48 @@
-                                            box->width, box->height, box->depth);
- }
- 
-+/* riscos-mesa (PAN_BO_CACHED): what the CPU wrote reaches memory (FLUSH), or
-+ * what the GPU drew is seen by the CPU (FLUSH_AND_INVALIDATE, once the GPU has
-+ * finished). Nothing for any other BO. */
-+static void
-+pan_sync_cached_bo(struct panfrost_bo *bo, uint64_t offset, uint64_t size,
-+                   enum pan_kmod_bo_sync_type type)
-+{
-+   if (!(bo->flags & PAN_BO_CACHED) || !bo->ptr.cpu || !size)
-+      return;
-+
-+   pan_kmod_queue_bo_map_sync(bo->kmod_bo, offset,
-+                              (uint8_t *)bo->ptr.cpu + offset, size, type);
-+   pan_kmod_flush_bo_map_syncs(bo->dev->kmod.dev);
-+}
-+
-+/* The rows of a mapping of a resource in rows */
-+static void
-+pan_sync_cached_box(struct panfrost_resource *rsrc, unsigned level,
-+                    const struct pipe_box *box, enum pan_kmod_bo_sync_type type)
-+{
-+   if (!(rsrc->bo->flags & PAN_BO_CACHED) ||
-+       rsrc->modifier != DRM_FORMAT_MOD_LINEAR || box->height <= 0)
-+      return;
-+
-+   struct pipe_box blocks;
-+   u_box_pixels_to_blocks(&blocks, box, rsrc->image.props.format);
-+
-+   uint64_t row =
-+      rsrc->plane.layout.slices[level].tiled_or_linear.row_stride_B;
-+   uint64_t layer =
-+      rsrc->image.props.dim == MALI_TEXTURE_DIMENSION_3D
-+         ? rsrc->plane.layout.slices[level].tiled_or_linear.surface_stride_B
-+         : rsrc->plane.layout.array_stride_B;
-+
-+   for (int z = 0; z < box->depth; z++) {
-+      pan_sync_cached_bo(rsrc->bo,
-+                         rsrc->plane.layout.slices[level].offset_B +
-+                            (box->z + z) * layer + blocks.y * row,
-+                         blocks.height * row, type);
-+   }
-+}
-+
- static bool
- panfrost_can_discard(struct pipe_resource *resource, const struct pipe_box *box,
-                      unsigned usage)
-@@ -1688,7 +1736,11 @@
- 
-          if (newbo) {
-             if (copy_resource) {
-+               pan_sync_cached_bo(rsrc->bo, 0, panfrost_bo_size(bo),
-+                                  PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH_AND_INVALIDATE);
-                memcpy(newbo->ptr.cpu, rsrc->bo->ptr.cpu, panfrost_bo_size(bo));
-+               pan_sync_cached_bo(newbo, 0, panfrost_bo_size(bo),
-+                                  PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
-             }
- 
-             /* Swap the pointers, dropping a reference to
-@@ -1773,6 +1825,11 @@
-             transfer->base.box.x, transfer->base.box.width);
-       }
- 
-+      /* (a write too: its rows' other pixels are the GPU's, and go back to
-+       * memory with it) */
-+      pan_sync_cached_box(rsrc, level, box,
-+                          PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH_AND_INVALIDATE);
-+
-       return bo->ptr.cpu + rsrc->plane.layout.slices[level].offset_B +
-              box->z * transfer->base.layer_stride +
-              box_blocks.y *
-@@ -2387,6 +2444,10 @@
-    util_range_add(&prsrc->base, &prsrc->valid_buffer_range, transfer->box.x,
-                   transfer->box.x + transfer->box.width);
- 
-+   if ((transfer->usage & PIPE_MAP_WRITE) && !trans->map)
-+      pan_sync_cached_box(prsrc, transfer->level, &transfer->box,
-+                          PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
-+
-    if (transfer->usage & PIPE_MAP_WRITE) {
-       pan_minmax_cache_invalidate(prsrc->index_cache,
-                                   util_format_get_blocksize(prsrc->base.format),
-diff -ruN a/src/util/cache_ops_null.c b/src/util/cache_ops_null.c
---- a/src/util/cache_ops_null.c
-+++ b/src/util/cache_ops_null.c
-@@ -27,7 +27,14 @@
- size_t
- util_cache_granularity()
- {
-+#ifdef __riscos__
-+   /* riscos-mesa: no cache operations here, but panfrost's kmod rounds the
-+    * ranges it asks the GPU module to clean with this, and with 0 every one
-+    * came out empty. The largest line of the CPUs there are (the A9's is 32) */
-+   return 64;
-+#else
-    return 0;
-+#endif
- }
- 
- void
