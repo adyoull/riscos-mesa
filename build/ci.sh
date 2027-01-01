@@ -24,11 +24,35 @@ V=${1:-ci}
   echo "no compiler: set RISCOS_TOOLCHAIN or GCCSDK_ENV (run in the riscos-crossdev image)" >&2
   exit 1
 }
+# The image's toolchain links the programs; the libraries are built with
+# riscos-crossdev 1.14's whichever image this is (build/env.sh says why), so
+# .riscos-deps can go on to newer releases.
+LIBS_V=1.14 LIBS_SHA=4ab92cf36c28c86922dcee718bf0ec1df469a88e7c8c85337d7ac633188260ff
+: "${PROGRAMS_TOOLCHAIN:=${MWC_TOOLCHAIN:-$GCCSDK_ENV}}"
+export PROGRAMS_TOOLCHAIN
+T=${CI_TOOLS:-$R/.ci-tools}
+case "$(basename "$(readlink -f "$GCCSDK_ENV")")" in
+*-toolchain-$LIBS_V-*) ;;
+*)
+  L=$R/.ci-toolchain/riscos-crossdev-toolchain-$LIBS_V-x86_64-linux
+  if [ ! -x "$L/bin/arm-riscos-gnueabihf-gcc" ]; then
+    mkdir -p "$R/.ci-toolchain"
+    f=$R/.ci-toolchain/$LIBS_V.tar.xz
+    curl -fsSL --retry 3 -o "$f" \
+      "https://github.com/adyoull/riscos-crossdev/releases/download/v$LIBS_V/$(basename "$L").tar.xz"
+    echo "$LIBS_SHA  $f" | sha256sum -c -
+    rm -rf "$R/.ci-toolchain/new" "$L"
+    mkdir "$R/.ci-toolchain/new"
+    tar xJf "$f" -C "$R/.ci-toolchain/new"
+    mv "$R/.ci-toolchain/new/$(basename "$L")" "$L"     # (whole, or not there)
+    rm -r "$f" "$R/.ci-toolchain/new"
+  fi
+  GCCSDK_ENV=$L;;
+esac
 export GCCSDK_ENV
 
 # meson and Mako for Mesa's build, at the versions it's been built with
 MESON_V=0.63.3 MAKO_V=1.3.5 MARKUPSAFE_V=3.0.4
-T=${CI_TOOLS:-$R/.ci-tools}
 if [ -n "${CI_FORCE_TOOLS:-}" ] || ! command -v meson >/dev/null || ! python3 -c 'import mako' 2>/dev/null; then
   if [ ! -f "$T/.done-$MESON_V-$MAKO_V" ]; then
     rm -rf "$T"
@@ -62,6 +86,7 @@ if [ -z "${MESON:-}" ]; then
   export MESON=$T/ci-bin/meson-v3d MESON_PYTHONPATH="$T3${PYTHONPATH:+:$PYTHONPATH}"
 fi
 echo "compiler: $("$GCCSDK_ENV/bin/arm-riscos-gnueabihf-gcc" --version | head -1)"
+echo "libraries: $GCCSDK_ENV; programs: $PROGRAMS_TOOLCHAIN"
 echo "meson $(meson --version), Mako $(python3 -c 'import mako; print(mako.__version__)'); for the GPU library meson $($MESON --version)"
 
 # (20.3.5-30) Mesa's panfrost driver (PanRender) compiles its helper

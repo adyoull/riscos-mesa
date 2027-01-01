@@ -17,6 +17,7 @@
 # build-freeglut.sh first.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
+CC=$PROGRAMS_TOOLCHAIN/bin/$CC   # (programs: see env.sh)
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 P="$HERE/ports"
 OUT="$STAGE/ports"

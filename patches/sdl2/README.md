@@ -242,7 +242,9 @@ It contains:
   plotted through a table from `ColourTrans_SelectTable`, in a window and
   full screen, and a plot that fails is logged once
   (`SDL_riscosframebuffer.c`). The table is made once an update, not once a
-  rectangle (2026-12-29).
+  rectangle (2026-12-29). PutSpriteScaled's factors count
+  pixels, whatever the sprite's dpi: with the dpi in them a window was a
+  quarter of its size in EX0 EY0 (2027-01-01).
 
 The older `sdl2-riscos-framebuffer.p` from the buildkit is superseded by
 `src.video.riscos.SDL_riscosframebuffer.c.p` and must not be applied.

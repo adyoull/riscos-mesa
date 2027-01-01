@@ -37,11 +37,13 @@ binaries go on the release, never into git.
 In riscos-crossdev's image (the toolchain `.riscos-deps` names), as the
 GitHub build does:
 
-    docker run --rm -v "$PWD":/src ghcr.io/adyoull/riscos-crossdev:1.11 build/ci.sh 20.3.5-N
+    docker run --rm -v "$PWD":/src ghcr.io/adyoull/riscos-crossdev:1.21 build/ci.sh 20.3.5-N
 
-or with a toolchain of your own:
+or with toolchains of your own (riscos-crossdev 1.14 for the libraries, the
+newest for the programs):
 
-    export GCCSDK_ENV=/path/to/gccsdk/env
+    export GCCSDK_ENV=/path/to/riscos-crossdev-toolchain-1.14-x86_64-linux
+    export PROGRAMS_TOOLCHAIN=/path/to/a/newer/one
     build/build-all.sh 20.3.5-N
 
 (`SHARED=1` also makes the shared libraries: the `MesaLibs` and `tests-mixed` zips. The GPU library needs meson 1.4 or later and PyYAML; `build/ci.sh` installs them in `.ci-tools/v3d` unless `MESON` is set.)

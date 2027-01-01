@@ -16,3 +16,4 @@ handoffs/
 __pycache__/
 /build-v3d/
 /build-v3d-pic/
+.ci-toolchain/

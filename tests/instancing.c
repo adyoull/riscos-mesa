@@ -126,7 +126,8 @@ static void lod(void)
     GLuint tex[2];
 
     if (!strstr((const char *) glGetString(GL_EXTENSIONS), "GL_EXT_shader_texture_lod")) {
-        out("GL_EXT_shader_texture_lod isn't offered: not tried\n");
+        /* (ES 3 has it built in) */
+        check(!strncmp((const char *) glGetString(GL_VERSION), "OpenGL ES 3", 11), "GL_EXT_shader_texture_lod, or ES 3");
         return;
     }
     glGenTextures(2, tex);
@@ -192,7 +193,12 @@ int main(int argc, char **argv)
     glEnableVertexAttribArray(0);
 
     if (!strstr((const char *) glGetString(GL_EXTENSIONS), "GL_EXT_instanced_arrays")) {
-        out("GL_EXT_instanced_arrays isn't offered: not tried\n");
+        const char *r = (const char *) glGetString(GL_RENDERER);
+        if (!strstr(r, "Vivante") && !strstr(r, "V3D 4") && !strstr(r, "Mali")) {
+            out("NOT TRIED: this driver has no GL_EXT_instanced_arrays\n");
+            return 2;
+        }
+        check(0, "GL_EXT_instanced_arrays is offered");
         goto lods;
     }
     drawArrays = (PFNGLDRAWARRAYSINSTANCEDEXTPROC) eglGetProcAddress("glDrawArraysInstancedEXT");
@@ -254,9 +260,36 @@ int main(int argc, char **argv)
     glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, col);
     drawArrays(GL_TRIANGLES, 0, 6, N); squares("the program's own memory", 0, N, 1);
 
+    /* what Mesa puts together itself: places at odd addresses, a colour for
+       every two; then the same from a buffer */
+    {
+        unsigned char *odd = malloc(N * 9 + 1 + N * 5 + 1), *oc = odd + N * 9 + 1;
+        GLuint x;
+        for (i = 0; i < N; i++) {
+            memcpy(odd + 1 + i * 9, at[i], 8);
+            memcpy(oc + 1 + i * 5, col[i], 4);
+        }
+        divisor(2, 2);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 9, odd + 1);
+        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 5, oc + 1);
+        drawArrays(GL_TRIANGLES, 0, 6, N); squares("odd addresses, two divisors", 0, N, 2);
+        glGenBuffers(1, &x); glBindBuffer(GL_ARRAY_BUFFER, x);
+        glBufferData(GL_ARRAY_BUFFER, N * 9 + 1 + N * 5 + 1, odd, GL_STATIC_DRAW);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 9, (void *) 1);
+        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 5, (void *) (long) (N * 9 + 2));
+        drawArrays(GL_TRIANGLES, 0, 6, N); squares("odd addresses in a buffer, two divisors", 0, N, 2);
+        divisor(2, 1);
+        free(odd);
+        glDeleteBuffers(1, &x);
+    }
+
     glBindBuffer(GL_ARRAY_BUFFER, vb); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glBindBuffer(GL_ARRAY_BUFFER, ab); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glBindBuffer(GL_ARRAY_BUFFER, cb); glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, 0);
+    if (strncmp((const char *) glGetString(GL_VERSION), "OpenGL ES 3", 11)) {   /* (undefined: the i.MX6's must not lose the job) */
+        drawArrays(GL_TRIANGLES, 0, 6, N + 500);
+        squares("more instances than the buffers hold", 0, N, 1);
+    }
     /* the same place 100 times, a hundredth of the light each */
     {
         unsigned char a[4];
@@ -271,16 +304,24 @@ int main(int argc, char **argv)
         glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
     }
 
-    /* enough to fill several jobs, the last N being the grid */
+    /* enough to fill several jobs */
     {
         int big = 20000 + N;
         float *b = calloc(big, 8);
         unsigned char *c = calloc(big, 4);
         GLuint x[2];
         if (b && c) {
-            for (i = 0; i < 20000; i++) b[i * 2] = i % G, b[i * 2 + 1] = i / G % G;
-            memcpy(b + 20000 * 2, at, sizeof at);
-            memcpy(c + 20000 * 4, col, sizeof col);
+            /* (the first N, a middle N and the last N each have a third of
+               the grid: the rest are off the edge) */
+            for (i = 0; i < big; i++) {
+                int k = i < N ? i : i >= 10000 && i < 10000 + N ? i - 10000 : i >= 20000 ? i - 20000 : -1;
+                int part = i < N ? 0 : i < 20000 ? 1 : 2;
+                b[i * 2] = b[i * 2 + 1] = 100;
+                if (k >= 0 && k % 3 == part) {
+                    memcpy(b + i * 2, at[k], 8);
+                    memcpy(c + i * 4, col[k], 4);
+                }
+            }
             glGenBuffers(2, x);
             glBindBuffer(GL_ARRAY_BUFFER, x[0]); glBufferData(GL_ARRAY_BUFFER, big * 8, b, GL_STATIC_DRAW);
             glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);

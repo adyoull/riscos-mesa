@@ -276,13 +276,15 @@ The zips store RISC OS filetypes. Releases are numbered after the Mesa version t
 The simplest way is riscos-crossdev's container image, which has the
 compiler (GCCSDK GCC 10.2 with riscos-unixlib): from a clean checkout,
 
-    docker run --rm -v "$PWD":/src ghcr.io/adyoull/riscos-crossdev:1.14 build/ci.sh [VERSION]
+    docker run --rm -v "$PWD":/src ghcr.io/adyoull/riscos-crossdev:1.21 build/ci.sh [VERSION]
 
 builds everything, makes the release zips and devkit in `dist/` and runs
 riscos-crossdev's checks on the test programs. GitHub runs the same
 (`.github/workflows/riscos-build.yml`); `.riscos-deps` names the
 riscos-crossdev release it uses, and a daily workflow
 (`riscos-deps-update.yml`) opens a pull request when there's a newer one.
+That one links the programs. The libraries are always built with 1.14, which
+`build/ci.sh` downloads (`build/env.sh` says why).
 With a toolchain of your own:
 
     export GCCSDK_ENV=/path/to/gccsdk/env   # has bin/arm-riscos-gnueabihf-gcc

@@ -405,6 +405,11 @@ typedef struct screen_info {
     int width, height;          /* pixels */
     void *start;
     int line_length;            /* bytes */
+    /* 256 colours or fewer: the colour table last made, and the sprite it's
+       from (translation_table). Each swap and redraw reads the screen anew,
+       so it's made once for all of its rectangles. */
+    const void *table_sprite;
+    int table[16];
 } screen_info;
 
 typedef struct window_state {

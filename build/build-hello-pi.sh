@@ -7,6 +7,7 @@
 # Needs build-mesa.sh and build-egl.sh first.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
+CC=$PROGRAMS_TOOLCHAIN/bin/$CC   # (programs: see env.sh)
 P=$(cd "$(dirname "$0")/../ports/hello_pi" && pwd)
 O="$STAGE/hello_pi"
 GL="-I$STAGE/include -L$STAGE/lib -I$P/libs/revision"

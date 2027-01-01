@@ -16,7 +16,14 @@ else
 fi
 export RO_SUFFIX
 : "${SRC:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src}"      # downloaded sources
-export GCCSDK_ENV STAGE SRC
+# Programs (the tests, examples and ports) have UnixLib inside them, and can
+# be linked with a newer one than the libraries are built for:
+# PROGRAMS_TOOLCHAIN=<a newer riscos-crossdev's toolchain>. The libraries
+# must be built with riscos-crossdev 1.14: with a later UnixLib's headers
+# the shared ones need names that older programs haven't got, and wouldn't
+# load (build-shared.sh checks). build/ci.sh sets both.
+: "${PROGRAMS_TOOLCHAIN:=${MWC_TOOLCHAIN:-$GCCSDK_ENV}}"
+export GCCSDK_ENV STAGE SRC PROGRAMS_TOOLCHAIN
 export PATH="$GCCSDK_ENV/bin:$PATH"
 export HOST=arm-riscos-gnueabihf
 export CC=$HOST-gcc CXX=$HOST-g++ AR=$HOST-ar RANLIB=$HOST-ranlib STRIP=$HOST-strip
@@ -39,6 +46,9 @@ export RO_FPU
 # directories (build/package.sh checks).
 RO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export RO_CFLAGS="-O3 -mtune=cortex-a72 -mfpu=$RO_FPU -mfloat-abi=hard -fstack-clash-protection -ffile-prefix-map=$RO_ROOT=riscos-mesa"
+# <errno.h>: each thread's own where the program's UnixLib has that
+# (build/unixlib-compat/errno.h says how newer functions can be used)
+RO_CFLAGS="$RO_CFLAGS -isystem $RO_ROOT/build/unixlib-compat"
 # Shared library code must be position-independent: every program that
 # shares it has it at its own address.
 [ -n "${RO_PIC:-}" ] && RO_CFLAGS="$RO_CFLAGS -fPIC"

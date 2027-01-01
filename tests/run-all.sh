@@ -132,11 +132,13 @@ sdl_harness() {
         -DSDL_VIDEO_OPENGL_OSMESA=1 -I$S/include -I$S/src/video/riscos -I$S/src/video \
         -I$S/src -Iegl/fake -Iegl -I$R/egl/include -I$M/include -include $S/src/SDL_internal.h"
     local EF="-no-pie -O1 -w -std=gnu99 -DEGL_RISCOS_HOST -Iegl/fake -I$R/dispmanx/include -I$R/dispmanx -I$R/egl/include -I$M/include -I$R/risc3d/lib"
+    gcc $EF -c egl/fake_riscos.c -o "$OUT/sdl-fake.o" &&
+    gcc $SF sdl-fb256.c "$OUT/sdl-fake.o" -lpthread -o "$OUT/sdl-fb256" &&
+    "$OUT/sdl-fb256" > "$OUT/sdl-fb256.out" || { grep FAIL "$OUT/sdl-fb256.out"; return 1; }
     gcc $SF -c harness.c -o "$OUT/sdl-harness.o" &&
     gcc $SF -c "$S/src/video/riscos/SDL_riscosopengl.c" -o "$OUT/sdl-gl.o" &&
     gcc $SF -c "$S/src/video/SDL_rect.c" -o "$OUT/sdl-rect.o" &&
     gcc $EF -c "$R/egl/egl_riscos.c" -o "$OUT/sdl-egl.o" &&
-    gcc $EF -c egl/fake_riscos.c -o "$OUT/sdl-fake.o" &&
     gcc $EF -c "$R/osmesa/pick.c" -o "$OUT/sdl-pick.o" &&
     gcc $EF -c "$R/risc3d/lib/r3d_hud.c" -o "$OUT/sdl-hud.o" &&
     gcc -no-pie -O1 -w -std=gnu99 -Iovl/fake -Iegl -Iegl/fake -c ovl/fake_ovl.c -o "$OUT/sdl-fake-ovl.o" &&

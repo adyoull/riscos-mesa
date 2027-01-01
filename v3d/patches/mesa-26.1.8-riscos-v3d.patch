@@ -774,6 +774,170 @@ diff -ruN a/src/etnaviv/drm/etnaviv_priv.h b/src/etnaviv/drm/etnaviv_priv.h
  
  #if HAVE_VALGRIND
  #  include <memcheck.h>
+diff -ruN a/src/gallium/auxiliary/util/u_vbuf.c b/src/gallium/auxiliary/util/u_vbuf.c
+--- a/src/gallium/auxiliary/util/u_vbuf.c
++++ b/src/gallium/auxiliary/util/u_vbuf.c
+@@ -456,6 +456,7 @@
+                          const struct pipe_draw_start_count_bias *draw,
+                          unsigned vb_mask, unsigned out_vb,
+                          int start_vertex, unsigned num_vertices,
++                         unsigned num_instances,
+                          int min_index, bool unroll_indices,
+                          struct pipe_resource **releasebuf)
+ {
+@@ -464,6 +465,7 @@
+    struct pipe_resource *out_buffer = NULL;
+    uint8_t *out_map;
+    unsigned out_offset, mask;
++   uint64_t have = num_instances;      /* the instances there is data for */
+ 
+    /* Get a translate object. */
+    tr = translate_cache_find(mgr->translate_cache, key);
+@@ -476,6 +478,17 @@
+       uint8_t *map;
+       unsigned i = u_bit_scan(&mask);
+       unsigned stride = mgr->ve->strides[i];
++      unsigned divisor = ~0u;
++
++      /* riscos-mesa: each buffer's own number of entries */
++      if (num_instances) {
++         for (unsigned e = 0; e < mgr->ve->count; e++) {
++            if (mgr->ve->ve[e].vertex_buffer_index == i &&
++                mgr->ve->ve[e].instance_divisor)
++               divisor = MIN2(divisor, mgr->ve->ve[e].instance_divisor);
++         }
++         num_vertices = (num_instances - 1) / divisor + 1;
++      }
+ 
+       vb = &mgr->vertex_buffer[i];
+       offset = vb->buffer_offset + stride * start_vertex;
+@@ -521,6 +534,8 @@
+              * when people do that.
+              */
+             num_vertices = (size + stride - 1) / stride;
++            if (num_instances)
++               have = MIN2(have, (uint64_t) num_vertices * divisor);
+          }
+ 
+          map = pipe_buffer_map_range(mgr->pipe, vb->buffer.resource, offset, size,
+@@ -572,6 +587,23 @@
+       if (transfer) {
+          pipe_buffer_unmap(mgr->pipe, transfer);
+       }
++   } else if (num_instances) {
++      /* riscos-mesa: see u_vbuf_translate_begin. Each instance's data. */
++      u_upload_alloc(mgr->pipe->stream_uploader,
++                     mgr->has_signed_vb_offset ?
++                        0 : key->output_stride * start_vertex,
++                     key->output_stride * num_instances, 4,
++                     &out_offset, &out_buffer, releasebuf,
++                     (void**)&out_map);
++      if (!out_buffer)
++         return PIPE_ERROR_OUT_OF_MEMORY;
++
++      out_offset -= key->output_stride * start_vertex;
++
++      for (unsigned n = 0; n < have; n++)
++         tr->run(tr, 0, 1, 0, n, out_map + n * key->output_stride);
++      memset(out_map + have * key->output_stride, 0,
++             (size_t) (num_instances - have) * key->output_stride);
+    } else {
+       /* Create and map the output buffer. */
+       u_upload_alloc(mgr->pipe->stream_uploader,
+@@ -683,7 +715,7 @@
+                        const struct pipe_draw_info *info,
+                        const struct pipe_draw_start_count_bias *draw,
+                        int start_vertex, unsigned num_vertices,
+-                       int min_index, bool unroll_indices,
++                       int min_index, bool unroll_indices, bool indirect,
+                        uint32_t misaligned, struct pipe_resource **releasebuf)
+ {
+    unsigned mask[VB_NUM] = {0};
+@@ -699,12 +731,20 @@
+       0                       /* CONST */
+    };
+ 
+-   const unsigned num[VB_NUM] = {
++   unsigned num[VB_NUM] = {
+       num_vertices,           /* VERTEX */
+       info->instance_count,   /* INSTANCE */
+       1                       /* CONST */
+    };
+ 
++   /* riscos-mesa: if their divisors differ, the instanced attributes translated
++    * are written out for every instance and given a divisor of 1: they share
++    * a buffer, and a driver may take only one divisor for each (etnaviv's
++    * etna_draw_instances). With one divisor, only the entries it uses are
++    * read: there may be no more in the program's memory. Not for an indirect
++    * draw (several, each with its own first instance). */
++   unsigned num_instances = 0, min_divisor = ~0u, max_divisor = 0;
++
+    memset(key, 0, sizeof(key));
+    memset(elem_index, ~0, sizeof(elem_index));
+ 
+@@ -725,6 +765,8 @@
+             continue;
+          }
+          mask[VB_INSTANCE] |= 1 << vb_index;
++         min_divisor = MIN2(min_divisor, mgr->ve->ve[i].instance_divisor);
++         max_divisor = MAX2(max_divisor, mgr->ve->ve[i].instance_divisor);
+       } else {
+          if (!unroll_indices &&
+              !(mgr->ve->incompatible_elem_mask & (1 << i)) &&
+@@ -737,6 +779,12 @@
+ 
+    assert(mask[VB_VERTEX] || mask[VB_INSTANCE] || mask[VB_CONST]);
+ 
++   if (max_divisor > 1 && info->instance_count && !indirect) {
++      if (min_divisor != max_divisor)
++         num_instances = info->instance_count;
++      num[VB_INSTANCE] = (info->instance_count - 1) / min_divisor + 1;
++   }
++
+    /* Find free vertex buffer slots. */
+    if (!u_vbuf_translate_find_free_vb_slots(mgr, mask)) {
+       return false;
+@@ -775,7 +823,8 @@
+ 
+       te = &k->element[k->nr_elements];
+       te->type = TRANSLATE_ELEMENT_NORMAL;
+-      te->instance_divisor = 0;
++      te->instance_divisor = type == VB_INSTANCE && num_instances ?
++                                mgr->ve->ve[i].instance_divisor : 0;
+       te->input_buffer = vb_index;
+       te->input_format = mgr->ve->ve[i].src_format;
+       te->input_offset = mgr->ve->ve[i].src_offset;
+@@ -802,7 +851,9 @@
+             key[type].output_stride = align(key[type].output_stride, min_alignment[type]);
+          err = u_vbuf_translate_buffers(mgr, &key[type], info, draw,
+                                         mask[type], mgr->fallback_vbs[type],
+-                                        start[type], num[type], min_index,
++                                        start[type], num[type],
++                                        type == VB_INSTANCE ? num_instances : 0,
++                                        min_index,
+                                         unroll_indices && type == VB_VERTEX, releasebuf);
+          if (err != PIPE_OK)
+             return false;
+@@ -814,7 +865,8 @@
+       for (type = 0; type < VB_NUM; type++) {
+          if (elem_index[type][i] < key[type].nr_elements) {
+             struct translate_element *te = &key[type].element[elem_index[type][i]];
+-            mgr->fallback_velems.velems[i].instance_divisor = mgr->ve->ve[i].instance_divisor;
++            mgr->fallback_velems.velems[i].instance_divisor =
++               te->instance_divisor ? 1 : mgr->ve->ve[i].instance_divisor;
+             mgr->fallback_velems.velems[i].src_format = te->output_format;
+             mgr->fallback_velems.velems[i].src_offset = te->output_offset;
+             mgr->fallback_velems.velems[i].vertex_buffer_index = mgr->fallback_vbs[type];
+@@ -1693,7 +1745,8 @@
+           mgr->ve->incompatible_elem_mask) {
+          if (!u_vbuf_translate_begin(mgr, &new_info, &new_draw,
+                                      start_vertex, num_vertices,
+-                                     min_index, unroll_indices, misaligned, &releasebuf)) {
++                                     min_index, unroll_indices, indirect != NULL,
++                                     misaligned, &releasebuf)) {
+             debug_warn_once("u_vbuf_translate_begin() failed");
+             goto out;
+          }
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c b/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c
@@ -874,11 +1038,11 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_clear_blit.c b/src/gallium/drive
 +                                          PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET))
 +      goto draw;
 +
-+   /* what the program drew into the level they're made from */
-+   if (rsc->render &&
-+       etna_resource_level_newer(&etna_resource(rsc->render)->levels[base_level],
-+                                 &rsc->levels[base_level]))
-+      etna_copy_resource(pctx, prsc, rsc->render, base_level, base_level, false);
++   /* what the program drew, in every level: the level they're made from, and
++    * the others too, since a level written below counts as newer than one
++    * drawn into only if the two were the same age before */
++   if (rsc->render)
++      etna_copy_resource(pctx, prsc, rsc->render, base_level, last_level, false);
 +
 +   if (ctx->screen->specs.can_supertile)
 +      layout |= ETNA_LAYOUT_BIT_SUPER;
@@ -1085,7 +1249,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     ctx->alpha_coverage_dither_emitted = false;
  }
  
-@@ -342,6 +329,75 @@
+@@ -342,6 +329,82 @@
                unsigned drawid_offset,
                const struct pipe_draw_indirect_info *indirect,
                const struct pipe_draw_start_count_bias *draws,
@@ -1128,9 +1292,16 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
 +   for (unsigned n = 0; n < info->instance_count; n++) {
 +      u_foreach_bit(i, moving) {
 +         struct etna_reloc *base = &so->cvb[i].FE_VERTEX_STREAM_BASE_ADDR;
-+         const uint32_t offset = so->vb[i].buffer_offset +
-+            (info->start_instance + n / ve->NFE_VERTEX_STREAMS_VERTEX_DIVISOR[i]) *
++         const uint64_t offset = so->vb[i].buffer_offset +
++            (uint64_t) (info->start_instance + n / ve->NFE_VERTEX_STREAMS_VERTEX_DIVISOR[i]) *
 +            ve->instance_stride[i];
++
++         /* more instances than the buffer holds (undefined in GL): the last
++          * again, as an address outside the buffer could have the whole job
++          * refused */
++         if (so->vb[i].buffer.resource &&
++             offset >= so->vb[i].buffer.resource->width0)
++            continue;
 +
 +         if (base->offset != offset) {
 +            base->offset = offset;
@@ -1161,7 +1332,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
                unsigned num_draws)
  {
     if (num_draws > 1) {
-@@ -352,6 +408,12 @@
+@@ -352,6 +415,12 @@
     if (!indirect && (!draws[0].count || !info->instance_count))
        return;
  
@@ -1174,7 +1345,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     AUTO_CLEAR_DRAW_FLAG(etna_context(pctx));
  
     struct etna_context *ctx = etna_context(pctx);
-@@ -387,52 +449,71 @@
+@@ -387,52 +456,71 @@
        return;
     }
  
@@ -1279,7 +1450,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     /* Now that we know which states need to be emitted for this draw, reserve
      * the space for them in the cmdstream. This will possibly cause a flush of
      * the context, so this needs to be done before mutating any of the state
-@@ -461,22 +542,33 @@
+@@ -461,22 +549,33 @@
        /* Add start to index offset, when rendering indexed */
        index_offset += draws[0].start * info->index_size;
  
@@ -1324,7 +1495,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
  
     /*
      * Figure out the buffers/features we need:
-@@ -498,6 +590,11 @@
+@@ -498,6 +597,11 @@
  
           surf = pfb->cbufs[i].texture;
           resource_written(ctx, surf);
@@ -1336,7 +1507,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
        }
     }
  
-@@ -514,6 +611,11 @@
+@@ -514,6 +618,11 @@
        /* Mark VBOs as being read */
        u_foreach_bit(i, ctx->vertex_buffer.enabled_mask) {
           assert(!ctx->vertex_buffer.vb[i].is_user_buffer);
@@ -1348,7 +1519,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
           resource_read(ctx, ctx->vertex_buffer.vb[i].buffer.resource);
        }
     }
-@@ -552,9 +654,6 @@
+@@ -552,9 +661,6 @@
     ctx->stats.prims_generated += u_reduced_prims_for_vertices(info->mode, draws[0].count);
     ctx->stats.draw_calls++;
  
@@ -1358,7 +1529,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     /* First, sync state, then emit DRAW_PRIMITIVES or DRAW_INDEXED_PRIMITIVES */
     etna_emit_state(ctx);
  
-@@ -590,6 +689,9 @@
+@@ -590,6 +696,9 @@
        }
     }
  
@@ -1368,7 +1539,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
     if (DBG_ENABLED(ETNA_DBG_DRAW_STALL)) {
        /* Stall the FE after every draw operation.  This allows better
         * debug of GPU hang conditions, as the FE will indicate which
-@@ -612,7 +714,7 @@
+@@ -612,7 +721,7 @@
            * If the shader swapped R/B, data is in native byte order.
            * Otherwise it's in PE-internal order (BGRA for RB_SWAP formats). */
           if (rsc->shared && res == rsc)
@@ -1377,7 +1548,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
        }
     }
  
-@@ -683,6 +785,11 @@
+@@ -683,6 +792,12 @@
        etna_acc_query_resume(aq, ctx);
  
     ctx->needs_gpu_state_reset = true;
@@ -1385,11 +1556,12 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.c b/src/gallium/drivers/
 +   /* (riscos-mesa 20.3.5-30) the uniforms shadowed are those of the stream
 +    * just submitted, and another program's submit may come between */
 +   ctx->riscos_uniform_count[0] = ctx->riscos_uniform_count[1] = -1;
++   ctx->riscos_replaced = 0;
 +#endif
  }
  
  static void
-@@ -743,6 +850,8 @@
+@@ -743,6 +858,8 @@
     pctx = &ctx->base;
     pctx->priv = ctx;
     pctx->screen = pscreen;
@@ -1437,7 +1609,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.h b/src/gallium/drivers/
     } dirty;
  
     struct slab_child_pool transfer_pool;
-@@ -259,6 +263,17 @@
+@@ -259,6 +263,20 @@
      * pipe_blit_info has no driver-private field to carry this through. */
     bool blit_rb_swap;
     bool needs_gpu_state_reset;
@@ -1450,6 +1622,9 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_context.h b/src/gallium/drivers/
 +    * every change written as upstream does, to compare. */
 +   int riscos_uniform_count[2];
 +   bool riscos_uniforms_all;
++   /* bytes of buffer memory replaced (etna_buffer_resource_realloc) since
++    * the last flush: the job being made holds on to the old */
++   uint32_t riscos_replaced;
 +   uint32_t riscos_uniforms[2][2048];
 +   uint32_t riscos_uniform_new[2][2048];
     bool alpha_coverage_dither_emitted;
@@ -1708,7 +1883,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
     if (unlikely(!rsc->ts_bo)) {
        BUG("Problem allocating tile status for resource");
        return false;
-@@ -403,13 +421,73 @@
+@@ -403,13 +421,85 @@
     }
  }
  
@@ -1733,8 +1908,16 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
 +   struct pipe_resource *prsc = &rsc->base;
 +   struct etna_vertexbuf_state *vb = &ctx->vertex_buffer;
 +   struct etna_streamout *so = &ctx->streamout;
-+   struct etna_bo *bo = etna_buffer_bo_new(ctx->screen, prsc);
++   struct etna_bo *bo;
 +
++#ifdef __riscos__
++   /* (riscos-mesa) a job being made keeps every buffer it names, and the GPU
++    * module's memory is 256 MB: after 32 MB of old ones, flush and wait */
++   if (ctx->riscos_replaced + (uint64_t) prsc->width0 > 32 << 20)
++      return false;
++#endif
++
++   bo = etna_buffer_bo_new(ctx->screen, prsc);
 +   if (!bo)
 +      return false;
 +#ifdef __riscos__
@@ -1743,6 +1926,10 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
 +      etna_riscos_oom_forget();
 +      return false;
 +   }
++#endif
++
++#ifdef __riscos__
++   ctx->riscos_replaced += prsc->width0;
 +#endif
 +
 +   etna_bo_del(rsc->bo);
@@ -1783,7 +1970,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
     struct etna_buffer_resource *rsc;
  
     DBG_F(ETNA_DBG_RESOURCE_MSGS,
-@@ -429,10 +507,7 @@
+@@ -429,10 +519,7 @@
     pipe_reference_init(&rsc->base.reference, 1);
     util_range_init(&rsc->valid_buffer_range);
  
@@ -1795,7 +1982,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_resource.c b/src/gallium/drivers
     if (unlikely(!rsc->bo)) {
        BUG("Problem allocating video memory for resource");
        goto free_rsc;
-@@ -517,7 +592,18 @@
+@@ -517,7 +604,18 @@
        if (unlikely(!rsc->bo))
           goto free_rsc;
     } else {
@@ -2026,7 +2213,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_texture.c b/src/gallium/drivers/
 diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
 --- a/src/gallium/drivers/etnaviv/etnaviv_transfer.c
 +++ b/src/gallium/drivers/etnaviv/etnaviv_transfer.c
-@@ -49,6 +49,61 @@
+@@ -49,6 +49,69 @@
  
  #define ETNA_PIPE_MAP_DISCARD_LEVEL   (PIPE_MAP_DRV_PRV << 0)
  
@@ -2079,16 +2266,24 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
 +   if (rsc->valid_buffer_range.start > rsc->valid_buffer_range.end)
 +      return;
 +
-+   if (etna_buffer_busy(ctx, rsc))
-+      etna_buffer_resource_realloc(ctx, rsc);
-+   else
-+      util_range_set_empty(&rsc->valid_buffer_range);
++   if (etna_buffer_busy(ctx, rsc)) {
++      if (etna_buffer_resource_realloc(ctx, rsc))
++         return;
++      /* (riscos-mesa) no other memory for it: what the program writes next,
++       * unsynchronized perhaps, has to wait for the GPU here */
++      if (etna_resource_status(ctx, prsc))
++         etna_flush(pctx, NULL, 0, true);
++      if (etna_bo_cpu_prep(rsc->bo, DRM_ETNA_PREP_READ | DRM_ETNA_PREP_WRITE))
++         return;
++      etna_bo_cpu_fini(rsc->bo);
++   }
++   util_range_set_empty(&rsc->valid_buffer_range);
 +}
 +
  static void *
  etna_buffer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
                  unsigned level, unsigned usage, const struct pipe_box *box,
-@@ -58,7 +113,7 @@
+@@ -58,7 +121,7 @@
     struct etna_context *ctx = etna_context(pctx);
     struct etna_transfer *trans;
  
@@ -2097,7 +2292,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
     if (!trans)
        return NULL;
  
-@@ -68,6 +123,14 @@
+@@ -68,6 +131,14 @@
                                box->x, box->x + box->width))
        usage |= PIPE_MAP_UNSYNCHRONIZED;
  
@@ -2112,7 +2307,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
     pipe_resource_reference(&trans->base.resource, prsc);
     trans->base.level = level;
     trans->base.usage = usage;
-@@ -105,7 +168,7 @@
+@@ -105,7 +176,7 @@
     return trans->mapped + box->x;
  
  free_trans:
@@ -2121,7 +2316,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
     return NULL;
  }
  
-@@ -125,7 +188,7 @@
+@@ -125,7 +196,7 @@
                       ptrans->box.x, ptrans->box.x + ptrans->box.width);
  
     pipe_resource_reference(&ptrans->resource, NULL);
@@ -2130,7 +2325,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
  }
  
  static void
-@@ -307,6 +370,15 @@
+@@ -307,6 +378,15 @@
  
     assert(level <= prsc->last_level);
  
@@ -2146,7 +2341,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
     /* Upgrade DISCARD_RANGE to WHOLE_RESOURCE if the whole resource is
      * being mapped. If we add buffer reallocation to avoid CPU/GPU sync this
      * check needs to be extended to coherent mappings and shared resources.
-@@ -376,6 +448,8 @@
+@@ -376,6 +456,8 @@
        templ.height0 = res_level->height;
        templ.nr_samples = 0;
        templ.bind = PIPE_BIND_RENDER_TARGET;
@@ -2155,7 +2350,7 @@ diff -ruN a/src/gallium/drivers/etnaviv/etnaviv_transfer.c b/src/gallium/drivers
  
        trans->rsc = etna_resource_alloc(pctx->screen, ETNA_LAYOUT_LINEAR,
                                         DRM_FORMAT_MOD_LINEAR, &templ);
-@@ -524,6 +598,7 @@
+@@ -524,6 +606,7 @@
  etna_transfer_init(struct pipe_context *pctx)
  {
     pctx->buffer_map = etna_buffer_map;
@@ -4275,14 +4470,14 @@ diff -ruN a/src/mesa/main/context.c b/src/mesa/main/context.c
 diff -ruN a/src/mesa/main/extensions_table.h b/src/mesa/main/extensions_table.h
 --- a/src/mesa/main/extensions_table.h
 +++ b/src/mesa/main/extensions_table.h
-@@ -309,6 +309,7 @@
+@@ -308,6 +308,7 @@
+ EXT(EXT_shader_pixel_local_storage          , EXT_shader_pixel_local_storage         ,  x ,  x ,  x ,  30, 2014)
  EXT(EXT_shader_realtime_clock               , EXT_shader_realtime_clock              , GLL, GLC,  x ,  31, 2018)
  EXT(EXT_shader_samples_identical            , EXT_shader_samples_identical           , GLL, GLC,  x ,  31, 2015)
- EXT(EXT_shadow_funcs                        , ARB_shadow                             , GLL,  x ,  x ,  x , 2002)
 +EXT(EXT_shader_texture_lod                  , EXT_shader_texture_lod                 ,  x ,  x ,  x , ES2, 2006)
+ EXT(EXT_shadow_funcs                        , ARB_shadow                             , GLL,  x ,  x ,  x , 2002)
  EXT(EXT_shadow_samplers                     , ARB_shadow                             ,  x ,  x ,  x , ES2, 2012)
  EXT(EXT_stencil_two_side                    , EXT_stencil_two_side                   , GLL,  x ,  x ,  x , 2001)
- EXT(EXT_stencil_wrap                        , dummy_true                             , GLL,  x ,  x ,  x , 2002)
 diff -ruN a/src/mesa/main/format_utils.c b/src/mesa/main/format_utils.c
 --- a/src/mesa/main/format_utils.c
 +++ b/src/mesa/main/format_utils.c
@@ -4646,6 +4841,21 @@ diff -ruN a/src/mesa/main/glthread.h b/src/mesa/main/glthread.h
  void _mesa_glthread_finish_before(struct gl_context *ctx, const char *func);
  bool _mesa_glthread_invalidate_zsbuf(struct gl_context *ctx);
  void _mesa_glthread_release_upload_buffer(struct gl_context *ctx, bool async_release);
+diff -ruN a/src/mesa/main/mtypes.h b/src/mesa/main/mtypes.h
+--- a/src/mesa/main/mtypes.h
++++ b/src/mesa/main/mtypes.h
+@@ -2421,6 +2421,11 @@
+ 
+    /** Fallback texture used when a bound texture is incomplete */
+    struct gl_texture_object *FallbackTex[NUM_TEXTURE_TARGETS][2]; /**< [color, depth] */
++#ifdef __riscos__
++   /* riscos-mesa: made while the GPU's memory was full, and when */
++   bool FallbackRefused[NUM_TEXTURE_TARGETS][2];
++   int64_t FallbackTried[NUM_TEXTURE_TARGETS][2];
++#endif
+ 
+    /**
+     * \name Thread safety and statechange notification for texture
 diff -ruN a/src/mesa/main/shaderapi.c b/src/mesa/main/shaderapi.c
 --- a/src/mesa/main/shaderapi.c
 +++ b/src/mesa/main/shaderapi.c
@@ -4671,7 +4881,7 @@ diff -ruN a/src/mesa/main/texobj.c b/src/mesa/main/texobj.c
  #include "api_exec_decl.h"
  
  #include "state_tracker/st_cb_texture.h"
-@@ -983,6 +986,21 @@
+@@ -983,6 +986,19 @@
  struct gl_texture_object *
  _mesa_get_fallback_texture(struct gl_context *ctx, gl_texture_index tex, bool is_depth)
  {
@@ -4680,27 +4890,25 @@ diff -ruN a/src/mesa/main/texobj.c b/src/mesa/main/texobj.c
 +    * its own, and nothing that uses it is drawn (v3d_bo_alloc, etna_bo_new).
 +    * It was kept so for as long as the program ran: it's made again, tried
 +    * once a second at most. (Whoever still has the old one keeps it) */
-+   static bool riscos_refused[NUM_TEXTURE_TARGETS][2];
-+   static int64_t riscos_tried[NUM_TEXTURE_TARGETS][2];
 +   unsigned riscos_refusals = p_atomic_read(&riscos_bo_refusals);
 +
-+   if (unlikely(riscos_refused[tex][is_depth]) &&
++   if (unlikely(ctx->Shared->FallbackRefused[tex][is_depth]) &&
 +       ctx->Shared->FallbackTex[tex][is_depth] &&
-+       os_time_get_nano() - riscos_tried[tex][is_depth] > 1000000000)
++       os_time_get_nano() - ctx->Shared->FallbackTried[tex][is_depth] > 1000000000)
 +      _mesa_reference_texobj(&ctx->Shared->FallbackTex[tex][is_depth], NULL);
 +#endif
 +
     if (!ctx->Shared->FallbackTex[tex][is_depth]) {
        /* create fallback texture now */
        const GLsizei width = 1, height = 1;
-@@ -1131,6 +1149,11 @@
+@@ -1131,6 +1147,11 @@
         * use the same fallback texture. */
        if (!ctx->st->can_null_texture || !is_depth)
           st_glFinish(ctx);
 +
 +#ifdef __riscos__
-+      riscos_refused[tex][is_depth] = p_atomic_read(&riscos_bo_refusals) != riscos_refusals;
-+      riscos_tried[tex][is_depth] = os_time_get_nano();
++      ctx->Shared->FallbackRefused[tex][is_depth] = p_atomic_read(&riscos_bo_refusals) != riscos_refusals;
++      ctx->Shared->FallbackTried[tex][is_depth] = os_time_get_nano();
 +#endif
     }
     return ctx->Shared->FallbackTex[tex][is_depth];

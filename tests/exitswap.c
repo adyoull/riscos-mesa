@@ -44,6 +44,8 @@ static void frame(float r)
     glEnd();
 }
 
+static int started, bad;
+
 static void at_exit(void)
 {
     int i;
@@ -51,10 +53,10 @@ static void at_exit(void)
         double t = hr_seconds();
         say("in atexit, swap %d...", i + 1);
         frame(1);
-        eglSwapBuffers(dpy, surf);
+        bad += !eglSwapBuffers(dpy, surf);
         say(" %.1f ms\n", 1000 * (hr_seconds() - t));
     }
-    say("done\n");
+    say(started && !bad ? "done\n" : "FAIL: %d swaps refused\n", bad);
 }
 
 int main(int argc, char **argv)
@@ -95,12 +97,13 @@ int main(int argc, char **argv)
     if (!eglChooseConfig(dpy, attrs, &cfg, 1, &n) || n < 1) { say("no config\n"); return 1; }
     c = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
     surf = eglCreateWindowSurface(dpy, cfg, i, NULL);
-    eglMakeCurrent(dpy, surf, surf, c);
+    if (!c || !surf || !eglMakeCurrent(dpy, surf, surf, c)) { say("no context\n"); return 1; }
+    started = 1;
     say("GL_RENDERER %s; V3DM$GLThread %s\n", (const char *) glGetString(GL_RENDERER),
         getenv("V3DM$GLThread") ? getenv("V3DM$GLThread") : "(unset)");
     for (i = 0; i < 10; i++) {
         frame(i / 10.0f);
-        eglSwapBuffers(dpy, surf);
+        bad += !eglSwapBuffers(dpy, surf);
         r.r[0] = 0;
         r.r[1] = (int) block;
         _kernel_swi(Wimp_Poll, &r, &r);

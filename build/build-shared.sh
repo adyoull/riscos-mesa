@@ -162,31 +162,20 @@ INC="-I$STAGE/include -I$STAGE/include/SDL2"
 # -rdynamic: a dynamic program, with UnixLib (and libstdc++, which Mesa
 # needs) still linked in and exported to the libraries; the stand-ins
 # directory as riscos-crossdev's RISCOS_MIXED_LDFLAGS has it
-MIXED="-rdynamic -Wl,-rpath-link=$STUBS -L$LIB"
+# (linked with PROGRAMS_TOOLCHAIN, build/env.sh: those whose threads go on
+# Multicore (MWC) cores need UnixLib 5.0.3.13 or later, riscos-crossdev 1.15)
+MIXED="-rdynamic -Wl,-rpath-link=$PROGRAMS_TOOLCHAIN/$HOST/lib/mixed-stubs -L$LIB"
+PCC=$PROGRAMS_TOOLCHAIN/bin/$HOST-gcc
 mixed() {   # mixed NAME SOURCES... -- LIBRARIES...
   local name=$1; shift
   local src=() libs=()
   while [ "$1" != -- ]; do src+=("$1"); shift; done; shift
   libs=("$@")
-  $CC $RO_CFLAGS $INC "${src[@]}" -o "$M/$name" $MIXED "${libs[@]}" -lm
-}
-# Programs whose threads go on Multicore (MWC) cores need UnixLib 5.0.3.13 or
-# later linked in (riscos-crossdev 1.15). MWC_TOOLCHAIN=<its directory>
-# links those with it, while everything else, the libraries above all, is
-# built with GCCSDK_ENV's (riscos-crossdev 1.14): built with a newer UnixLib
-# libMesaGPU would need names older mixed programs don't export (the imports
-# check above: __errno_location, qsort_r and secure_getenv with 5.0.3.16).
-mixed_mwc() {
-  if [ -n "${MWC_TOOLCHAIN:-}" ]; then
-    CC=$MWC_TOOLCHAIN/bin/$HOST-gcc \
-      MIXED="-rdynamic -Wl,-rpath-link=$MWC_TOOLCHAIN/$HOST/lib/mixed-stubs -L$LIB" mixed "$@"
-  else
-    mixed "$@"
-  fi
+  $PCC $RO_CFLAGS $INC "${src[@]}" -o "$M/$name" $MIXED "${libs[@]}" -lm
 }
 # !MesaLibs.GPUProbe's program (shared/gpuprobe.c): what the GPU RISC3D
 # has gives, for RISC3D's setup window, with no other program running
-$CC $RO_CFLAGS $INC "$R/shared/gpuprobe.c" -o "$OUT/gpuprobe" $MIXED -lEGL -lOSMesa -lMesaGPU -lm
+$PCC $RO_CFLAGS $INC "$R/shared/gpuprobe.c" -o "$OUT/gpuprobe" $MIXED -lEGL -lOSMesa -lMesaGPU -lm
 mkdir -p "$PACK/bin"
 $STRIP -o "$PACK/bin/gpuprobe,e1f" "$OUT/gpuprobe"
 mixed glbench   "$T/glbench.c" "$T/hrtime.c"                 -- -lOSMesa
@@ -213,21 +202,21 @@ mixed gpu-exitswap "$T/exitswap.c" "$T/hrtime.c"                -- -lEGL -lOSMes
 mixed gpu-cachetest "$T/cachetest.c" "$T/hrtime.c"              -- -lOSMesa -lMesaGPU
 # (regdraw: a game-like draw load with register and flag checks, beside
 # worker threads on Multicore (MWC) cores; for 0 A.D.'s ARMX6 crashes. Its
-# workers only go on MWC cores with MWC_TOOLCHAIN, above: without it they
+# workers only go on MWC cores with a PROGRAMS_TOOLCHAIN that new, above: without it they
 # stay on core 0, as it reports)
 # (workergl: GL drawn by a thread on an MWC worker core; as regdraw, only
-# on a worker with MWC_TOOLCHAIN)
-mixed_mwc gpu-workergl "$T/workergl.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
+# on a worker with a PROGRAMS_TOOLCHAIN that new)
+mixed gpu-workergl "$T/workergl.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
 # (glthread: Mesa's GL thread asked for by the program, the same)
-mixed_mwc gpu-glthread "$T/glthread.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
-mixed_mwc gpu-regdraw  "$T/regdraw.c" "$T/hrtime.c"                 -- -lEGL -lOSMesa -lMesaGPU
+mixed gpu-glthread "$T/glthread.c" "$T/hrtime.c"                -- -lEGL -lOSMesa -lMesaGPU
+mixed gpu-regdraw  "$T/regdraw.c" "$T/hrtime.c"                 -- -lEGL -lOSMesa -lMesaGPU
 # SDL: -ldl as well. The shared SDL holds all of SDL, SDL_LoadObject
 # included, which calls dlopen; a static SDL only brings it in for programs
 # that use it. (UnixLib's libdl.a: the program's own, as with UnixLib.)
 mixed sdlgltest "$T/sdlgltest.c" "$T/hrtime.c"               -- -lSDL2 -lEGL -lOSMesa -ldl
 mixed sdlfbtest "$T/sdlfbtest.c" "$T/hrtime.c"               -- -lSDL2 -lEGL -lOSMesa -ldl
-# (sdlthreads: SDL_RISCOS_THREADS_ON_CORES; on worker cores only with MWC_TOOLCHAIN)
-mixed_mwc sdlthreads "$T/sdlthreads.c"                       -- -lSDL2 -lEGL -lOSMesa -ldl
+# (sdlthreads: SDL_RISCOS_THREADS_ON_CORES; on worker cores only with a PROGRAMS_TOOLCHAIN that new)
+mixed sdlthreads "$T/sdlthreads.c"                       -- -lSDL2 -lEGL -lOSMesa -ldl
 mixed altest    "$T/altest.c"                                -- -lopenal -lSDL2 -lEGL -lOSMesa -ldl
 
 # Checks on the unstripped programs and on the package as it will be
@@ -235,9 +224,9 @@ mixed altest    "$T/altest.c"                                -- -lopenal -lSDL2 
 # is in the pack, and every name the libraries need is defined
 if [ -n "${RCD_DIR:-}" ]; then
   for p in "$M"/*; do
-    RISCOS_TOOLCHAIN=$GCCSDK_ENV "$RCD_DIR/checks/check-all.sh" "$p" > "$LOGS/check-$(basename "$p").log" 2>&1 ||
+    RISCOS_TOOLCHAIN=$PROGRAMS_TOOLCHAIN "$RCD_DIR/checks/check-all.sh" "$p" > "$LOGS/check-$(basename "$p").log" 2>&1 ||
       { echo "check-all.sh failed for $p:"; tail -20 "$LOGS/check-$(basename "$p").log"; exit 1; }
-    RISCOS_TOOLCHAIN=$GCCSDK_ENV "$RCD_DIR/checks/check-mixed-package.sh" "$p" "$PACK/lib" > "$LOGS/package-$(basename "$p").log" 2>&1 ||
+    RISCOS_TOOLCHAIN=$PROGRAMS_TOOLCHAIN "$RCD_DIR/checks/check-mixed-package.sh" "$p" "$PACK/lib" > "$LOGS/package-$(basename "$p").log" 2>&1 ||
       { echo "check-mixed-package.sh failed for $p:"; cat "$LOGS/package-$(basename "$p").log"; exit 1; }
   done
   echo "riscos-crossdev's checks: all passed"

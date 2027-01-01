@@ -44,6 +44,7 @@ static void read_screen(screen_info *s)
     s->height = vals[5] + 1;
     s->start = (void *) vals[6];
     s->line_length = vals[7];
+    s->table_sprite = NULL;
 }
 
 /* Colour order of the screen, or -1 if it isn't 32bpp. */
@@ -542,29 +543,50 @@ static void shown_area(const egl_surface *surf, const window_state *ws, const sc
    a true colour sprite needs a translation table there. Without one
    OS_SpriteOp 52 draws nothing, and gives no error. The table from the
    surface's sprite to the screen's mode and palette, for R7: 0 if none is
-   needed. Made for each plot, as either may have changed; ColourTrans keeps
-   the big part, and what it writes is three words. */
-#define TABLE_WORDS 16
+   needed (or, said once, if it can't be had). ColourTrans keeps the big part,
+   and what it writes is three words. */
 #ifndef ColourTrans_SelectTable
 #define ColourTrans_SelectTable 0x40740
 #endif
 
-static int translation_table(const egl_surface *surf, const screen_info *s, int *table)
+static const char *table_refused;       /* why there was no table */
+
+/* (after a redraw loop, not in it: text would land on the desktop) */
+static void say_table_refused(void)
 {
+    static int told;
+    if (!table_refused || told)
+        return;
+    told = 1;
+    fprintf(stderr, "EGL: no colour table for this screen mode, so nothing is drawn (%s)\n", table_refused);
+}
+
+static int translation_table(const egl_surface *surf, const screen_info *scr)
+{
+    screen_info *s = (screen_info *) scr;       /* (only the table is changed) */
+    _kernel_oserror *e;
     _kernel_swi_regs r;
     if (s->log2bpp > 3)
         return 0;
+    if (s->table_sprite == surf->sprite)
+        return (int) s->table;
     r.r[0] = (int) surf->area;
     r.r[1] = (int) surf->sprite;
     r.r[2] = -1;                                /* the current mode */
     r.r[3] = -1;                                /* and palette */
     r.r[4] = 0;                                 /* how big? */
     r.r[5] = 1;                                 /* R1 points to the sprite */
-    if (_kernel_swi(ColourTrans_SelectTable, &r, &r) != NULL ||
-        r.r[4] <= 0 || r.r[4] > TABLE_WORDS * (int) sizeof(int))
-        return 0;
-    r.r[4] = (int) table;
-    return _kernel_swi(ColourTrans_SelectTable, &r, &r) != NULL ? 0 : (int) table;
+    e = _kernel_swi(ColourTrans_SelectTable, &r, &r);
+    if (!e && r.r[4] > 0 && r.r[4] <= (int) sizeof s->table) {
+        r.r[4] = (int) s->table;
+        e = _kernel_swi(ColourTrans_SelectTable, &r, &r);
+        if (!e) {
+            s->table_sprite = surf->sprite;
+            return (int) s->table;
+        }
+    }
+    table_refused = e ? e->errmess : "too big";
+    return 0;
 }
 
 /* Plot a window surface's sprite for one rectangle of a Wimp redraw or
@@ -572,7 +594,6 @@ static int translation_table(const egl_surface *surf, const screen_info *s, int 
 static void plot_rectangle(const egl_surface *surf, const int *block, const screen_info *s,
                            const os_rect *clip)
 {
-    int table[TABLE_WORDS];
     _kernel_swi_regs r;
     int x, top;
     os_rect vis;
@@ -643,7 +664,7 @@ static void plot_rectangle(const egl_surface *surf, const int *block, const scre
         static const int one[4] = { 1, 1, 1, 1 };
         r.r[0] = SPRITEOP_PUT_SCALED;
         r.r[6] = (int) one;
-        r.r[7] = translation_table(surf, s, table);
+        r.r[7] = translation_table(surf, s);
     }
     _kernel_swi(OS_SpriteOp, &r, &r);
     if (surf->sprite_h > surf->h)
@@ -772,6 +793,7 @@ static void plot_loop(egl_display *d, int handle, egl_surface *only, int *block,
     }
     if (!r3dw_pres_hold)
         r3dw_present_collected(d);      /* before the Wimp can draw anything else there */
+    say_table_refused();
 }
 
 /* ---- damage: what a frame changed ---- */
@@ -960,7 +982,7 @@ static void dmx_plot(const egl_surface *surf, const screen_info *s,
                      os_rect clip)
 {
     _kernel_swi_regs r;
-    int factors[4], table[TABLE_WORDS], sw, sh, sxe, sye;
+    int factors[4], sw, sh, sxe, sye;
     long long top, y;
     os_rect e;
 
@@ -998,7 +1020,7 @@ static void dmx_plot(const egl_surface *surf, const screen_info *s,
     r.r[4] = (int) y;
     r.r[5] = 0;
     r.r[6] = (int) factors;
-    r.r[7] = translation_table(surf, s, table);
+    r.r[7] = translation_table(surf, s);
     _kernel_swi(OS_SpriteOp, &r, &r);
 }
 
@@ -1106,6 +1128,7 @@ static void present_fullscreen(egl_surface *surf, const screen_info *s, os_rect 
         plot_rectangle(surf, NULL, s, &c);
     }
     set_graphics_window(&all);
+    say_table_refused();
 }
 
 /* Present a window surface: through its hardware overlay if it has one

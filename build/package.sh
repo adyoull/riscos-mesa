@@ -141,7 +141,7 @@ rm -f "$HERE/dist/riscos-mesa-devkit-$V.tgz"
 ( cd "$TMP" && tar czf "$HERE/dist/riscos-mesa-devkit-$V.tgz" "riscos-mesa-devkit-$V" )
 # The examples, built from the packaged devkit exactly as a user would
 # (make zip): -> dist/riscos-mesa-examples-VERSION.zip
-make -s -C "$K/examples" GCCSDK_ENV="$GCCSDK_ENV" zip
+make -s -C "$K/examples" GCCSDK_ENV="$PROGRAMS_TOOLCHAIN" zip
 cp "$K/examples/build/examples.zip" "$HERE/dist/riscos-mesa-examples-$V.zip"
 rm -rf "$TMP"
 ls -la "$HERE/dist"

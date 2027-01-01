@@ -48,8 +48,12 @@ static double now(void)
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-static void memory(const char *what, int later)
+/* kb: what the textures need; later, no more than half as much again may be
+   in use than before them (EtnaRender's "in use (KB)") */
+static long baseline = -1;
+static void memory(const char *what, int later, double kb)
 {
+
     char line[512];
     FILE *f;
     glFinish();
@@ -70,7 +74,21 @@ static void memory(const char *what, int later)
         return;
     while (fgets(line, sizeof line, f))
         if (strstr(line, "in use (") || strstr(line, "  refused:"))
+        {
+            const char *v = strstr(line, "in use (KB):");
             out("   %s", line);
+            if (v) {
+                long use = atol(v + 12);
+                if (baseline < 0)
+                    baseline = use;
+                else if (later) {
+                    int bad = use - baseline > kb * 1.5;
+                    checks++;
+                    failures += bad;
+                    out("%s  %ld KB for %.0f KB of pictures\n", bad ? "FAIL" : "ok  ", use - baseline, kb);
+                }
+            }
+        }
     fclose(f);
     remove("mipmem_tmp");
 }
@@ -199,7 +217,13 @@ int main(int argc, char **argv)
     }
     out("%s\n", (const char *) glGetString(GL_RENDERER));
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-    memory("nothing made", 0);
+    glClear(GL_COLOR_BUFFER_BIT);       /* (the frame's own buffers are made) */
+    memory("nothing made", 0, 0);
+    if (command && baseline < 0) {
+        checks++;
+        failures++;
+        out("FAIL  \"%s\" gave no \"in use (KB):\"\n", command);
+    }
     for (m = NONE; m <= GEN; m++) {
         double mb = n * 4.0 * (m == NONE ? 1 : 4 / 3.0);
         double t0;
@@ -210,8 +234,8 @@ int main(int argc, char **argv)
         glFinish();
         t0 = now() - t0;
         snprintf(what, sizeof what, "%d of 1024x1024, %s: %.0f MB", n, names[m], mb);
-        memory(what, 0);
-        memory(what, 1);
+        memory(what, 0, mb * 1024);
+        memory(what, 1, mb * 1024);
         out("   %.1f ms each to make and draw\n", t0 * 1000 / n);
         glBindTexture(GL_TEXTURE_2D, t[n - 1]);
         if (m != NONE)
@@ -265,6 +289,29 @@ int main(int argc, char **argv)
         glDeleteTextures(1, t);
     }
     glDeleteTextures(1, t + 1);
+
+    /* drawn into level 1, more than once, then the levels made: they're made
+       from level 0, and level 1 is not what was drawn there */
+    for (f = 0; f < 4; f++) {
+        t[0] = make(GEN, 1, 256, 256, GL_RGBA8);
+        glBindFramebuffer(GL_FRAMEBUFFER, fb);
+        for (i = 1; i <= (f & 2 ? 3 : 1); i++) {
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t[0], i);
+            glViewport(0, 0, 256 >> i, 256 >> i);
+            for (m = 0; m < 3 - (f & 1) * 2; m++) {
+                glClearColor(0.5f, 0.25f, 0.5f, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glBegin(GL_TRIANGLES);
+                glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(0, 1);
+                glEnd();
+            }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, t[0]);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        levels("level 1 drawn into before", GL_TEXTURE_2D, 0, 1, 256, 256, 8);
+        glDeleteTextures(1, t);
+    }
     before = (int) glGetError();
     checks++;
     if (before) {

@@ -3,6 +3,7 @@
 # or from the command line: needs WimpSlot ~16M for 640x480).
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
+CC=$PROGRAMS_TOOLCHAIN/bin/$CC   # (programs: see env.sh)
 T=$(cd "$(dirname "$0")/../tests" && pwd)
 mkdir -p "$STAGE/tests"
 GL="-I$STAGE/include -L$STAGE/lib"

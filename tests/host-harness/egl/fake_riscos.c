@@ -23,6 +23,7 @@ fake_screen_t fake_screen;
 fake_window_t fake_windows[FAKE_MAX_WINDOWS];
 int fake_vsyncs, fake_update_calls, fake_redraw_calls, fake_plots;
 int fake_plots_16;
+int fake_no_table;                         /* ColourTrans_SelectTable fails */
 int fake_blank_plots;                      /* plots of 5:6:5 sprites */
 long long fake_time_us = -1;
 int fake_vsync_us = 16667;
@@ -209,9 +210,11 @@ static _kernel_oserror *sprite_op(_kernel_swi_regs *r)
             return error("plot: a 32bpp sprite copied pixel for pixel into a 16bpp screen");
         }
         swap = ((flags ^ fake_screen.flags) & 0x4000) != 0;
-        /* the sprite's own pixel size: a mode word's dpi, else the screen's */
+        /* a plain plot is at the sprite's own pixel size: a mode word's dpi,
+           else the screen's. PutSpriteScaled counts pixels: its dpi makes no
+           difference (an i.MX6, RISC OS 5, 1 Jan 2027) */
         sxe = fake_screen.xeig; sye = fake_screen.yeig;
-        if ((spr[10] & 1) && ((unsigned) spr[10] >> 27) != 0) {
+        if (reason == 34 && (spr[10] & 1) && ((unsigned) spr[10] >> 27) != 0) {
             int xdpi = (spr[10] >> 1) & 0x1FFF, ydpi = (spr[10] >> 14) & 0x1FFF;
             sxe = xdpi >= 180 ? 0 : xdpi >= 90 ? 1 : 2;
             sye = ydpi >= 180 ? 0 : ydpi >= 90 ? 1 : 2;
@@ -370,6 +373,7 @@ static _kernel_oserror *swi(int no, _kernel_swi_regs *in, _kernel_swi_regs *out)
         e = sprite_op(&r);
         break;
     case ColourTrans_SelectTable:                   /* a deep sprite's: three words */
+        if (fake_no_table) { e = error("no colour table"); break; }
         if (r.r[0] < 256 || r.r[5] != 1 || r.r[2] != -1 || r.r[3] != -1) {
             e = error("ColourTrans_SelectTable: only from a sprite, by pointer, to the current mode");
         } else if (r.r[4] == 0) {

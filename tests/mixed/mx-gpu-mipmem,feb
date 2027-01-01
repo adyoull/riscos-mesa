@@ -15,4 +15,7 @@ Set gpu-mipmem$LD$Env "LD_LIBRARY_PATH=/MesaLibs:"
 Dir <MesaMixed$Dir>
 | ELF programs need the slot set before they start: the loader maps them into it
 WimpSlot -min 32000K -max 32000K
-Run gpu-mipmem -o mipmem
+| (on an i.MX6, the GPU memory the textures take is checked too)
+Unset MesaMixed$Mem
+RMEnsure EtnaRender 0 Set MesaMixed$Mem none
+If "<MesaMixed$Mem>" = "" Then Run gpu-mipmem -c EtnaRender -o mipmem Else Run gpu-mipmem -o mipmem
