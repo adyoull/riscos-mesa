@@ -4,7 +4,9 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
-## 20.3.5-40 (in development)
+## 20.3.5-40: 256-colour screens, and the i.MX6's textures
+
+Checked on an ARMX6 and a Pi 4; not run on a Pi 3 (VC4Render), an RK3399 or RISC OS on Linux.
 
 - **Screens of 256 colours or fewer: programs draw there again.** A 32-bit picture plotted with no colour translation table draws nothing in such a mode, and gives no error, so a window stayed empty. SDL's software framebuffer, in a window and full screen, was found and fixed by Rad Restoration (pull request #11); OpenGL windows (EGL) had the same fault and are fixed the same way. The table is made once an update, not once a rectangle: 0.24 ms a frame, from 0.84, in `sdlfbtest` on an ARMX6. In a 180 dpi mode (EX0 EY0) SDL's window is the right size, not a quarter of it. A plot that fails is logged once, and `SDL_UpdateWindowSurface` says so. Checked on an ARMX6 in 256, 16 and 65 thousand colours; 16 million is as it was.
 - **The i.MX6: many copies of a shape in one call** (`GL_EXT_instanced_arrays`, and `GL_ARB_instanced_arrays`; asked for by a web browser port). The GC2000 can't do it itself, so the driver makes a draw for each copy: 2.0 microseconds each on an ARMX6, against 5.4 for a program that sets two uniforms and draws, and the program calls OpenGL once. There's no `gl_InstanceID`. New test program `gpu-instancing`.
