@@ -4,6 +4,11 @@ Releases are numbered after the Mesa version they contain; `-N` is the Nth
 riscos-mesa build of it. Each release's full notes are on the GitHub
 [Releases](../../releases) page.
 
+## 20.3.5-41 (in development)
+
+- **The Raspberry Pi 2 and 3 (VC4Render): textures are read back and copied many times faster (reported by a user).** `glReadPixels` from a framebuffer object took its pixels one by one from memory the processor doesn't cache, and a copy that wasn't of whole 64-pixel tiles (`glCopyTexSubImage2D`, `glBlitFramebuffer`) was made the same way, by the processor. The GPU now copies the tiles to cached memory for the processor to read, and draws those copies itself. On a Pi 3 B, 659x369 pixels of a 1024x773 texture are read in 2.7 ms, from 49, and copied in 2.1, from 68; all of it is read in 7.7, from 159. Needs VC4Render 0.04 or later. `*Set V3DM$Uncached 1` gives the old way, to compare. New test program `gpu-readback`: every pixel, in four formats. Not run on a Pi 2.
+- **Drawing while a program exits no longer stops it on a Raspberry Pi 2 or 3.** A function given to `atexit` before OpenGL started, which draws or swaps, ran after the library had closed the GPU, whose memory was gone: an abort on data transfer. The library now closes it last, after all the program's own functions. (`gpu-exitswap` hadn't been run on a Pi 3.)
+
 ## 20.3.5-40: 256-colour screens, and the i.MX6's textures
 
 Checked on an ARMX6 and a Pi 4; not run on a Pi 3 (VC4Render), an RK3399 or RISC OS on Linux.

@@ -193,6 +193,7 @@ mixed gpu-image    "$T/gpuimage.c"                              -- -lEGL -lOSMes
 mixed gpu-yuvpresent "$T/yuvpresent.c" "$T/hrtime.c"           -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-redraw   "$T/redrawtest.c" "$T/hrtime.c"              -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-fbocheck "$T/fbocheck.c"                             -- -lEGL -lOSMesa -lMesaGPU
+mixed gpu-readback "$T/readback.c"                             -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-oomtest  "$T/oomtest.c"                              -- -lEGL -lOSMesa -lMesaGPU
 mixed gpu-pancache "$T/pancache.c"                             -- -lOSMesa -lMesaGPU
 mixed gpu-mipmem   "$T/mipmem.c"                               -- -lOSMesa -lMesaGPU

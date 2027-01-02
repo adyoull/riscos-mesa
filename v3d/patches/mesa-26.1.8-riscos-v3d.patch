@@ -3995,6 +3995,78 @@ diff -ruN a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tf
          struct drm_v3d_submit_tfu tfu = {
                  .ios = (height << 16) | width,
                  .bo_handles = {
+diff -ruN a/src/gallium/drivers/vc4/vc4_blit.c b/src/gallium/drivers/vc4/vc4_blit.c
+--- a/src/gallium/drivers/vc4/vc4_blit.c
++++ b/src/gallium/drivers/vc4/vc4_blit.c
+@@ -534,6 +534,53 @@
+         info->mask &= ~PIPE_MASK_ZS;
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: whether vc4_blit's copy can be a textured square: colours
++ * the GPU draws, from level 0 of a tiled texture (it samples no other
++ * without a copy first) to another. Small ones aren't worth a job. */
++static bool
++vc4_copy_by_drawing(struct pipe_context *pctx, struct pipe_blit_info *info)
++{
++        struct vc4_context *vc4 = vc4_context(pctx);
++        struct pipe_resource *src = info->src.resource, *dst = info->dst.resource;
++
++        if (info->mask != PIPE_MASK_RGBA || vc4->screen->no_cpu_cached ||
++            vc4->blitter->running || src == dst ||
++            src->target != PIPE_TEXTURE_2D || dst->target != PIPE_TEXTURE_2D ||
++            src->nr_samples > 1 || dst->nr_samples > 1 ||
++            src->format != dst->format || info->src.format != info->dst.format ||
++            info->src.format != src->format ||
++            info->scissor_enable || info->swizzle_enable || info->alpha_blend ||
++            info->src.level != 0 || !vc4_resource(src)->tiled ||
++            info->src.box.width != info->dst.box.width ||
++            info->src.box.height != info->dst.box.height ||
++            info->src.box.width <= 0 || info->src.box.height <= 0 ||
++            info->src.box.depth != 1 || info->dst.box.depth != 1 ||
++            info->src.box.width * info->src.box.height < 2048 ||
++            !vc4_rt_format_supported(src->format))
++                return false;
++
++        /* the same bits: no sRGB conversion either way */
++        info->src.format = info->dst.format = util_format_linear(src->format);
++        info->filter = PIPE_TEX_FILTER_NEAREST;
++        if (!util_blitter_is_blit_supported(vc4->blitter, info)) {
++                info->src.format = info->dst.format = src->format;
++                return false;
++        }
++        return true;
++}
++
++/* riscos-mesa: whole tiles copied by the tile buffer, or false: nothing done */
++bool
++vc4_blit_tiles(struct pipe_context *pctx, const struct pipe_blit_info *blit_info)
++{
++        struct pipe_blit_info info = *blit_info;
++
++        vc4_tile_blit(pctx, &info);
++        return info.mask == 0;
++}
++#endif
++
+ /* Optimal hardware path for blitting pixels.
+  * Scaling, format conversion, up- and downsampling (resolve) are allowed.
+  */
+@@ -548,6 +595,14 @@
+ 
+         vc4_tile_blit(pctx, &info);
+ 
++#ifdef __riscos__
++        /* riscos-mesa: a copy of the same size and format that isn't of
++         * whole tiles is drawn by the GPU. util_try_blit_via_copy_region
++         * has the CPU do it, from and to memory it doesn't cache. */
++        if (vc4_copy_by_drawing(pctx, &info))
++                vc4_render_blit(pctx, &info);
++#endif
++
+         if (info.mask &&
+             util_try_blit_via_copy_region(pctx, &info, false))
+                 return;
 diff -ruN a/src/gallium/drivers/vc4/vc4_bufmgr.c b/src/gallium/drivers/vc4/vc4_bufmgr.c
 --- a/src/gallium/drivers/vc4/vc4_bufmgr.c
 +++ b/src/gallium/drivers/vc4/vc4_bufmgr.c
@@ -4020,7 +4092,105 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_bufmgr.c b/src/gallium/drivers/vc4/vc4_b
                          VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
                  }
          }
-@@ -415,6 +422,18 @@
+@@ -178,7 +185,8 @@
+ }
+ 
+ static struct vc4_bo *
+-vc4_bo_from_cache(struct vc4_screen *screen, uint32_t size, const char *name)
++vc4_bo_from_cache(struct vc4_screen *screen, uint32_t size, const char *name,
++                  bool cpu_cached)
+ {
+         struct vc4_bo_cache *cache = &screen->bo_cache;
+         uint32_t page_index = size / 4096 - 1;
+@@ -190,6 +198,10 @@
+         mtx_lock(&cache->lock);
+ 	LIST_FOR_EACH_ENTRY_SAFE(iter, tmp, &cache->size_list[page_index],
+ 				 size_list) {
++#ifdef __riscos__
++                if (iter->cpu_cached != cpu_cached)
++                        continue;
++#endif
+                 /* Check that the BO has gone idle.  If not, then none of the
+                  * other BOs (pushed to the list after later rendering) are
+                  * likely to be idle, either.
+@@ -218,8 +230,8 @@
+         return bo;
+ }
+ 
+-struct vc4_bo *
+-vc4_bo_alloc(struct vc4_screen *screen, uint32_t size, const char *name)
++static struct vc4_bo *
++bo_alloc(struct vc4_screen *screen, uint32_t size, const char *name, bool cpu_cached)
+ {
+         bool cleared_and_retried = false;
+         struct drm_vc4_create_bo create;
+@@ -228,7 +240,7 @@
+ 
+         size = align(size, 4096);
+ 
+-        bo = vc4_bo_from_cache(screen, size, name);
++        bo = vc4_bo_from_cache(screen, size, name, cpu_cached);
+         if (bo) {
+                 if (dump_stats) {
+                         mesa_logd("Allocated %s %dkb from cache:",
+@@ -247,15 +259,29 @@
+         bo->size = size;
+         bo->name = name;
+         bo->private = true;
++#ifdef __riscos__
++        bo->cpu_cached = cpu_cached;
++#endif
+ 
+  retry:
+         memset(&create, 0, sizeof(create));
+         create.size = size;
++#ifdef __riscos__
++        if (cpu_cached)
++                create.flags = DRM_RISCOS_BO_CPU_CACHED;
++#endif
+ 
+         ret = vc4_ioctl(screen->fd, DRM_IOCTL_VC4_CREATE_BO, &create);
+         bo->handle = create.handle;
+ 
+         if (ret != 0) {
++#ifdef __riscos__
++                if (cpu_cached && errno == EINVAL) {
++                        screen->no_cpu_cached = true;   /* before VC4Render 0.04 */
++                        free(bo);
++                        return NULL;
++                }
++#endif
+                 if (!list_is_empty(&screen->bo_cache.time_list) &&
+                     !cleared_and_retried) {
+                         cleared_and_retried = true;
+@@ -279,6 +305,26 @@
+         return bo;
+ }
+ 
++struct vc4_bo *
++vc4_bo_alloc(struct vc4_screen *screen, uint32_t size, const char *name)
++{
++        return bo_alloc(screen, size, name, false);
++}
++
++#ifdef __riscos__
++struct vc4_bo *
++vc4_bo_alloc_cpu_cached(struct vc4_screen *screen, uint32_t size, const char *name)
++{
++        struct vc4_bo *bo = NULL;
++
++        if (!screen->no_cpu_cached)
++                bo = bo_alloc(screen, size, name, true);
++        if (!bo)
++                bo = bo_alloc(screen, size, name, false);
++        return bo;
++}
++#endif
++
+ void
+ vc4_bo_last_unreference(struct vc4_bo *bo)
+ {
+@@ -415,6 +461,18 @@
          return bo;
  }
  
@@ -4039,7 +4209,7 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_bufmgr.c b/src/gallium/drivers/vc4/vc4_b
  struct vc4_bo *
  vc4_bo_open_name(struct vc4_screen *screen, uint32_t name)
  {
-@@ -643,8 +662,15 @@
+@@ -643,8 +701,15 @@
                  abort();
          }
  
@@ -4058,11 +4228,30 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_bufmgr.c b/src/gallium/drivers/vc4/vc4_b
 diff -ruN a/src/gallium/drivers/vc4/vc4_bufmgr.h b/src/gallium/drivers/vc4/vc4_bufmgr.h
 --- a/src/gallium/drivers/vc4/vc4_bufmgr.h
 +++ b/src/gallium/drivers/vc4/vc4_bufmgr.h
-@@ -68,6 +68,10 @@
+@@ -58,6 +58,13 @@
+          * it's safe to reuse it in the BO cache).
+          */
+         bool private;
++
++#ifdef __riscos__
++        /** riscos-mesa: mapped through the CPU's cache
++         * (vc4_bo_alloc_cpu_cached) */
++        bool cpu_cached;
++#endif
++
+ };
+ 
+ struct vc4_bo *vc4_bo_alloc(struct vc4_screen *screen, uint32_t size,
+@@ -68,6 +75,15 @@
  void vc4_bo_last_unreference_locked_timed(struct vc4_bo *bo, time_t time);
  struct vc4_bo *vc4_bo_open_name(struct vc4_screen *screen, uint32_t name);
  struct vc4_bo *vc4_bo_open_dmabuf(struct vc4_screen *screen, int fd);
 +#ifdef __riscos__
++/* riscos-mesa: a BO the CPU maps through its cache (VC4Render cleans and
++ * invalidates it round the jobs that use it); an ordinary one on a module
++ * without them (before VC4Render 0.04) */
++struct vc4_bo *vc4_bo_alloc_cpu_cached(struct vc4_screen *screen, uint32_t size,
++                                       const char *name);
 +struct vc4_bo *vc4_bo_open_riscos_handle(struct vc4_screen *screen, uint32_t handle,
 +                                         uint32_t size);
 +#endif
@@ -4087,6 +4276,43 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_context.c b/src/gallium/drivers/vc4/vc4_
  void
  vc4_flush(struct pipe_context *pctx)
  {
+@@ -108,6 +116,10 @@
+ 
+         vc4_flush(pctx);
+ 
++#ifdef __riscos__
++        pipe_resource_reference(&vc4->read_back, NULL);
++#endif
++
+         if (vc4->blitter)
+                 util_blitter_destroy(vc4->blitter);
+ 
+diff -ruN a/src/gallium/drivers/vc4/vc4_context.h b/src/gallium/drivers/vc4/vc4_context.h
+--- a/src/gallium/drivers/vc4/vc4_context.h
++++ b/src/gallium/drivers/vc4/vc4_context.h
+@@ -334,6 +334,12 @@
+         struct slab_child_pool transfer_pool;
+         struct blitter_context *blitter;
+ 
++#ifdef __riscos__
++        /** riscos-mesa: what textures are read back through
++         * (vc4_read_back_resource), kept for the next read */
++        struct pipe_resource *read_back;
++#endif
++
+         /** bitfield of VC4_DIRTY_* */
+         uint32_t dirty;
+ 
+@@ -518,6 +524,9 @@
+ uint8_t vc4_get_tex_format(enum pipe_format f);
+ const uint8_t *vc4_get_format_swizzle(enum pipe_format f);
+ void vc4_init_query_functions(struct vc4_context *vc4);
++#ifdef __riscos__
++bool vc4_blit_tiles(struct pipe_context *pctx, const struct pipe_blit_info *blit_info);
++#endif
+ void vc4_blit(struct pipe_context *pctx, const struct pipe_blit_info *blit_info);
+ void vc4_blitter_save(struct vc4_context *vc4, enum vc4_blitter_op op);
+ #endif /* VC4_CONTEXT_H */
 diff -ruN a/src/gallium/drivers/vc4/vc4_fence.c b/src/gallium/drivers/vc4/vc4_fence.c
 --- a/src/gallium/drivers/vc4/vc4_fence.c
 +++ b/src/gallium/drivers/vc4/vc4_fence.c
@@ -4126,7 +4352,177 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_job.c b/src/gallium/drivers/vc4/vc4_job.
 diff -ruN a/src/gallium/drivers/vc4/vc4_resource.c b/src/gallium/drivers/vc4/vc4_resource.c
 --- a/src/gallium/drivers/vc4/vc4_resource.c
 +++ b/src/gallium/drivers/vc4/vc4_resource.c
-@@ -677,6 +677,17 @@
+@@ -29,6 +29,7 @@
+ #include "util/u_inlines.h"
+ #include "util/u_resource.h"
+ #include "util/u_surface.h"
++#include "util/u_blitter.h"
+ #include "util/u_transfer_helper.h"
+ #include "util/u_upload_mgr.h"
+ #include "util/u_drm.h"
+@@ -57,6 +58,14 @@
+                           rsc->cube_map_stride * (prsc->array_size - 1));
+         }
+ 
++#ifdef __riscos__
++        if (rsc->cpu_cached)
++                bo = vc4_bo_alloc_cpu_cached(vc4_screen(pscreen),
++                                             rsc->slices[0].offset +
++                                             rsc->slices[0].size,
++                                             "read back");
++        else
++#endif
+         bo = vc4_bo_alloc(vc4_screen(pscreen),
+                           rsc->slices[0].offset +
+                           rsc->slices[0].size +
+@@ -78,6 +87,10 @@
+         struct vc4_context *vc4 = vc4_context(pctx);
+         struct vc4_transfer *trans = vc4_transfer(ptrans);
+ 
++#ifdef __riscos__
++        pipe_resource_reference(&trans->read_back, NULL);
++#endif
++
+         if (trans->map) {
+                 struct vc4_resource *rsc = vc4_resource(ptrans->resource);
+                 struct vc4_resource_slice *slice = &rsc->slices[ptrans->level];
+@@ -146,6 +159,83 @@
+         }
+ }
+ 
++#ifdef __riscos__
++/* riscos-mesa: a texture's pixels are read by the CPU, untiled from memory
++ * it doesn't cache. For more than a few of them the GPU copies the tiles
++ * they are in to a picture in rows in cached memory, and that is read
++ * instead. The copy is the tile buffer's own (no shader, the same bits).
++ * Returns the copy, at the same place as in the texture, or NULL: read as
++ * before. */
++#define READ_BACK_MIN_BYTES (8 * 1024)
++
++static struct pipe_resource *
++vc4_read_back_resource(struct pipe_context *pctx, struct pipe_resource *prsc,
++                       unsigned level, unsigned usage,
++                       const struct pipe_box *box)
++{
++        struct vc4_context *vc4 = vc4_context(pctx);
++        struct vc4_resource *rsc = vc4_resource(prsc);
++        struct pipe_resource *copy = vc4->read_back;
++
++        if (!rsc->tiled || level != 0 ||
++            (usage & (PIPE_MAP_READ | PIPE_MAP_WRITE | PIPE_MAP_DIRECTLY |
++                      PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_PERSISTENT |
++                      PIPE_MAP_DONTBLOCK)) != PIPE_MAP_READ ||
++            (prsc->target != PIPE_TEXTURE_2D && prsc->target != PIPE_TEXTURE_RECT) ||
++            prsc->nr_samples > 1 || box->depth != 1 || box->z != 0 ||
++            box->width <= 0 || box->height <= 0 ||
++            (unsigned) box->width * box->height * rsc->cpp < READ_BACK_MIN_BYTES ||
++            prsc->width0 > 2048 || prsc->height0 > 2048 ||
++            vc4->screen->no_cpu_cached || (vc4->blitter && vc4->blitter->running) ||
++            util_format_is_compressed(prsc->format) ||
++            util_format_is_depth_or_stencil(prsc->format) ||
++            !vc4_rt_format_supported(prsc->format))
++                return NULL;
++
++        /* (one still mapped isn't drawn into again) */
++        if (!copy || copy->format != prsc->format ||
++            copy->width0 != prsc->width0 || copy->height0 != prsc->height0 ||
++            p_atomic_read(&copy->reference.count) != 1) {
++                struct pipe_resource t;
++                memset(&t, 0, sizeof(t));
++                t.target = PIPE_TEXTURE_2D;
++                t.format = prsc->format;
++                t.width0 = prsc->width0;
++                t.height0 = prsc->height0;
++                t.depth0 = t.array_size = 1;
++                t.usage = PIPE_USAGE_STAGING;
++                t.bind = PIPE_BIND_RENDER_TARGET;
++                copy = vc4_resource_create(pctx->screen, &t);
++                pipe_resource_reference(&vc4->read_back, NULL);
++                vc4->read_back = copy;
++                if (!copy)
++                        return NULL;
++                if (!vc4_resource(copy)->bo->cpu_cached) {
++                        /* (no cached memory: nothing gained) */
++                        pipe_resource_reference(&vc4->read_back, NULL);
++                        return NULL;
++                }
++        }
++
++        struct pipe_blit_info blit;
++        memset(&blit, 0, sizeof(blit));
++        blit.src.resource = prsc;
++        blit.dst.resource = copy;
++        blit.src.format = blit.dst.format = prsc->format;
++        blit.mask = PIPE_MASK_RGBA;
++        blit.filter = PIPE_TEX_FILTER_NEAREST;
++        blit.src.box.x = box->x & ~63;
++        blit.src.box.y = box->y & ~63;
++        blit.src.box.width = MIN2(align(box->x + box->width, 64), prsc->width0) - blit.src.box.x;
++        blit.src.box.height = MIN2(align(box->y + box->height, 64), prsc->height0) - blit.src.box.y;
++        blit.src.box.depth = 1;
++        blit.dst.box = blit.src.box;
++        if (!vc4_blit_tiles(pctx, &blit))
++                return NULL;
++        return copy;
++}
++#endif
++
+ static void *
+ vc4_resource_transfer_map(struct pipe_context *pctx,
+                           struct pipe_resource *prsc,
+@@ -181,6 +271,30 @@
+         if (!trans)
+                 return NULL;
+ 
++#ifdef __riscos__
++        pipe_resource_reference(&trans->read_back,
++                                vc4_read_back_resource(pctx, prsc, level, usage, box));
++        if (trans->read_back) {
++                struct vc4_resource *copy = vc4_resource(trans->read_back);
++
++                vc4_flush_jobs_writing_resource(vc4, trans->read_back);
++                buf = vc4_bo_map(copy->bo);     /* (waits for the copy) */
++                if (buf) {
++                        ptrans = &trans->base;
++                        pipe_resource_reference(&ptrans->resource, prsc);
++                        ptrans->level = level;
++                        ptrans->usage = usage;
++                        ptrans->box = *box;
++                        ptrans->stride = copy->slices[0].stride;
++                        ptrans->layer_stride = ptrans->stride;
++                        *pptrans = ptrans;
++                        return buf + copy->slices[0].offset +
++                               box->y * ptrans->stride + box->x * rsc->cpp;
++                }
++                pipe_resource_reference(&trans->read_back, NULL);
++        }
++#endif
++
+         /* XXX: Handle DONTBLOCK, DISCARD_RANGE, PERSISTENT, COHERENT. */
+ 
+         ptrans = &trans->base;
+@@ -585,6 +699,20 @@
+                            PIPE_BIND_SCANOUT)) && !screen->has_tiling_ioctl)
+                 should_tile = false;
+ 
++#ifdef __riscos__
++        /* riscos-mesa: a picture made for the CPU to read (glReadPixels'
++         * staging copy, vc4_read_back_resource's): in rows, and through the
++         * CPU's cache. Uncached memory reads at 26 MB/s on a Pi 3, cached
++         * at 1130. Staging textures the GPU samples stay in tiles. */
++        if (tmpl->usage == PIPE_USAGE_STAGING &&
++            tmpl->bind == PIPE_BIND_RENDER_TARGET &&
++            tmpl->target == PIPE_TEXTURE_2D && tmpl->last_level == 0 &&
++            tmpl->nr_samples <= 1 && !screen->no_cpu_cached) {
++                should_tile = false;
++                rsc->cpu_cached = true;
++        }
++#endif
++
+         /* No user-specified modifier; determine our own. */
+         if (count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID) {
+                 rsc->tiled = should_tile;
+@@ -677,6 +805,17 @@
          case WINSYS_HANDLE_TYPE_FD:
                  rsc->bo = vc4_bo_open_dmabuf(screen, whandle->handle);
                  break;
@@ -4144,6 +4540,29 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_resource.c b/src/gallium/drivers/vc4/vc4
          default:
                  mesa_logw("Attempt to import unsupported handle type %d",
                            whandle->type);
+diff -ruN a/src/gallium/drivers/vc4/vc4_resource.h b/src/gallium/drivers/vc4/vc4_resource.h
+--- a/src/gallium/drivers/vc4/vc4_resource.h
++++ b/src/gallium/drivers/vc4/vc4_resource.h
+@@ -32,6 +32,9 @@
+ struct vc4_transfer {
+         struct pipe_transfer base;
+         void *map;
++#ifdef __riscos__
++        struct pipe_resource *read_back;        /* riscos-mesa: mapped in place of the texture */
++#endif
+ };
+ 
+ struct vc4_resource_slice {
+@@ -44,6 +47,9 @@
+ 
+ struct vc4_resource {
+         struct pipe_resource base;
++#ifdef __riscos__
++        bool cpu_cached;        /* riscos-mesa: its memory is to be read by the CPU */
++#endif
+         struct vc4_bo *bo;
+         struct renderonly_scanout *scanout;
+         struct vc4_resource_slice slices[VC4_MAX_MIP_LEVELS];
 diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_screen.c
 --- a/src/gallium/drivers/vc4/vc4_screen.c
 +++ b/src/gallium/drivers/vc4/vc4_screen.c
@@ -4169,7 +4588,7 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_s
          ralloc_free(pscreen);
  }
  
-@@ -476,6 +483,11 @@
+@@ -476,6 +483,14 @@
          screen->ro = ro;
  
          list_inithead(&screen->bo_cache.time_list);
@@ -4178,10 +4597,13 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_s
 +           no lock at all, and two threads could take the same BO (0 A.D. with
 +           the GL thread crashed in v3d_bo_alloc). */
 +        (void)mtx_init(&screen->bo_cache.lock, mtx_plain);
++#ifdef __riscos__
++        screen->no_cpu_cached = getenv("V3DM$Uncached") != NULL;
++#endif
          (void) mtx_init(&screen->bo_handles_mutex, mtx_plain);
          screen->bo_handles = util_hash_table_create_ptr_keys();
  
-@@ -538,7 +550,9 @@
+@@ -538,7 +553,9 @@
          return pscreen;
  
  fail:
@@ -4192,6 +4614,19 @@ diff -ruN a/src/gallium/drivers/vc4/vc4_screen.c b/src/gallium/drivers/vc4/vc4_s
          ralloc_free(pscreen);
          return NULL;
  }
+diff -ruN a/src/gallium/drivers/vc4/vc4_screen.h b/src/gallium/drivers/vc4/vc4_screen.h
+--- a/src/gallium/drivers/vc4/vc4_screen.h
++++ b/src/gallium/drivers/vc4/vc4_screen.h
+@@ -104,6 +104,9 @@
+         bool has_tiling_ioctl;
+         bool has_perfmon_ioctl;
+         bool has_syncobj;
++#ifdef __riscos__
++        bool no_cpu_cached;     /* riscos-mesa: V3DM$Uncached, or a module without them */
++#endif
+ 
+ #ifdef USE_VC4_SIMULATOR
+         struct vc4_simulator_file *sim_file;
 diff -ruN a/src/mesa/glapi/glapi/glapi.h b/src/mesa/glapi/glapi/glapi.h
 --- a/src/mesa/glapi/glapi/glapi.h
 +++ b/src/mesa/glapi/glapi/glapi.h

@@ -177,6 +177,27 @@ static void close_at_exit(void)
     closed_at_exit = 1;
 }
 
+/* (20.3.5-41) Asked for as the library is loaded, before the program's main:
+   atexit's functions run last first, so this runs after every one the
+   program gives it. One that draws (or deletes what it drew with) still has
+   the GPU's memory. Asked for when the GPU was opened, as until -40, it ran
+   before those a program had given first, and on a Raspberry Pi 2 or 3,
+   whose module gives the memory back at once, drawing there stopped the
+   program. */
+static void close_at_exit_wanted(void)
+{
+    static int asked;
+    if (!asked) {
+        asked = 1;
+        atexit(close_at_exit);
+    }
+}
+
+__attribute__((constructor)) static void close_at_exit_last(void)
+{
+    close_at_exit_wanted();
+}
+
 /* why the last drm_riscos_open failed: the module's error, as RISC OS
    gave it (for the GPU library's one line on stderr) */
 static char open_error[128];
@@ -188,7 +209,6 @@ const char *drm_riscos_open_error(void)
 
 int drm_riscos_open(void)
 {
-    static int atexit_done;
     int fd = 0, context = 0;
     _kernel_oserror *e = NULL;
     find_device();
@@ -207,10 +227,7 @@ int drm_riscos_open(void)
         program_file = fd;
         program_context = context;
     }
-    if (!atexit_done) {
-        atexit(close_at_exit);
-        atexit_done = 1;
-    }
+    close_at_exit_wanted();              /* (if constructors weren't run) */
     closed_at_exit = 0;
     return fd;
 }
